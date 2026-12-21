@@ -65,11 +65,16 @@ export const TaskRun = Schema.Struct({
 export type TaskRun = typeof TaskRun.Type;
 
 export const taskRunClaimSources = ["ready-tag", "assignment"] as const;
+// A runner must explicitly support the approval protocol. Older runners
+// infer their release mode from the checkout and cannot enforce this limit.
+export const TaskReleaseMode = Schema.Literals(["review", "deploy"]);
+export const approvalProtocol = Schema.optionalKey(Schema.Literal(1));
 export const TaskRunClaim = Schema.Struct({
   taskId: ItemId,
   revision: ItemId,
   runId: ItemId,
   projectId: Schema.optionalKey(Schema.NullOr(ItemId)),
+  approvalProtocol,
   source: Schema.optionalKey(Schema.Literals(taskRunClaimSources)),
   repository: Schema.optionalKey(
     Schema.Struct({
@@ -80,7 +85,16 @@ export const TaskRunClaim = Schema.Struct({
 });
 export const TaskRunClaimReceipt = Schema.Struct({
   revision: Schema.NullOr(ItemId),
+  approvedRelease: Schema.optionalKey(TaskReleaseMode),
 });
+export const TaskApprovalCheck = Schema.Struct({
+  taskId: ItemId,
+  runId: ItemId,
+  revision: ItemId,
+  releaseMode: TaskReleaseMode,
+});
+export type TaskApprovalCheck = typeof TaskApprovalCheck.Type;
+export const TaskApprovalResult = Schema.Struct({ allowed: Schema.Boolean });
 export const TaskRunUpdate = Schema.Union([
   Schema.Struct({
     phase: Schema.Literal("implementation"),

@@ -1,7 +1,10 @@
 import type { D1Database, R2Bucket } from "@cloudflare/workers-types";
 import { taskRunnerScope } from "@orumai/core/cli-auth";
+import { Schema } from "effect";
 import { instanceOwnerId } from "../auth-contract.ts";
 import {
+  Implementation,
+  Proposal,
   planningLeaseMs,
   type PlanningClaim,
   type PlanningResult,
@@ -31,10 +34,18 @@ const available = `${authorized}
 const leased = `j.request_id = ?4 AND j.lease_id = ?5 AND j.lease_token_id = ?2
   AND j.status = 'active' AND j.lease_until > ?3 AND ${available}`;
 
+// Keep the exact inputs used by this turn. The planner may name a
+// prerequisite, but cannot supply its title, revision or project.
+const ProposalContext = Schema.Struct({
+  directions: Implementation.fields.directions,
+  tasks: Schema.Array(Implementation.fields.prerequisites.value),
+});
+
 export async function claimPlanning(
   db: D1Database,
   files: R2Bucket,
   tokenId: string,
+  supportsImplementation = false,
 ): Promise<PlanningClaim | null> {
   const leaseId = crypto.randomUUID();
   const now = Date.now();
@@ -42,6 +53,7 @@ export async function claimPlanning(
     requestId: string;
     goalId: string;
     decisionId: string | null;
+    implementation: number;
   }>([
     expirePlanningJobs(db, now),
     db
@@ -49,12 +61,21 @@ export async function claimPlanning(
         `UPDATE planning_jobs SET status = 'active', lease_id = ?4, lease_token_id = ?2, lease_until = ?5
         WHERE request_id = (SELECT j.request_id FROM planning_jobs j
           WHERE j.status = 'queued' AND ${available}
+          AND (?6 = 1 OR (j.implementation = 0 AND NOT EXISTS (
+            SELECT 1 FROM decisions d WHERE d.id = j.decision_id AND d.implementation IS NOT NULL)))
           AND NOT EXISTS (SELECT 1 FROM planning_jobs active
             WHERE active.project_id = j.project_id AND active.status = 'active')
           ORDER BY j.created_at, j.rowid LIMIT 1)
-        RETURNING request_id AS requestId, goal_id AS goalId, decision_id AS decisionId`,
+        RETURNING request_id AS requestId, goal_id AS goalId, decision_id AS decisionId, implementation`,
       )
-      .bind(instanceOwnerId, tokenId, now, leaseId, now + planningLeaseMs),
+      .bind(
+        instanceOwnerId,
+        tokenId,
+        now,
+        leaseId,
+        now + planningLeaseMs,
+        Number(supportsImplementation),
+      ),
   ]);
   const job = claimed!.results[0];
   if (!job) return null;
@@ -71,12 +92,47 @@ export async function claimPlanning(
       project.id,
       goal.taskIds,
     );
-    const valid = await db
-      .prepare(`SELECT 1 FROM planning_jobs j WHERE ${leased}`)
-      .bind(instanceOwnerId, tokenId, Date.now(), requestId, leaseId)
-      .first();
+    const args = [
+      instanceOwnerId,
+      tokenId,
+      Date.now(),
+      requestId,
+      leaseId,
+    ] as const;
+    const valid = job.implementation
+      ? await db
+          .prepare(
+            `UPDATE planning_jobs AS j SET proposal_context = ?6 WHERE ${leased} RETURNING 1`,
+          )
+          .bind(
+            ...args,
+            JSON.stringify({
+              directions: decisions
+                .filter((d) => !d.implementation && d.status === "answered")
+                .map(({ id, revision }) => ({ id, revision })),
+              tasks: context.tasks
+                .filter((t) => t.status !== "canceled")
+                .map(({ id, title, revision }) => ({ id, title, revision })),
+            }),
+          )
+          .first()
+      : await db
+          .prepare(`SELECT 1 FROM planning_jobs j WHERE ${leased}`)
+          .bind(...args)
+          .first();
     return valid
-      ? { requestId, leaseId, project, goal, decisionId, decisions, ...context }
+      ? {
+          requestId,
+          leaseId,
+          project,
+          goal,
+          decisionId,
+          ...(job.implementation ? { implementation: true } : {}),
+          decisions: supportsImplementation
+            ? decisions
+            : decisions.filter((d) => !d.implementation),
+          ...context,
+        }
       : null;
   } catch (error) {
     await finishPlanning(db, tokenId, {
@@ -100,9 +156,11 @@ export async function finishPlanning(
   const kind =
     outcome === "failed"
       ? "1"
-      : input.proposal
-        ? "j.decision_id IS NULL"
-        : "j.decision_id IS NOT NULL";
+      : input.implementation
+        ? "j.implementation = 1 AND j.decision_id IS NULL"
+        : input.proposal
+          ? "j.implementation = 0 AND j.decision_id IS NULL"
+          : "j.decision_id IS NOT NULL";
   const writes = [
     db
       .prepare(
@@ -125,6 +183,62 @@ export async function finishPlanning(
 
   if (outcome === "failed") {
     writes.push(receipt("j.error = ?", input.error));
+  } else if (input.implementation) {
+    const job = await db
+      .prepare(
+        `SELECT j.proposal_context AS context, j.goal_revision AS goalRevision,
+        j.repository_url AS repositoryUrl, j.base_branch AS baseBranch
+       FROM planning_jobs j WHERE j.request_id = ?4 AND j.lease_id = ?5
+         AND j.lease_token_id = ?2 AND ${authorized} AND ${kind}`,
+      )
+      .bind(...args)
+      .first<{
+        context: string;
+        goalRevision: string;
+        repositoryUrl: string;
+        baseBranch: string;
+      }>();
+    if (!job?.context) return false;
+    const { context, ...source } = job;
+    const { tasks, directions } = Schema.decodeUnknownSync(
+      Schema.fromJsonString(ProposalContext),
+    )(context);
+    const { prerequisiteIds, rationale, sources, ...work } =
+      input.implementation;
+    const prerequisites = prerequisiteIds.flatMap((id) =>
+      tasks.filter((t) => t.id === id),
+    );
+    if (prerequisites.length !== prerequisiteIds.length) return false;
+    const implementation = Implementation.make({
+      ...source,
+      ...work,
+      directions,
+      prerequisites,
+    });
+    const proposal = Proposal.make({
+      question: work.title,
+      rationale,
+      sources,
+      options: [
+        work.releaseMode === "deploy"
+          ? "Queue and deploy after checks"
+          : "Queue for branch review",
+        "Decline",
+      ],
+      recommended: 0,
+    });
+    writes.push(
+      insertDecision(db, requestId, proposal, now, {
+        commit: input.commit,
+        implementation,
+      }),
+      receipt(
+        `EXISTS (SELECT 1 FROM decisions WHERE id = j.request_id AND proposal = ? AND commit_sha = ? AND implementation = ?)`,
+        JSON.stringify(proposal),
+        input.commit,
+        JSON.stringify(implementation),
+      ),
+    );
   } else if (input.proposal) {
     writes.push(
       insertDecision(db, requestId, input.proposal, now, {

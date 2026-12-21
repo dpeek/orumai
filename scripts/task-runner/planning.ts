@@ -3,19 +3,23 @@ import { join } from "node:path";
 import { setTimeout } from "node:timers/promises";
 import { Schema } from "effect";
 import {
+  ImplementationDraft,
   PlanningClaim,
   PlanningResult,
   Proposal,
   planningClaimApi,
   planningLeaseMs,
   planningResultApi,
+  planningVersionHeader,
 } from "../../apps/web/src/decisions-contract.ts";
 import { initializeCodex, openAppServer } from "./codex-server.ts";
 import {
   fetchProjectBase,
   inspectRepository,
   inspectionTools,
+  publishedManifest,
 } from "./project-chat-repository.ts";
+import { scriptsFromManifest } from "./project-scripts.ts";
 import type { ProjectTarget } from "./project-runner.ts";
 import type { QueueConnection } from "./queue.ts";
 
@@ -32,6 +36,8 @@ const Reply = Schema.Struct({
   ),
 });
 
+class UnknownReleaseMode extends Error {}
+
 async function plan(
   claim: PlanningClaim,
   directory: string,
@@ -44,7 +50,8 @@ async function plan(
   if (
     goal.projectId !== project.id ||
     decisions.some((d) => d.projectId !== project.id || d.goalId !== goal.id) ||
-    (decisionId && !subject)
+    (decisionId && !subject) ||
+    (claim.implementation && decisionId)
   )
     throw new Error("The planning context no longer matches the request.");
 
@@ -56,14 +63,41 @@ async function plan(
     signal,
     true,
   );
+  const releaseMode = claim.implementation
+    ? await publishedManifest(checkout, revision, signal)
+        .then((manifest) =>
+          scriptsFromManifest(manifest).deploy
+            ? ("deploy" as const)
+            : ("review" as const),
+        )
+        .catch(() => {
+          throw new UnknownReleaseMode();
+        })
+    : undefined;
+  const directions = decisions.filter(
+    (d) => !d.implementation && d.status === "answered",
+  );
   const snapshot = {
     project: { name: project.name, description: project.description, revision },
     goal,
     discussion: subject
       ? { ...subject, events: subject.events.slice(-8) }
       : null,
+    ...(claim.implementation && {
+      directions: directions.map((d) => {
+        const answer = d.events.findLast((e) => e.kind === "answer");
+        return {
+          question: d.question,
+          choice: answer?.choice != null ? d.options[answer.choice] : null,
+          note: answer?.text,
+        };
+      }),
+    }),
     priorDecisions: decisions
-      .filter((d) => d !== subject)
+      .filter(
+        (d) =>
+          d !== subject && !(claim.implementation && directions.includes(d)),
+      )
       .slice(0, 12)
       .map(({ question, status, options, events }) => {
         const answer = events.findLast((e) => e.kind === "answer");
@@ -80,12 +114,17 @@ async function plan(
     recentTasks: tasks,
     linkedDocumentExcerpts: documents,
   };
-  const prompt = subject
-    ? "Answer the owner's latest discussion message in context. Explain the implications for this decision, including how you would revise the recommendation if appropriate. Do not make the decision."
-    : "Propose the single most useful unresolved direction question for this goal. Explain why now, the evidence and the trade-offs. Offer 2 to 5 distinct actionable choices, recommend one using its zero-based index and cite your sources. Avoid repeating prior decisions or proposing work already covered.";
-  const outputSchema = Schema.toJsonSchemaDocument(subject ? Reply : Proposal, {
-    onExcessProperty: "error",
-  }).schema;
+  const prompt = releaseMode
+    ? "Draft one independently verifiable implementation task for this goal. Respect the accepted directions and requirements. Inspect the current repository first, avoid duplicating existing tasks, and propose an investigation if scope is uncertain. Give a short title, evidence-backed rationale, sources, precise scope, explicit exclusions, and concrete acceptance checks. Use prerequisiteIds only for unfinished tasks in recentTasks that must finish first. Use an empty list if none. The owner reviews the task verbatim. Keep discussion and private data out of the title, scope, exclusions and checks. Never include release or queue instructions."
+    : subject
+      ? "Answer the owner's latest discussion message in context. Explain the implications for this decision, including how you would revise the recommendation if appropriate. Do not make the decision."
+      : "Propose the single most useful unresolved direction question for this goal. Explain why now, the evidence and the trade-offs. Offer 2 to 5 distinct actionable choices, recommend one using its zero-based index and cite your sources. Avoid repeating prior decisions or proposing work already covered.";
+  const outputSchema = Schema.toJsonSchemaDocument(
+    releaseMode ? ImplementationDraft : subject ? Reply : Proposal,
+    {
+      onExcessProperty: "error",
+    },
+  ).schema;
 
   let threadId: string | undefined;
   let response = "";
@@ -190,6 +229,30 @@ async function plan(
       throw new Error("The planning turn did not complete.");
     const result: unknown = JSON.parse(response);
     const strict = { onExcessProperty: "error" } as const;
+    if (releaseMode) {
+      const draft = Schema.decodeUnknownSync(
+        ImplementationDraft,
+        strict,
+      )(result);
+      if (
+        draft.prerequisiteIds.some(
+          (id) =>
+            !tasks.some(
+              (t) =>
+                t.id === id &&
+                t.status !== "canceled" &&
+                t.status !== "completed",
+            ),
+        )
+      )
+        throw new Error("Unavailable prerequisite.");
+      return {
+        commit: revision.commit,
+        proposal: null,
+        reply: null,
+        implementation: { ...draft, releaseMode },
+      };
+    }
     return {
       commit: revision.commit,
       ...(subject
@@ -220,6 +283,7 @@ export function planningWorker(
     fetch(new URL(path, origin), {
       method: "POST",
       headers: {
+        [planningVersionHeader]: "2",
         authorization: `Bearer ${token}`,
         "content-type": "application/json",
       },
@@ -257,14 +321,16 @@ export function planningWorker(
       } finally {
         await rm(directory, { recursive: true, force: true });
       }
-    } catch {
+    } catch (failure) {
       if (signal.aborted) return;
       // Raw parser and transport errors can contain private project data.
       const error = !target
         ? "This project or base branch is unavailable to the runner. Check the runner configuration."
-        : work.aborted
-          ? "Planning timed out. Try a narrower goal."
-          : "Oru could not complete this request. Check the repository and Codex connection, then retry.";
+        : failure instanceof UnknownReleaseMode
+          ? "Could not determine the release mode. Check package.json and the orumai:verify script on the published branch."
+          : work.aborted
+            ? "Planning timed out. Try a narrower goal."
+            : "Oru could not complete this request. Check the repository and Codex connection, then retry.";
       result = { ...lease, outcome: "failed", error };
     }
     // Retry the identical receipt when a connection drops after the write.

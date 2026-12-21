@@ -3,6 +3,8 @@ import {
   taskRunLeaseMs,
   type TaskDeployment,
   type TaskRunClaim,
+  type TaskRunClaimReceipt,
+  type TaskApprovalCheck,
   type TaskRunLease,
   type TaskRunOutcome,
   type TaskRunUpdate,
@@ -12,6 +14,10 @@ import type { WorkspaceActor } from "../tasks-contract.ts";
 import { ownerId } from "./auth.ts";
 import { initialWorkspace } from "./soup-scope.ts";
 import { runnerProject } from "./task-projects-store.ts";
+import {
+  runnerApprovalEligible,
+  taskApprovalMatches,
+} from "./task-authorization.ts";
 import { claimed } from "./items-store.ts";
 import {
   incrementTaskVersion,
@@ -48,7 +54,7 @@ export const activeTaskRunLeases = async (
   return results;
 };
 
-export const claimTaskRun = async (
+export const claimTaskRunWithApproval = async (
   db: D1Database,
   { accountId: account, kind }: WorkspaceActor,
   {
@@ -58,14 +64,20 @@ export const claimTaskRun = async (
     projectId = null,
     source = "ready-tag",
     repository,
+    approvalProtocol,
   }: typeof TaskRunClaim.Type,
   now: number,
-) => {
-  if (kind !== "oru" || account !== ownerId || projectId === null) return null;
+): Promise<typeof TaskRunClaimReceipt.Type> => {
+  if (kind !== "oru" || account !== ownerId || projectId === null)
+    return { revision: null };
   const claimRevision = crypto.randomUUID();
+  const supportsApprovals = approvalProtocol === 1 && !!repository;
   // Persist the request revision for exact retries and for failure handoff.
   const assignmentRequestRevision = source === "assignment" ? revision : null;
-  const [, , , , run] = await db.batch<{ revision: string }>([
+  const [, , , , run] = await db.batch<{
+    revision: string;
+    approvedRelease: "review" | "deploy" | null;
+  }>([
     db
       .prepare(
         `UPDATE items SET revision = ?4, updated_at = ?5
@@ -81,6 +93,7 @@ export const claimTaskRun = async (
                  AND wi.title = items.title AND w.description = t.description
                  AND w.project_id = t.project_id AND w.assignee IS t.assignee)
              AND (?7 IS NULL OR assignee = 'oru')
+             AND ${runnerApprovalEligible(supportsApprovals, "?3")}
              AND ${runnerTaskIsUnblocked})
          AND (?7 IS NOT NULL OR ${runnerReadyTag("?2")})
          AND NOT EXISTS (SELECT 1 FROM task_runs
@@ -130,13 +143,16 @@ export const claimTaskRun = async (
     incrementTaskVersion(db, "changes() = 1").bind(account),
     db
       .prepare(
-        `SELECT r.claim_revision AS revision FROM task_runs r JOIN items i
+        `SELECT r.claim_revision AS revision,
+           (SELECT release_mode FROM task_approvals WHERE task_id = r.task_id) AS approvedRelease
+          FROM task_runs r JOIN items i
          ON i.account_id = r.account_id AND i.id = r.task_id
        JOIN tasks t ON t.account_id = r.account_id AND t.item_id = r.task_id
        WHERE r.account_id = ?1 AND r.task_id = ?2 AND r.id = ?3
          AND t.project_id = ?5
          AND ${runnerProject("?5", "?6 IS NULL OR (authorized.repository_url = ?6 AND authorized.base_branch = ?7)")}
          AND i.revision = r.claim_revision AND r.phase = 'setup'
+         AND ${runnerApprovalEligible(supportsApprovals, "?8", `r.expires_at > ?9 AND ${runnerTaskIsUnblocked}`)}
          AND r.assignment_request_revision IS ?4`,
       )
       .bind(
@@ -147,9 +163,49 @@ export const claimTaskRun = async (
         projectId,
         repository?.url ?? null,
         repository?.baseBranch ?? null,
+        ...(supportsApprovals ? [revision, now] : []),
       ),
   ]);
-  return run!.results[0]?.revision ?? null;
+  const receipt = run!.results[0];
+  return {
+    revision: receipt?.revision ?? null,
+    ...(receipt?.approvedRelease
+      ? { approvedRelease: receipt.approvedRelease }
+      : {}),
+  };
+};
+
+export const claimTaskRun = async (
+  ...args: Parameters<typeof claimTaskRunWithApproval>
+) => (await claimTaskRunWithApproval(...args)).revision;
+
+// Revalidate the live lease and the owner's approval immediately before
+// publishing or deploying. Only a claim can advance the approved revision.
+export const checkTaskApproval = async (
+  db: D1Database,
+  { accountId, kind }: WorkspaceActor,
+  { taskId, runId, revision, releaseMode }: TaskApprovalCheck,
+  now: number,
+) => {
+  if (kind !== "oru" || accountId !== ownerId) return false;
+  return !!(await db
+    .prepare(
+      `SELECT 1 FROM task_runs r
+      JOIN tasks t ON t.account_id = r.account_id AND t.item_id = r.task_id
+      JOIN items i ON i.account_id = t.account_id AND i.id = t.item_id
+      JOIN task_approvals approval ON approval.task_id = t.item_id
+      JOIN workspace_tasks w ON w.workspace_id = (${initialWorkspace}) AND w.item_id = t.item_id
+      JOIN workspace_items wi ON wi.workspace_id = w.workspace_id AND wi.id = w.item_id
+      WHERE r.account_id = ?1 AND r.task_id = ?2 AND r.id = ?3 AND r.claim_revision = ?4
+        AND i.revision = ?4 AND wi.revision = ?4 AND t.status = 'in-progress'
+        AND w.status = t.status AND w.project_id = t.project_id AND w.assignee = t.assignee
+        AND wi.title = i.title AND w.description = t.description
+        AND r.expires_at > ?5 AND approval.release_mode = ?6
+        AND (r.assignment_request_revision IS NULL OR r.assignment_request_revision = approval.task_revision)
+        AND ${taskApprovalMatches} AND ${runnerTaskIsUnblocked}`,
+    )
+    .bind(accountId, taskId, runId, revision, now, releaseMode)
+    .first());
 };
 
 const previousPhase = {

@@ -3,11 +3,15 @@ import { Effect } from "effect";
 import type { Html } from "effect/ui/html";
 import { HtmlLocator } from "effect/ui/html/testing";
 import { vi } from "vitest";
-import type { DecisionsSnapshot } from "./decisions-contract.ts";
+import type {
+  Decision,
+  DecisionsSnapshot,
+  Implementation,
+} from "./decisions-contract.ts";
 import { FocusDecision, view } from "./decisions-view.ts";
 import { initial, update, type Message, type Model } from "./decisions.ts";
 import { routeScene } from "./route-view-test-support.ts";
-import { tasksPath } from "./tasks-contract.ts";
+import { taskProjectPath, tasksPath } from "./tasks-contract.ts";
 
 vi.mock(
   import.meta.resolve("@stylexjs/stylex", import.meta.resolve("@orumai/ui")),
@@ -163,12 +167,169 @@ it.effect(
           data: { ...data, planning: [job] },
         });
         scene.expect(button("Ask Oru to propose a decision")).toBeDisabled();
+        scene.expect(button("Ask Oru for a task proposal")).toBeDisabled();
         if (status === "failed") {
           scene.click(button("Try again")).emitted({
             action: "retry",
             jobId: job.requestId,
           });
         } else scene.expect(button("Try again")).toBeAbsent();
+      }
+    }),
+);
+
+const question = data.decisions[0]!;
+const draft: Implementation = {
+  title: "Index annotations",
+  scope: "Find notes by title.",
+  exclusions: "Leave shared notes out.",
+  checks: ["Search for a private note."],
+  prerequisites: [],
+  directions: [],
+  goalRevision: record.revision,
+  repositoryUrl: data.projects[0]!.repositoryUrl,
+  baseBranch: "main",
+  releaseMode: "review",
+};
+const proposal: Decision = {
+  ...question,
+  question: draft.title,
+  implementation: draft,
+  commit: "d".repeat(40),
+};
+
+it.effect(
+  "requests one draft from Plan or an answered direction without approving work",
+  () =>
+    Effect.gen(function* () {
+      const answered: Decision = {
+        ...question,
+        status: "answered",
+        events: [{ kind: "answer", text: "", at: 2, choice: 0 }],
+      };
+      for (const tab of ["plan", "history"] as const) {
+        const scene = yield* routeScene(route, {
+          ...selected,
+          tab,
+          selectedId: tab === "plan" ? goalId : id,
+          data: { ...data, decisions: [answered] },
+        });
+        scene.click(button("Ask Oru for a task proposal")).emitted({
+          action: "implement",
+          goalId,
+          revision: record.revision,
+        });
+      }
+    }),
+);
+
+it.effect(
+  "shows the exact task and only the release action the proposal allows",
+  () =>
+    Effect.gen(function* () {
+      for (const releaseMode of ["review", "deploy"] as const) {
+        const implementation = { ...draft, releaseMode };
+        const scene = yield* routeScene(route, {
+          ...selected,
+          data: { ...data, decisions: [{ ...proposal, implementation }] },
+        });
+        const review = "Queue for branch review";
+        const deploy = "Queue and deploy after checks";
+        scene.expect(button("Save direction")).toBeAbsent();
+        scene
+          .expect(button(releaseMode === "review" ? deploy : review))
+          .toBeAbsent();
+        scene
+          .expect(HtmlLocator.role("region", { name: "Scope" }))
+          .toHaveText(/Find notes by title/);
+        scene
+          .expect(HtmlLocator.role("region", { name: "Out of scope" }))
+          .toHaveText(/Leave shared notes out/);
+        scene
+          .expect(HtmlLocator.role("region", { name: "Acceptance checks" }))
+          .toHaveText(/Search for a private note/);
+        const approve = button(releaseMode === "review" ? review : deploy);
+        scene
+          .click(button("Discuss"))
+          .expectMount(FocusDecision())
+          .type(HtmlLocator.label("Discuss with Oru"), "Can this wait?");
+        scene.expect(approve).toBeDisabled();
+        scene.click(button("Discard message")).click(approve).emitted({
+          action: "approve",
+          decisionId: id,
+          revision: record.revision,
+        });
+      }
+    }),
+);
+
+it.effect(
+  "offers to refresh a stale draft and links a completed approval to its latest run",
+  () =>
+    Effect.gen(function* () {
+      const stale = yield* routeScene(route, {
+        ...selected,
+        data: {
+          ...data,
+          projects: [{ ...data.projects[0]!, baseBranch: "trunk" }],
+          decisions: [proposal],
+        },
+      });
+      stale.expect(button("Queue for branch review")).toBeAbsent();
+      stale
+        .click(button("Ask Oru for a task proposal"))
+        .emitted({ action: "implement", goalId, revision: record.revision });
+      const taskId = crypto.randomUUID();
+      const reviewUrl = "https://github.com/example/library/tree/review";
+      const snapshot: DecisionsSnapshot = {
+        ...data,
+        goals: [{ ...data.goals[0]!, taskIds: [taskId] }],
+        decisions: [
+          {
+            ...proposal,
+            approvedTaskId: taskId,
+            status: "answered",
+            events: [{ kind: "approve", text: "", at: 2, choice: null }],
+          },
+        ],
+        tasks: [
+          {
+            id: taskId,
+            projectId,
+            title: draft.title,
+            status: "in-review",
+            latestRun: {
+              id: crypto.randomUUID(),
+              phase: "finished",
+              startedAt: 3,
+              updatedAt: 4,
+              finishedAt: 4,
+              expiresAt: null,
+              outcome: "published",
+              summary: null,
+              reason: null,
+              reviewUrl,
+              deploymentUrl: null,
+            },
+          },
+        ],
+      };
+      for (const tab of ["plan", "history"] as const) {
+        const scene = yield* routeScene(route, {
+          ...selected,
+          tab,
+          selectedId: tab === "plan" ? goalId : id,
+          data: snapshot,
+        });
+        scene.expect(button("Queue for branch review")).toBeAbsent();
+        scene.expect(button("Reconsider")).toBeAbsent();
+        scene
+          .expect(HtmlLocator.role("link", { name: draft.title }))
+          .toHaveAttribute("href", taskProjectPath(projectId, taskId));
+        if (tab === "history")
+          scene
+            .expect(HtmlLocator.role("link", { name: "View review branch" }))
+            .toHaveAttribute("href", reviewUrl);
       }
     }),
 );

@@ -1,4 +1,5 @@
 import { expect, it } from "@effect/vitest";
+import { goalTaskLimit } from "./decisions-contract.ts";
 import type {
   Decision,
   DecisionsSnapshot,
@@ -302,4 +303,123 @@ it("keeps the edited goal usable when a linked task moves to another project", (
     action: "updateGoal",
     taskIds: [],
   });
+});
+
+const direction: Decision = {
+  ...question,
+  status: "answered",
+  events: [{ kind: "answer", choice: 1, text: "", at: 11 }],
+};
+const prerequisite = {
+  id: uuid(),
+  projectId: first.id,
+  revision: uuid(),
+  title: "Index documents",
+  status: "not-started",
+};
+const offer: Decision = {
+  ...question,
+  id: uuid(),
+  revision: uuid(),
+  commit: "a".repeat(40),
+  question: "Include direct links",
+  implementation: {
+    title: "Include direct links",
+    scope: "Include files linked to a project.",
+    exclusions: "Leave saved searches unchanged.",
+    checks: ["Deduplicate files across projects."],
+    goalRevision: goal.revision,
+    repositoryUrl: first.repositoryUrl,
+    baseBranch: first.baseBranch,
+    releaseMode: "deploy",
+    prerequisites: [prerequisite],
+    directions: [{ id: direction.id, revision: direction.revision }],
+  },
+};
+const proposed: DecisionsSnapshot = {
+  ...data,
+  tasks: [prerequisite],
+  decisions: [direction, offer],
+};
+const approve = M.Approve({ id: offer.id, revision: offer.revision });
+const review = (snapshot = proposed) =>
+  step({ ...open(), data: snapshot }, M.OpenDecision({ id: offer.id }));
+
+it("pins the exact proposal, retries the same approval, and opens its task in History", () => {
+  const reviewing = review();
+  expect(reviewing.choice).toBeNull();
+  expect(update(reviewing, M.Answer()).commands).toBeUndefined();
+  expect(
+    update(reviewing, M.Approve({ id: offer.id, revision: uuid() })).commands,
+  ).toBeUndefined();
+  expect(
+    update(
+      step(reviewing, M.NoteChanged({ text: "Keep the default?" })),
+      approve,
+    ).commands,
+  ).toBeUndefined();
+  const saving = step(reviewing, approve);
+  expect(saving.attempt).toMatchObject({
+    action: "approve",
+    decisionId: offer.id,
+    revision: offer.revision,
+  });
+  expect(step(saving, approve)).toBe(saving);
+  const failed = step(
+    saving,
+    M.Failed({ request: saving.request!, status: 0 }),
+  );
+  expect(failed.error).toContain("Could not confirm approval");
+  const retry = step(failed, approve);
+  expect(retry.attempt).toEqual(saving.attempt);
+  const approved: Decision = {
+    ...offer,
+    revision: uuid(),
+    status: "answered",
+    approvedTaskId: uuid(),
+    events: [{ kind: "approve", choice: null, text: "", at: 12 }],
+  };
+  const snapshot = { ...proposed, decisions: [direction, approved] };
+  const result = receive(retry, snapshot);
+  expect(result).toMatchObject({
+    selectedId: offer.id,
+    tab: "history",
+    detailOpen: true,
+    attempt: null,
+  });
+  expect(
+    visibleDecisions({ ...result, query: "approved deduplicate" }),
+  ).toEqual([approved]);
+  expect(step(result, approve, M.Reconsider())).toBe(result);
+  const conflict = step(
+    saving,
+    M.Failed({ request: saving.request!, status: 409 }),
+  );
+  expect(receive(conflict, snapshot)).toMatchObject({
+    selectedId: offer.id,
+    tab: "history",
+    attempt: null,
+  });
+});
+
+it("blocks stale proposals even when the decision revision itself has not changed", () => {
+  for (const changed of [
+    { projects: [{ ...first, baseBranch: "other" }] },
+    { projects: [{ ...first, repositoryUrl: second.repositoryUrl }] },
+    { goals: [{ ...goal, revision: uuid() }] },
+    {
+      goals: [
+        { ...goal, taskIds: Array.from({ length: goalTaskLimit }, uuid) },
+      ],
+    },
+    { decisions: [offer] },
+    { decisions: [offer, { ...direction, revision: uuid() }] },
+    { decisions: [offer, direction, { ...direction, id: uuid() }] },
+    { tasks: [{ ...prerequisite, revision: uuid() }] },
+    { tasks: [{ ...prerequisite, projectId: second.id }] },
+  ]) {
+    const rejected = update(review({ ...proposed, ...changed }), approve);
+    expect(rejected.commands).toBeUndefined();
+    expect(rejected.model.error).toBeTruthy();
+  }
 });

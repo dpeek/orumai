@@ -328,6 +328,17 @@ export function auditSoupWorkspaces(db: Database, key: Uint8Array) {
         }),
       }
     : {};
+  if (
+    db
+      .query(
+        "SELECT 1 FROM sqlite_schema WHERE type='table' AND name='task_approvals'",
+      )
+      .get()
+  )
+    privatePlanning.task_approvals = retained({
+      from: "task_approvals s",
+      owner: "s.actor_id",
+    });
   issues.invalidWorkspaceMailKeys = migrated
     ? count(
         db,

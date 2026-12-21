@@ -67,7 +67,14 @@ it("plans with project tasks and excerpts of directly linked documents, rechecki
   const context = () =>
     planningContext(db, bucket, "owner", projectId, linkedTaskIds);
   expect(await context()).toEqual({
-    tasks: [{ id: linkedTaskIds[0], title: projectId, status: "not-started" }],
+    tasks: [
+      {
+        id: linkedTaskIds[0],
+        title: projectId,
+        revision: expect.any(String),
+        status: "not-started",
+      },
+    ],
     documents: [{ id, title: "Plan", excerpt: "Plan".repeat(750) }],
   });
   unlink = () => setItemRelation(db, "owner", projectId, id, false);

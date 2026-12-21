@@ -19,6 +19,20 @@ starts with a workspace it owns, which can grow through membership.
 
 **Relationship** is a named connection between **Items**.
 
+**Project** groups work and its context, including the repository and base
+branch when configured.
+
+**Task** describes work to do and tracks responsibility and progress.
+
+**Goal** is an outcome a project is pursuing, with criteria for success.
+
+**Document** is an authored file that can hold a brief, design or specification.
+
+**Decision** is a request for judgement with a recorded history of discussion
+and resolutions.
+
+**Run** is one attempt by the runner to carry out a **Task**.
+
 **Detail view** is the presentation of one **Item** together with its properties,
 content and **Relationships**.
 
@@ -41,6 +55,12 @@ Opening it runs the query against the records the viewer can currently read.
 - A **Relationship** can be read from either end. A task **Belongs to** a
   project, and the project **Contains** that task. Both describe the same
   project assignment.
+- A **Task** can contribute to several **Goals** in its project. Linking a
+  task to a goal leaves its assignment and prerequisites unchanged.
+- A **Decision** currently belongs to one **Goal**. Saving direction
+  records an answer without authorizing a **Run**. Approving a task
+  proposal creates one **Task** linked to the goal and authorizes the
+  reviewed scope and release mode.
 - A **Dependency** connects two tasks. If Publish **Depends on** Review,
   Review **Blocks** Publish. A task cannot depend on itself, even indirectly.
   **Upstream of** finds all prerequisites and **Downstream of** finds all
@@ -76,3 +96,6 @@ Opening it runs the query against the records the viewer can currently read.
 >
 > **Designer** — It's a related **Item**. Open it and the same task appears
 > in the project's task list.
+
+See [How Orumai represents work](doc/work-model.md) for the proposed
+relationship between goals, tasks and execution authority.

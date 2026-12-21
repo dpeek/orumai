@@ -6,6 +6,7 @@ import {
   buttonElement as button,
   circleCheckIconPaths,
   detailHeader,
+  detailProperties,
   detailSection,
   empty,
   field,
@@ -26,24 +27,30 @@ import {
 import { Effect } from "effect";
 import { Component, Mount } from "effect/ui";
 import type { Html } from "effect/ui/html";
-import type {
-  Decision,
-  DecisionEvent,
-  DecisionsSnapshot,
-  Goal,
-  PlanningJob,
+import {
+  type Decision,
+  type DecisionEvent,
+  type DecisionsSnapshot,
+  type Goal,
+  type PlanningJob,
+  goalTaskLimit,
+  implementationDescription,
 } from "./decisions-contract.ts";
 import {
   Message,
   type Model,
+  approvalIssue,
   effectiveStatus,
   needsCount,
+  proposalLimit,
   selectedDecision,
   selectedGoal,
   visibleDecisions,
   visibleGoals,
 } from "./decisions.ts";
 import { searchPath } from "./search-contract.ts";
+import { runDisplay } from "./task-run-display.ts";
+import { latestRunDetails } from "./task-run-view.ts";
 import {
   taskProjectPath,
   tasksPath,
@@ -69,11 +76,48 @@ const statusLabels = {
 };
 const eventLabels: Record<DecisionEvent["kind"], string> = {
   answer: "Direction saved",
+  approve: "Task approved",
   decline: "Declined",
   defer: "Deferred",
   reconsider: "Reopened",
   discuss: "You",
   reply: "Oru",
+};
+
+type Task = Data["tasks"][number];
+const taskProgress = (task: Task, now: number) => {
+  if (task.hold === "prerequisites") return "waiting for prerequisites";
+  if (task.hold === "approval") return "approval needs review";
+  return (
+    (task.latestRun && runDisplay(task.latestRun, now)?.label) ||
+    task.status.replaceAll("-", " ")
+  );
+};
+const taskLink = (h: H, task: Task, now: number) =>
+  h.span.children(
+    h.a
+      .attr("href", taskProjectPath(task.projectId, task.id))
+      .children(task.title),
+    h.span.class("decision-muted").children(" · ", taskProgress(task, now)),
+  );
+const approvedTask = (data: Data, decision: Decision) =>
+  data.tasks.find(
+    (task) =>
+      task.id === decision.approvedTaskId &&
+      task.projectId === decision.projectId,
+  );
+
+const decisionLabel = (data: Data, decision: Decision, now: number) => {
+  if (decision.approvedTaskId) {
+    const task = approvedTask(data, decision);
+    return task ? "Approved · " + taskProgress(task, now) : "Approved";
+  }
+  const status = effectiveStatus(decision, now);
+  if (!decision.implementation) return statusLabels[status];
+  if (status !== "open") return "Task proposal · " + statusLabels[status];
+  return decision.implementation.releaseMode === "deploy"
+    ? "Task proposal · Deploy"
+    : "Task proposal · Branch review";
 };
 
 export const FocusDecision = Mount.make(
@@ -191,7 +235,7 @@ const emptyList = (model: Model, data: Data, h: H) => {
         icon,
         description: model.query.trim()
           ? "Try another search."
-          : "Answers, discussions and deferred decisions will appear here.",
+          : "Answers, approvals, discussions and deferred decisions will appear here.",
       },
       h,
     );
@@ -214,7 +258,7 @@ const emptyList = (model: Model, data: Data, h: H) => {
       title: "Nothing needs you",
       icon: outlineIcon(h, circleCheckIconPaths),
       description: waiting
-        ? "Oru has a planning request. New questions will appear here."
+        ? "Oru has a planning request. New questions and proposals will appear here."
         : requests.length
           ? "A planning request failed. Open the goal in Plan to try again."
           : goals.size
@@ -258,8 +302,8 @@ const list = (model: Model, data: Data, h: H) => {
             title: d.question,
             context: [
               names.get(d.projectId),
-              tab === "history"
-                ? statusLabels[effectiveStatus(d, model.now)]
+              tab === "history" || d.implementation
+                ? decisionLabel(data, d, model.now)
                 : goals.get(d.goalId),
             ]
               .filter(Boolean)
@@ -434,7 +478,8 @@ const goalForm = (
                 checked: draft.taskIds.includes(id),
                 disabled:
                   pending ||
-                  (draft.taskIds.length >= 50 && !draft.taskIds.includes(id)),
+                  (draft.taskIds.length >= goalTaskLimit &&
+                    !draft.taskIds.includes(id)),
                 trailing: true,
                 accent: null,
               },
@@ -534,13 +579,43 @@ const planning = (job: PlanningJob | undefined, pending: boolean, h: H) =>
               ? "Waiting for the runner…"
               : job.decisionId
                 ? "Oru is writing a reply…"
-                : "Oru is reviewing the project…",
+                : job.implementation
+                  ? "Oru is drafting a task proposal…"
+                  : "Oru is reviewing the project…",
           );
 
 const projectLink = (data: Data, id: string, h: H) =>
   h.a
     .attr("href", taskProjectPath(id))
     .children(data.projects.find((p) => p.id === id)?.name ?? "Project");
+
+const proposalButton = (
+  model: Model,
+  data: Data,
+  goal: Goal,
+  job: PlanningJob | undefined,
+  h: H,
+) => {
+  const open = data.decisions.find(
+    (d) =>
+      d.goalId === goal.id &&
+      d.implementation &&
+      !d.approvedTaskId &&
+      effectiveStatus(d, model.now) === "open" &&
+      !approvalIssue(data, d),
+  );
+  return button(h, {
+    size: "sm",
+    props: {
+      disabled:
+        model.pending ||
+        !!model.note.trim() ||
+        !!proposalLimit(goal) ||
+        (!open && !!job),
+    },
+    onPress: open ? Message.OpenDecision({ id: open.id }) : Message.Implement(),
+  }).children(open ? "Review task proposal" : "Ask Oru for a task proposal");
+};
 
 const goalDetail = (model: Model, data: Data, goal: Goal, h: H) => {
   const { pending } = model;
@@ -549,6 +624,7 @@ const goalDetail = (model: Model, data: Data, goal: Goal, h: H) => {
     (t) => t.projectId === goal.projectId && goal.taskIds.includes(t.id),
   );
   const decisions = data.decisions.filter((d) => d.goalId === goal.id);
+  const limit = proposalLimit(goal);
   const job = data.planning.find((j) => j.goalId === goal.id && !j.decisionId);
   return h.article.class("decision-content").children(
     h.div
@@ -574,8 +650,10 @@ const goalDetail = (model: Model, data: Data, goal: Goal, h: H) => {
     ),
     goal.brief && h.p.children(goal.brief),
     h.div.class("decision-actions").children(
+      proposalButton(model, data, goal, job, h),
       button(h, {
         size: "sm",
+        variant: "outline",
         props: { disabled: pending || !!job },
         onPress: Message.Plan(),
       }).children("Ask Oru to propose a decision"),
@@ -586,6 +664,7 @@ const goalDetail = (model: Model, data: Data, goal: Goal, h: H) => {
         onPress: Message.AddQuestion(),
       }).children(plusIcon(h, "14"), "Add question"),
     ),
+    limit && h.p.class("decision-muted").children(limit),
     planning(job, pending, h),
     decisions.length > 0 &&
       detailSection(
@@ -597,7 +676,7 @@ const goalDetail = (model: Model, data: Data, goal: Goal, h: H) => {
               row(h, {
                 id: d.id,
                 title: d.question,
-                context: statusLabels[effectiveStatus(d, model.now)],
+                context: decisionLabel(data, d, model.now),
                 select: Message.OpenDecision({ id: d.id }),
                 disabled: pending,
               }),
@@ -624,16 +703,7 @@ const goalDetail = (model: Model, data: Data, goal: Goal, h: H) => {
           count: tasks.length,
           content: h.ul.children(
             tasks.map((t) =>
-              h.li
-                .key(t.id)
-                .children(
-                  h.a
-                    .attr("href", taskProjectPath(goal.projectId, t.id))
-                    .children(t.title),
-                  h.span
-                    .class("decision-muted")
-                    .children(" · ", t.status.replaceAll("-", " ")),
-                ),
+              h.li.key(t.id).children(taskLink(h, t, model.now)),
             ),
           ),
         },
@@ -674,13 +744,41 @@ const events = (decision: Decision, now: number, h: H) =>
     h,
   );
 
+const decisionActions = (model: Model, h: H) => {
+  const { pending } = model;
+  const writingNote = !!model.note.trim();
+  const writingAnswer = !!model.answer.trim();
+  const canDismiss = !pending && !writingNote && !writingAnswer;
+  return [
+    button(h, {
+      size: "sm",
+      variant: "quiet",
+      props: { disabled: pending || writingNote },
+      onPress: Message.ToggleDiscussion(),
+    })
+      .attr("aria-expanded", model.discussing ? "true" : "false")
+      .children(outlineIcon(h, messageCircleIconPaths), "Discuss"),
+    button(h, {
+      size: "sm",
+      variant: "ghost",
+      props: { disabled: !canDismiss },
+      onPress: Message.Defer(),
+    }).children("Defer until tomorrow"),
+    button(h, {
+      size: "sm",
+      variant: "ghost",
+      props: { disabled: !canDismiss },
+      onPress: Message.Decline(),
+    }).children("Decline"),
+  ];
+};
+
 const choices = (model: Model, decision: Decision, h: H) => {
   const { pending, choice } = model;
   const writingNote = !!model.note.trim();
   const writingAnswer = !!model.answer.trim();
   const canAnswer =
     !pending && !writingNote && (choice !== null || writingAnswer);
-  const canDismiss = !pending && !writingNote && !writingAnswer;
   const radio = (text: string, index: number | null) =>
     h.label
       .class("decision-option")
@@ -730,26 +828,7 @@ const choices = (model: Model, decision: Decision, h: H) => {
             focusableWhenDisabled: pending,
           },
         }).children("Save direction"),
-        button(h, {
-          size: "sm",
-          variant: "quiet",
-          props: { disabled: pending || writingNote },
-          onPress: Message.ToggleDiscussion(),
-        })
-          .attr("aria-expanded", model.discussing ? "true" : "false")
-          .children(outlineIcon(h, messageCircleIconPaths), "Discuss"),
-        button(h, {
-          size: "sm",
-          variant: "ghost",
-          props: { disabled: !canDismiss },
-          onPress: Message.Defer(),
-        }).children("Defer until tomorrow"),
-        button(h, {
-          size: "sm",
-          variant: "ghost",
-          props: { disabled: !canDismiss },
-          onPress: Message.Decline(),
-        }).children("Decline"),
+        decisionActions(model, h),
         writingAnswer &&
           button(h, {
             size: "sm",
@@ -768,6 +847,147 @@ const choices = (model: Model, decision: Decision, h: H) => {
     );
 };
 
+const implementationReview = (
+  model: Model,
+  data: Data,
+  decision: Decision,
+  h: H,
+) => {
+  const offer = decision.implementation;
+  if (!offer) return null;
+  const task = approvedTask(data, decision);
+  const description = h.div.class("decision-implementation").children(
+    detailSection({ title: "Scope", content: h.p.children(offer.scope) }, h),
+    detailSection(
+      { title: "Out of scope", content: h.p.children(offer.exclusions) },
+      h,
+    ),
+    detailSection(
+      {
+        title: "Acceptance checks",
+        content: h.ul.children(
+          offer.checks.map((check) => h.li.children(check)),
+        ),
+      },
+      h,
+    ),
+    offer.prerequisites.length > 0 &&
+      detailSection(
+        {
+          title: "Prerequisites",
+          content: h.ul.children(
+            offer.prerequisites.map(({ id, title }) => {
+              const current = data.tasks.find(
+                (t) => t.id === id && t.projectId === decision.projectId,
+              );
+              return h.li
+                .key(id)
+                .children(
+                  current
+                    ? taskLink(h, { ...current, title }, model.now)
+                    : title,
+                );
+            }),
+          ),
+        },
+        h,
+      ),
+  );
+  return h.div.class("decision-implementation").children(
+    detailProperties(
+      [
+        { label: "Repository", value: offer.repositoryUrl },
+        { label: "Base branch", value: h.code.children(offer.baseBranch) },
+        {
+          label: "Release",
+          value:
+            offer.releaseMode === "deploy"
+              ? "Deploy after checks"
+              : "Branch review",
+        },
+      ],
+      h,
+    ),
+    decision.approvedTaskId
+      ? [
+          detailSection(
+            {
+              title: "Approved task",
+              content: task
+                ? taskLink(h, task, model.now)
+                : h.p.children(
+                    "This task is no longer available in the project.",
+                  ),
+            },
+            h,
+          ),
+          task?.hold === "approval" &&
+            h.p.children(
+              "The task or its inputs have changed since approval. Oru cannot start it. Request a fresh proposal from the goal.",
+            ),
+          task?.latestRun && latestRunDetails(task.latestRun, model.now, h),
+          h.details.children(
+            h.summary.children("Approved scope and checks"),
+            description,
+          ),
+        ]
+      : description,
+  );
+};
+
+const approval = (
+  model: Model,
+  data: Data,
+  decision: Decision,
+  goal: Goal,
+  goalJob: PlanningJob | undefined,
+  h: H,
+) => {
+  const issue = approvalIssue(data, decision);
+  const deploy = decision.implementation?.releaseMode === "deploy";
+  return h.div.class("decision-choice-form").children(
+    issue &&
+      alert(
+        {
+          severity: "warning",
+          announcement: "status",
+          message:
+            proposalLimit(goal) ??
+            issue + " Review a fresh proposal before queuing work.",
+        },
+        h,
+      ),
+    (!issue || !!model.note.trim()) &&
+      h.p
+        .class("decision-muted")
+        .children(
+          model.note.trim()
+            ? "Send or discard your message before deciding."
+            : deploy
+              ? "Oru will implement one task, push to the base branch and deploy after checks pass."
+              : "Oru will implement one task and publish a branch for review. You decide when to merge.",
+        ),
+    h.div.class("decision-actions").children(
+      issue
+        ? proposalButton(model, data, goal, goalJob, h)
+        : button(h, {
+            size: "sm",
+            props: { disabled: model.pending || !!model.note.trim() },
+            onPress: Message.Approve({
+              id: decision.id,
+              revision: decision.revision,
+            }),
+          }).children(
+            deploy
+              ? "Queue and deploy after checks"
+              : "Queue for branch review",
+          ),
+      decisionActions(model, h),
+    ),
+    issue && planning(goalJob, model.pending, h),
+  );
+};
+
 const decisionDetail = (
   model: Model,
   data: Data,
@@ -778,6 +998,11 @@ const decisionDetail = (
   const { pending } = model;
   const status = effectiveStatus(decision, model.now);
   const job = data.planning.find((j) => j.decisionId === decision.id);
+  const goalJob = data.planning.find(
+    (j) => j.goalId === goal.id && !j.decisionId,
+  );
+  const answered = status === "answered" && !decision.implementation;
+  const limit = answered && proposalLimit(goal);
   return h.article.class("decision-content").children(
     h.div.class("decision-meta decision-context").children(
       projectLink(data, goal.projectId, h),
@@ -788,8 +1013,9 @@ const decisionDetail = (
         onPress: Message.OpenGoal({ id: goal.id }),
       }).children(goal.title),
     ),
-    h.h2.children(decision.question),
+    h.h2.children(decision.implementation?.title ?? decision.question),
     h.p.children(decision.rationale),
+    implementationReview(model, data, decision, h),
     status !== "open" &&
       !!(model.note.trim() || model.answer.trim()) &&
       detailSection(
@@ -809,6 +1035,7 @@ const decisionDetail = (
         h,
       ),
     status !== "open" &&
+      !decision.implementation &&
       h.details.children(
         h.summary.children("Original choices"),
         h.ol.children(
@@ -820,9 +1047,17 @@ const decisionDetail = (
           ),
         ),
       ),
-    (decision.sources.length > 0 || !!decision.commit) &&
+    (decision.implementation ||
+      decision.sources.length > 0 ||
+      !!decision.commit) &&
       h.details.children(
-        h.summary.children("Sources"),
+        h.summary.children(
+          decision.implementation ? "Exact task text and sources" : "Sources",
+        ),
+        decision.implementation &&
+          h.p
+            .class("decision-task-text")
+            .children(implementationDescription(decision.implementation)),
         decision.commit &&
           h.p.children("Reviewed commit ", h.code.children(decision.commit)),
         decision.sources.length > 0 &&
@@ -830,20 +1065,28 @@ const decisionDetail = (
             decision.sources.map((source) => h.li.children(source)),
           ),
       ),
-    status === "open"
-      ? choices(model, decision, h)
-      : h.div.class("decision-actions").children(
-          h.strong.children(statusLabels[status]),
-          status === "deferred" &&
-            decision.deferredUntil !== null &&
-            timestamp(decision.deferredUntil, model.now, h),
-          button(h, {
-            size: "sm",
-            variant: "outline",
-            props: { disabled: pending },
-            onPress: Message.Reconsider(),
-          }).children(status === "deferred" ? "Return to inbox" : "Reconsider"),
-        ),
+    !decision.approvedTaskId &&
+      (status === "open"
+        ? decision.implementation
+          ? approval(model, data, decision, goal, goalJob, h)
+          : choices(model, decision, h)
+        : h.div.class("decision-actions").children(
+            h.strong.children(statusLabels[status]),
+            status === "deferred" &&
+              decision.deferredUntil !== null &&
+              timestamp(decision.deferredUntil, model.now, h),
+            answered && proposalButton(model, data, goal, goalJob, h),
+            button(h, {
+              size: "sm",
+              variant: "outline",
+              props: { disabled: pending },
+              onPress: Message.Reconsider(),
+            }).children(
+              status === "deferred" ? "Return to inbox" : "Reconsider",
+            ),
+          )),
+    limit && h.p.class("decision-muted").children(limit),
+    answered && planning(goalJob, pending, h),
     events(decision, model.now, h),
     status === "open" && planning(job, pending, h),
     status === "open" &&

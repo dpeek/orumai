@@ -6,7 +6,10 @@ import { Schema } from "effect";
 import { instanceOwnerId } from "../auth-contract.ts";
 import {
   GoalFields,
+  Implementation,
   Proposal,
+  goalTaskLimit,
+  implementationDescription,
   type Decision,
   type DecisionCommand,
   type DecisionEvent,
@@ -16,9 +19,21 @@ import {
 } from "../decisions-contract.ts";
 import { runnerRepositoryName } from "../project-chat-contract.ts";
 import { Project } from "../task-projects-contract.ts";
+import { hasNewForeignTaskImages } from "../task-image-markdown.ts";
+import { resolveCreation } from "./creation-destination.ts";
+import { dependencyStatements } from "./item-relations-store.ts";
 import { validItemId } from "./items-store.ts";
 import { initialWorkspace } from "./soup-scope.ts";
+import {
+  currentDirections,
+  taskApprovalMatches,
+} from "./task-authorization.ts";
 import { runnerProject } from "./task-projects-store.ts";
+import {
+  latestRunExpression,
+  runnerTaskIsUnblocked,
+  taskCreation,
+} from "./tasks-store.ts";
 import {
   activeWorkspaceActor,
   workspaceContentAccess,
@@ -37,17 +52,33 @@ const linkedTask = (project: string) => `EXISTS (
   JOIN workspace_items i ON i.workspace_id = t.workspace_id AND i.id = t.item_id AND i.kind = 'task'
   WHERE t.workspace_id = (${initialWorkspace}) AND t.item_id = selected.value AND t.project_id = ${project}
 )`;
+const linkedTaskIds = `(SELECT json_group_array(selected.value)
+  FROM json_each(g.fields, '$.taskIds') selected WHERE ${linkedTask("g.project_id")})`;
 
-type Task = DecisionsSnapshot["tasks"][number];
+type TaskRow = Omit<
+  DecisionsSnapshot["tasks"][number],
+  "latestRun" | "hold"
+> & {
+  hold: "approval" | "prerequisites" | null;
+  latestRun: string | null;
+};
 type GoalRow = Omit<Goal, keyof GoalFields> & { fields: string };
-type QuestionRow = Omit<Decision, keyof Proposal | "events"> & {
+type QuestionRow = Omit<
+  Decision,
+  keyof Proposal | "events" | "implementation" | "approvedTaskId"
+> & {
   proposal: string;
+  implementation: string | null;
+  approvedTaskId: string | null;
 };
 type EventRow = DecisionEvent & { decisionId: string };
 
 const decodeGoal = Schema.decodeUnknownSync(Schema.fromJsonString(GoalFields));
 const decodeProposal = Schema.decodeUnknownSync(
   Schema.fromJsonString(Proposal),
+);
+const decodeImplementation = Schema.decodeUnknownSync(
+  Schema.fromJsonString(Implementation),
 );
 const deferMs = 24 * 60 * 60 * 1000;
 const expired = "Planning timed out. Try again.";
@@ -81,13 +112,14 @@ export async function readDecisions(
   const [catalog, goals, decisions, history, jobs, tasks] = await db.batch([
     query("SELECT * FROM projects ORDER BY name COLLATE NOCASE, id"),
     query(`SELECT id, project_id AS projectId, revision, created_at AS createdAt, updated_at AS updatedAt,
-             json_set(fields, '$.taskIds', (SELECT json_group_array(selected.value)
-               FROM json_each(g.fields, '$.taskIds') selected WHERE ${linkedTask("g.project_id")})) AS fields
+             json_set(fields, '$.taskIds', ${linkedTaskIds}) AS fields
            FROM goals g ORDER BY updated_at DESC, id`),
     query(`SELECT d.id, g.project_id AS projectId, d.goal_id AS goalId, d.revision, d.proposal,
              d.created_at AS createdAt, d.updated_at AS updatedAt, d.status, d.deferred_until AS deferredUntil,
-             d.commit_sha AS "commit"
-           FROM decisions d JOIN goals g ON g.id = d.goal_id ORDER BY d.updated_at DESC, d.id`),
+             d.commit_sha AS "commit", d.implementation, a.task_id AS approvedTaskId
+           FROM decisions d JOIN goals g ON g.id = d.goal_id
+           LEFT JOIN task_approvals a ON a.decision_id = d.id AND a.project_id = g.project_id
+           ORDER BY d.updated_at DESC, d.id`),
     query(`SELECT h.decision_id AS decisionId, h.at, h.action AS kind,
              json_extract(h.payload, '$.choice') AS choice, coalesce(json_extract(h.payload, '$.text'), '') AS text
            FROM planning_history h JOIN decisions d ON d.id = h.decision_id
@@ -97,13 +129,22 @@ export async function readDecisions(
       ? []
       : [
           query(`SELECT j.request_id AS requestId, j.goal_id AS goalId, j.decision_id AS decisionId,
-                j.status, j.error, j.lease_until AS leaseUntil,
+                j.status, j.error, j.implementation, j.lease_until AS leaseUntil,
                 (p.repositoryUrl <> j.repository_url OR p.baseBranch <> j.base_branch) AS changed
              FROM planning_jobs j JOIN projects p ON p.id = j.project_id
              WHERE j.status IN ('queued','active','failed') ORDER BY j.created_at, j.request_id`),
-          query(`SELECT t.project_id AS projectId, i.id, i.title, t.status
+          query(`SELECT t.project_id AS projectId, i.id, i.title, t.status, i.revision,
+                CASE WHEN approval.task_id IS NOT NULL AND t.status = 'not-started' THEN
+                  CASE WHEN approval.task_revision <> i.revision OR NOT (${taskApprovalMatches}) THEN 'approval'
+                    WHEN NOT (${runnerTaskIsUnblocked}) THEN 'prerequisites'
+                  END
+                END AS hold,
+                ${latestRunExpression} AS latestRun
              FROM workspace_tasks t JOIN projects p ON p.id = t.project_id
              JOIN workspace_items i ON i.workspace_id = t.workspace_id AND i.id = t.item_id AND i.kind = 'task'
+             LEFT JOIN task_approvals approval ON approval.task_id = t.item_id AND approval.project_id = p.id
+             LEFT JOIN workspace_task_runs r ON r.workspace_id = t.workspace_id AND r.task_id = t.item_id
+               AND approval.task_id IS NOT NULL
              WHERE t.workspace_id = (${initialWorkspace}) AND ${validItemId("i.id")}
              ORDER BY i.updated_at DESC, i.id`),
         ]),
@@ -122,7 +163,11 @@ export async function readDecisions(
     thread.push(event);
     events.set(decisionId, thread);
   }
-  type JobRow = PlanningJob & { leaseUntil: number | null; changed: number };
+  type JobRow = Omit<PlanningJob, "implementation"> & {
+    implementation: number;
+    leaseUntil: number | null;
+    changed: number;
+  };
   return {
     projects,
     goals: visibleGoals.map(({ fields, ...g }) => ({
@@ -131,20 +176,29 @@ export async function readDecisions(
     })),
     decisions: (decisions!.results as QuestionRow[])
       .filter((d) => goalIds.has(d.goalId))
-      .map(({ proposal, ...d }) => ({
+      .map(({ proposal, implementation, approvedTaskId, ...d }) => ({
         ...d,
         ...decodeProposal(proposal),
+        ...(implementation
+          ? { implementation: decodeImplementation(implementation) }
+          : {}),
+        ...(approvedTaskId ? { approvedTaskId } : {}),
         events: events.get(d.id) ?? [],
         ...(d.deferredUntil !== null && d.deferredUntil <= now
           ? { status: "open" as const, deferredUntil: null }
           : {}),
       })),
-    tasks: ((tasks?.results ?? []) as Task[]).filter((t) =>
-      projectIds.has(t.projectId),
-    ),
+    tasks: ((tasks?.results ?? []) as TaskRow[])
+      .filter((t) => projectIds.has(t.projectId))
+      .map(({ latestRun, hold, ...task }) => ({
+        ...task,
+        ...(hold ? { hold } : {}),
+        ...(latestRun ? { latestRun: JSON.parse(latestRun) } : {}),
+      })),
     planning: ((jobs?.results ?? []) as JobRow[])
       .filter((j) => goalIds.has(j.goalId))
-      .map(({ leaseUntil, changed, ...job }) => {
+      .map(({ leaseUntil, changed, implementation, ...row }) => {
+        const job = implementation ? { ...row, implementation: true } : row;
         if (changed) return { ...job, status: "failed", error: changedProject };
         if (leaseUntil !== null && leaseUntil <= now)
           return { ...job, status: "failed", error: expired };
@@ -170,13 +224,14 @@ export const insertDecision = (
   id: string,
   input: Proposal,
   now: number,
-  target: { goalId: string } | { commit: string },
+  target:
+    { goalId: string } | { commit: string; implementation?: Implementation },
 ) =>
   db
     .prepare(
-      `INSERT INTO decisions (id, goal_id, revision, proposal, status, created_at, updated_at, commit_sha)
+      `INSERT INTO decisions (id, goal_id, revision, proposal, status, created_at, updated_at, commit_sha, implementation)
   SELECT ?1, coalesce(?2, (SELECT goal_id FROM planning_jobs WHERE request_id = ?1)),
-    ?3, ?4, 'open', ?5, ?5, ?6 WHERE changes() = 1`,
+    ?3, ?4, 'open', ?5, ?5, ?6, ?7 WHERE changes() = 1`,
     )
     .bind(
       id,
@@ -185,6 +240,7 @@ export const insertDecision = (
       JSON.stringify(Schema.decodeUnknownSync(Proposal)(input)),
       now,
       "commit" in target ? target.commit : null,
+      "implementation" in target ? JSON.stringify(target.implementation) : null,
     );
 
 // Resolve identity first, then recheck the session, project and exact
@@ -221,11 +277,177 @@ async function projectFor(db: D1Database, command: DecisionCommand) {
     : null;
 }
 
+// Running a proposal turns a private choice into a runnable Task. Read its
+// exact text from the stored offer, then compare the offer and every binding
+// again in the same transaction that creates and assigns the Task.
+async function approveTask(
+  db: D1Database,
+  actor: WorkspaceActor,
+  project: Project,
+  cmd: Extract<DecisionCommand, { action: "approve" }>,
+  now: number,
+  accept: (
+    condition: string,
+    ...values: (string | number | null)[]
+  ) => D1PreparedStatement,
+): Promise<"saved" | "approved" | "conflict"> {
+  const { decisionId } = cmd;
+  const row = await db
+    .prepare(
+      `SELECT d.implementation, g.id AS goalId FROM decisions d
+     JOIN planning_goals g ON g.id = d.goal_id
+     WHERE d.id = ? AND g.project_id = ? AND d.implementation IS NOT NULL`,
+    )
+    .bind(decisionId, project.id)
+    .first<{ implementation: string; goalId: string }>();
+  if (!row) return "conflict";
+  const offer = decodeImplementation(row.implementation);
+  const destination = await resolveCreation(db, actor, {
+    initialOnly: true,
+    parents: [{ kind: "project", id: project.id }],
+  });
+  if ("error" in destination) return "conflict";
+  const privateWorkspace = destination.guard();
+  const account = actor.accountId;
+  const id = crypto.randomUUID();
+  const next = crypto.randomUUID();
+  const prerequisites = offer.prerequisites.map((t) => t.id);
+  const description = implementationDescription(offer);
+  if (hasNewForeignTaskImages(description, id)) return "conflict";
+  const task = taskCreation(
+    db,
+    { accountId: account, kind: "oru" },
+    {
+      id,
+      projectId: project.id,
+      title: offer.title,
+      description,
+      assignee: "oru",
+    },
+    now,
+    destination,
+    { sql: "changes() = 1", bindings: [] },
+  );
+  if (!task) return "conflict";
+  const active = activeWorkspaceActor(actor);
+  const result = await db.batch([
+    accept(
+      `EXISTS (
+        SELECT 1 FROM decisions d JOIN planning_goals g ON d.goal_id = g.id
+        WHERE d.id = ?6 AND g.project_id = ?2 AND d.revision = ?
+          AND (d.status = 'open' OR (d.status = 'deferred' AND d.deferred_until <= ?9))
+          AND d.implementation = ? AND d.commit_sha IS NOT NULL
+          AND json_extract(d.implementation, '$.repositoryUrl') = ?3
+          AND json_extract(d.implementation, '$.baseBranch') = ?4
+          AND json_extract(d.implementation, '$.goalRevision') = g.revision
+          AND json_array_length(${linkedTaskIds}) < ${goalTaskLimit}
+          AND json_array_length(d.implementation, '$.directions') = (
+            SELECT count(*) FROM decisions a WHERE a.goal_id = g.id
+              AND a.status = 'answered' AND a.implementation IS NULL)
+          AND ${currentDirections}
+          AND NOT EXISTS (
+            SELECT 1 FROM json_each(d.implementation, '$.prerequisites') ref
+            WHERE NOT EXISTS (
+              SELECT 1 FROM tasks t JOIN items i ON i.account_id = t.account_id AND i.id = t.item_id
+              JOIN workspace_tasks w ON w.workspace_id = (${initialWorkspace}) AND w.item_id = t.item_id
+              JOIN workspace_items m ON m.workspace_id = w.workspace_id AND m.id = w.item_id
+              WHERE t.account_id = ?1 AND i.kind = 'task' AND m.kind = 'task'
+                AND t.project_id = ?2 AND w.project_id = ?2 AND w.status = t.status
+                AND t.item_id = json_extract(ref.value, '$.id')
+                AND i.revision = json_extract(ref.value, '$.revision') AND m.revision = i.revision
+                AND i.title = json_extract(ref.value, '$.title') AND m.title = i.title
+            )
+          )
+      ) AND ${privateWorkspace.sql}`,
+      cmd.revision,
+      row.implementation,
+      ...privateWorkspace.bindings,
+    ),
+    db
+      .prepare(
+        `UPDATE decisions SET revision = ?, status = 'answered', updated_at = ?, deferred_until = NULL
+      WHERE id = ? AND changes() = 1`,
+      )
+      .bind(next, now, decisionId),
+    ...task.statements,
+    ...(prerequisites.length
+      ? dependencyStatements(
+          db,
+          account,
+          id,
+          task.revision,
+          JSON.stringify({ add: prerequisites, remove: [] }),
+          true,
+        )
+      : []),
+    // task_revision is NOT NULL. A missed task write or partial edge insert
+    // must roll back the approval, including the history entry.
+    db
+      .prepare(
+        `INSERT INTO task_approvals (actor_id, task_id, decision_id, project_id, decision_revision,
+        repository_url, base_branch, release_mode, approved_at, prerequisite_ids, task_revision)
+       SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, (
+         SELECT i.revision FROM items i JOIN tasks t ON t.account_id = i.account_id AND t.item_id = i.id
+         WHERE i.account_id = ?1 AND i.id = ?2 AND i.revision = ?11
+           AND json_array_length(?10) = (SELECT count(*) FROM item_edges
+             WHERE account_id = ?1 AND source_id = ?2 AND kind = 'dependency')
+       ) FROM decisions WHERE id = ?3 AND revision = ?12`,
+      )
+      .bind(
+        account,
+        id,
+        decisionId,
+        project.id,
+        cmd.revision,
+        offer.repositoryUrl,
+        offer.baseBranch,
+        offer.releaseMode,
+        now,
+        JSON.stringify(prerequisites),
+        task.revision,
+        next,
+      ),
+    db
+      .prepare(
+        `UPDATE planning_goals AS g SET revision = ?3, updated_at = ?4,
+        fields = json_set(fields, '$.taskIds', json_insert(${linkedTaskIds}, '$[#]', ?5))
+       WHERE g.id = ?2 AND changes() = 1`,
+      )
+      .bind(account, row.goalId, crypto.randomUUID(), now, id),
+    db
+      .prepare(
+        `UPDATE planning_jobs SET status = 'superseded', lease_until = NULL
+       WHERE goal_id = ? AND status IN ('active','queued','failed') AND changes() = 1`,
+      )
+      .bind(row.goalId),
+    // A second tab can submit the same approved version with a new request
+    // ID. Both see one receipt. Never treat an unrelated ID reuse as success.
+    db
+      .prepare(
+        `SELECT 1 FROM task_approvals WHERE actor_id = ? AND decision_id = ?
+        AND decision_revision = ? AND project_id = ?
+        AND NOT EXISTS (SELECT 1 FROM planning_history WHERE request_id = ? AND payload <> ?)
+        AND EXISTS (${active.sql})`,
+      )
+      .bind(
+        account,
+        decisionId,
+        cmd.revision,
+        project.id,
+        cmd.requestId,
+        JSON.stringify(cmd),
+        ...active.bindings,
+      ),
+  ]);
+  if (!result.at(-1)!.results.length) return "conflict";
+  return result[0]!.results.length ? "approved" : "saved";
+}
+
 export async function applyDecision(
   db: D1Database,
   actor: WorkspaceActor,
   cmd: DecisionCommand,
-): Promise<"saved" | "queued" | "conflict"> {
+): Promise<"saved" | "queued" | "approved" | "conflict"> {
   if (actor.accountId !== instanceOwnerId) return "conflict";
   const project = await projectFor(db, cmd);
   if (!project) return "conflict";
@@ -235,7 +457,10 @@ export async function applyDecision(
   const payload = JSON.stringify(cmd);
   const active = activeWorkspaceActor(actor);
   const enqueue =
-    action === "discuss" || action === "plan" || action === "retry";
+    action === "discuss" ||
+    action === "plan" ||
+    action === "implement" ||
+    action === "retry";
   // The history insert is the compare-and-swap. All following writes are
   // conditional on the preceding statement having changed exactly one row.
   const accept = (condition: string, ...values: (string | number | null)[]) =>
@@ -261,6 +486,8 @@ export async function applyDecision(
         ...values,
         ...active.bindings,
       );
+  if (action === "approve")
+    return approveTask(db, actor, project, cmd, now, accept);
   const writes: D1PreparedStatement[] = [expirePlanningJobs(db, now)];
   if (action === "createGoal" || action === "updateGoal") {
     const fields = JSON.stringify(Schema.decodeUnknownSync(GoalFields)(cmd));
@@ -307,7 +534,7 @@ export async function applyDecision(
       ),
       insertDecision(db, requestId, cmd, now, { goalId: cmd.goalId }),
     );
-  } else if (action === "plan") {
+  } else if (action === "plan" || action === "implement") {
     writes.push(
       accept(
         `EXISTS (SELECT 1 FROM planning_goals g
@@ -330,7 +557,10 @@ export async function applyDecision(
   } else {
     const open =
       "(d.status = 'open' OR (d.status = 'deferred' AND d.deferred_until <= ?9))";
-    const state = action === "reconsider" ? `NOT ${open}` : open;
+    const state =
+      action === "reconsider"
+        ? `NOT ${open} AND NOT EXISTS (SELECT 1 FROM task_approvals WHERE decision_id = d.id)`
+        : open;
     const check =
       action === "answer" && cmd.choice !== null
         ? "AND json_array_length(d.proposal, '$.options') > ?"
@@ -348,7 +578,8 @@ export async function applyDecision(
     writes.push(
       accept(
         `EXISTS (SELECT 1 FROM decisions d JOIN planning_goals g ON g.id = d.goal_id
-        WHERE d.id = ?6 AND d.revision = ? AND g.project_id = ?2 AND ${state} ${check})`,
+        WHERE d.id = ?6 AND d.revision = ? AND g.project_id = ?2 AND ${state} ${check}
+        ${action === "answer" ? "AND d.implementation IS NULL" : ""})`,
         cmd.revision,
         ...(action === "answer" && cmd.choice !== null ? [cmd.choice] : []),
       ),
@@ -377,7 +608,7 @@ export async function applyDecision(
   }
   if (enqueue) {
     const [source, id] =
-      action === "plan"
+      action === "plan" || action === "implement"
         ? [
             "FROM planning_goals g LEFT JOIN decisions d ON 0 WHERE g.id = ?5",
             cmd.goalId,
@@ -396,8 +627,9 @@ export async function applyDecision(
       db
         .prepare(
           `INSERT INTO planning_jobs (request_id, project_id, goal_id, decision_id, created_at,
-        status, repository_url, base_branch, goal_revision, decision_revision)
-        SELECT ?1, g.project_id, g.id, d.id, ?2, 'queued', ?3, ?4, g.revision, d.revision
+        status, repository_url, base_branch, goal_revision, decision_revision, implementation)
+        SELECT ?1, g.project_id, g.id, d.id, ?2, 'queued', ?3, ?4, g.revision, d.revision,
+          ${action === "retry" ? "j.implementation" : action === "implement" ? 1 : 0}
         ${source} AND changes() = 1`,
         )
         .bind(requestId, now, project.repositoryUrl, project.baseBranch, id),

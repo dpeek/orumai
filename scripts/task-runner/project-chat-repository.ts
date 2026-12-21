@@ -274,6 +274,24 @@ const isRelativePath = (value: unknown): value is string =>
           part && part !== "." && part !== ".." && !/[\p{Cc}\\]/u.test(part),
       ));
 
+// Read the manifest at the exact published commit without checking out files
+// or executing any of the project's scripts in a planning turn.
+export async function publishedManifest(
+  checkout: string,
+  revision: Revision,
+  signal: AbortSignal,
+): Promise<unknown> {
+  const result = await inspectGit(
+    checkout,
+    signal,
+    ["cat-file", "blob", `${revision.commit}:package.json`],
+    sourceLimit,
+  );
+  if (result.code || result.truncated)
+    throw new Error("Cannot read the published package.json.");
+  return JSON.parse(result.output);
+}
+
 export async function inspectRepository(
   { checkout, revision, draft }: Inspection,
   name: string,

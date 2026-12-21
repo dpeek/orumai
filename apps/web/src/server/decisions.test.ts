@@ -6,14 +6,18 @@ import {
   DecisionsSnapshot,
   PlanningClaim,
   decisionsApi,
+  implementationDescription,
   planningClaimApi,
   planningResultApi,
+  planningVersionHeader,
 } from "../decisions-contract.ts";
 import { itemsAccountHeader } from "../item-sync-contract.ts";
 import { workspaceIdHeader } from "../workspaces-contract.ts";
 import { redeemInvitationPath } from "../account-invitation-contract.ts";
 import { createTaskProject } from "./task-projects-store.ts";
-import { createTask } from "./tasks-store.ts";
+import { claimTaskRunWithApproval } from "./task-runs-store.ts";
+import { createTask, getTask } from "./tasks-store.ts";
+import { getTaskDependencies } from "./item-relations-store.ts";
 import {
   invitePilot,
   password,
@@ -98,11 +102,12 @@ async function fixture(sqlite: Database) {
     return token;
   };
   const runner = issue();
-  const post = (path: string, body: object, token = runner) =>
+  const post = (path: string, body: object, token = runner, version = "2") =>
     f.request(path, {
       method: "POST",
       headers: {
         authorization: "Bearer " + token,
+        [planningVersionHeader]: version,
         "content-type": "application/json",
       },
       body: JSON.stringify(body),
@@ -126,6 +131,300 @@ async function fixture(sqlite: Database) {
     create,
   };
 }
+
+async function proposeImplementation(
+  f: Awaited<ReturnType<typeof fixture>>,
+  g: { id: string; revision: string },
+  prerequisiteIds: string[] = [],
+  releaseMode: "review" | "deploy" = "review",
+) {
+  const requestId = id();
+  const queued = await f.snapshot({
+    action: "implement",
+    requestId,
+    goalId: g.id,
+    revision: g.revision,
+  });
+  expect(queued.planning).toMatchObject([{ implementation: true, requestId }]);
+  const { leaseId } = await f.claim();
+  const result = await f.post(planningResultApi, {
+    requestId,
+    leaseId,
+    outcome: "completed",
+    commit,
+    proposal: null,
+    reply: null,
+    implementation: {
+      title: "Include project files",
+      scope: "Offer a switch to include directly linked files.",
+      exclusions: "Keep saved searches unchanged.",
+      checks: [
+        "Add two projects with the same file.",
+        "Check the file appears once.",
+      ],
+      prerequisiteIds,
+      releaseMode,
+      rationale: "The owner requested this in a private discussion.",
+      sources: [],
+    },
+  });
+  expect(result.status).toBe(204);
+  const offer = (await f.snapshot()).decisions.find((d) => d.id === requestId)!;
+  return {
+    offer,
+    approve: {
+      action: "approve",
+      revision: offer.revision,
+      decisionId: offer.id,
+      requestId: id(),
+    },
+  };
+}
+
+it("approves exactly the offered task and prerequisites once across concurrent tabs and retries", async () => {
+  using db = new Database(":memory:");
+  const f = await fixture(db);
+  const prerequisite = id();
+  await createTask(
+    f.env.DB,
+    { kind: "owner", accountId: "owner" },
+    {
+      id: prerequisite,
+      projectId: f.projectId,
+      title: "List files",
+      status: "completed",
+    },
+    Date.now(),
+  );
+  const g = (await f.snapshot({ ...f.create, taskIds: [prerequisite] }))
+    .goals[0]!;
+  const { offer, approve } = await proposeImplementation(f, g, [prerequisite]);
+  expect(offer.implementation?.prerequisites).toMatchObject([
+    { id: prerequisite, title: "List files" },
+  ]);
+  expect(
+    (await f.browser({ ...approve, action: "answer", choice: 0, text: "" }))
+      .status,
+  ).toBe(409);
+  expect((await f.snapshot()).tasks).toHaveLength(1);
+  // Simulate a silently skipped edge. The Task and the approval must roll
+  // back together so the exact same request can be retried after recovery.
+  db.run(
+    `CREATE TRIGGER skip_edge BEFORE INSERT ON item_edges BEGIN SELECT RAISE(IGNORE); END`,
+  );
+  expect((await f.browser(approve)).status).toBe(503);
+  db.run("DROP TRIGGER skip_edge");
+  expect(await f.snapshot()).toMatchObject({
+    tasks: [{ id: prerequisite }],
+    decisions: [offer],
+    goals: [g],
+  });
+  const [first, second] = await Promise.all([
+    f.snapshot({ ...approve, title: "Overridden", releaseMode: "deploy" }),
+    f.snapshot({ ...approve, requestId: id() }),
+  ]);
+  const decision = first.decisions[0]!;
+  const taskId = decision.approvedTaskId!;
+  expect(second.decisions).toEqual(first.decisions);
+  expect((await f.snapshot(approve)).decisions).toEqual(first.decisions);
+  expect(first.tasks).toHaveLength(2);
+  expect(first.tasks.find((t) => t.id === taskId)?.hold).toBeUndefined();
+  expect(first.goals[0]!.taskIds).toEqual([prerequisite, taskId]);
+  expect(first.goals[0]!.revision).not.toBe(g.revision);
+  expect(decision).toMatchObject({
+    status: "answered",
+    events: [{ kind: "approve" }],
+  });
+  const task = (await getTask(f.env.DB, "owner", taskId))!;
+  expect(task).toMatchObject({
+    title: "Include project files",
+    description: implementationDescription(offer.implementation!),
+    status: "not-started",
+    tagIds: [],
+    assignee: "oru",
+    projectId: f.projectId,
+  });
+  expect(task.description).not.toContain("private discussion");
+  expect(await getTaskDependencies(f.env.DB, "owner", taskId)).toMatchObject({
+    dependsOn: [{ id: prerequisite }],
+    blocks: [],
+  });
+  expect(db.query("SELECT * FROM task_approvals").all()).toMatchObject([
+    {
+      decision_id: offer.id,
+      decision_revision: offer.revision,
+      actor_id: "owner",
+      task_id: taskId,
+      task_revision: task.revision,
+      release_mode: "review",
+      prerequisite_ids: JSON.stringify([prerequisite]),
+    },
+  ]);
+  expect(
+    (await f.browser({ ...approve, requestId: f.create.requestId })).status,
+  ).toBe(409);
+  expect(
+    (
+      await f.browser({
+        ...approve,
+        action: "reconsider",
+        revision: decision.revision,
+        requestId: id(),
+      })
+    ).status,
+  ).toBe(409);
+  const runId = id();
+  const receipt = await claimTaskRunWithApproval(
+    f.env.DB,
+    { kind: "oru", accountId: "owner" },
+    {
+      taskId,
+      runId,
+      projectId: f.projectId,
+      revision: task.revision,
+      source: "assignment",
+      approvalProtocol: 1,
+      repository: {
+        url: offer.implementation!.repositoryUrl,
+        baseBranch: "main",
+      },
+    },
+    Date.now(),
+  );
+  expect(receipt).toMatchObject({
+    approvedRelease: "review",
+    revision: expect.any(String),
+  });
+  expect(
+    (await f.snapshot()).tasks.find((t) => t.id === taskId)?.latestRun,
+  ).toMatchObject({ id: runId, phase: "setup" });
+});
+
+it("distinguishes an incomplete prerequisite from a changed approval in History", async () => {
+  using db = new Database(":memory:");
+  const f = await fixture(db);
+  const prerequisite = id();
+  await createTask(
+    f.env.DB,
+    { kind: "owner", accountId: "owner" },
+    {
+      id: prerequisite,
+      projectId: f.projectId,
+      title: "List files",
+      status: "not-started",
+    },
+    Date.now(),
+  );
+  const g = (await f.snapshot(f.create)).goals[0]!;
+  const { approve } = await proposeImplementation(f, g, [prerequisite]);
+  const approved = await f.snapshot(approve);
+  const taskId = approved.decisions[0]!.approvedTaskId!;
+  expect(approved.tasks.find((t) => t.id === taskId)?.hold).toBe(
+    "prerequisites",
+  );
+  db.run("DELETE FROM item_edges WHERE source_id = ?", [taskId]);
+  expect((await f.snapshot()).tasks.find((t) => t.id === taskId)?.hold).toBe(
+    "approval",
+  );
+});
+
+it("retains the approval after task deletion and rejects another proposal on the original goal revision", async () => {
+  using db = new Database(":memory:");
+  const f = await fixture(db);
+  const g = (await f.snapshot(f.create)).goals[0]!;
+  const { approve, offer } = await proposeImplementation(f, g, [], "deploy");
+  const other = await proposeImplementation(f, g);
+  const approved = await f.snapshot(approve);
+  const taskId = approved.tasks[0]!.id;
+  expect(
+    db.query("SELECT task_id, release_mode FROM task_approvals").all(),
+  ).toEqual([{ task_id: taskId, release_mode: "deploy" }]);
+  expect((await f.browser(other.approve)).status).toBe(409);
+  db.run("DELETE FROM items WHERE id=?", [taskId]);
+  const replay = await f.snapshot({ ...approve, requestId: id() });
+  expect(replay.tasks).toEqual([]);
+  expect(replay.decisions.find((d) => d.id === offer.id)?.approvedTaskId).toBe(
+    taskId,
+  );
+});
+
+it("holds proposals when the goal, directions, prerequisites, repository or access change", async () => {
+  using db = new Database(":memory:");
+  const f = await fixture(db);
+  const prerequisite = id();
+  await createTask(
+    f.env.DB,
+    { kind: "owner", accountId: "owner" },
+    { id: prerequisite, projectId: f.projectId, title: "List files" },
+    Date.now(),
+  );
+  const g = (await f.snapshot(f.create)).goals[0]!;
+  const question = (
+    await f.snapshot({
+      action: "propose",
+      requestId: id(),
+      goalId: g.id,
+      ...proposal,
+    })
+  ).decisions[0]!;
+  const first = await proposeImplementation(f, g);
+  const answered = await f.snapshot({
+    action: "answer",
+    requestId: id(),
+    decisionId: question.id,
+    revision: question.revision,
+    choice: 0,
+    text: "",
+  });
+  expect((await f.browser(first.approve)).status).toBe(409);
+  const answer = answered.decisions.find((d) => d.id === question.id)!;
+  const second = await proposeImplementation(f, g, [prerequisite]);
+  db.run("UPDATE workspace_tasks SET project_id=? WHERE item_id=?", [
+    f.other,
+    prerequisite,
+  ]);
+  expect((await f.browser(second.approve)).status).toBe(409);
+  db.run("UPDATE workspace_tasks SET project_id=? WHERE item_id=?", [
+    g.projectId,
+    prerequisite,
+  ]);
+  db.run("UPDATE task_projects SET base_branch='release' WHERE id=?", [
+    g.projectId,
+  ]);
+  expect((await f.browser(second.approve)).status).toBe(409);
+  db.run("UPDATE task_projects SET base_branch='main' WHERE id=?", [
+    g.projectId,
+  ]);
+  await f.snapshot({
+    action: "reconsider",
+    decisionId: answer.id,
+    revision: answer.revision,
+    requestId: id(),
+  });
+  expect((await f.browser(second.approve)).status).toBe(409);
+  const third = await proposeImplementation(f, g);
+  const changed = (
+    await f.snapshot({
+      ...goal,
+      action: "updateGoal",
+      requestId: id(),
+      goalId: g.id,
+      revision: g.revision,
+      title: "New scope",
+    })
+  ).goals[0]!;
+  expect((await f.browser(third.approve)).status).toBe(409);
+  const fourth = await proposeImplementation(f, changed);
+  db.run("DELETE FROM workspace_item_readers WHERE account_id='owner'");
+  expect((await f.browser(fourth.approve)).status).toBe(409);
+  expect(db.query("SELECT * FROM task_approvals").all()).toEqual([]);
+  expect(
+    db.query("SELECT * FROM planning_history WHERE action='approve'").all(),
+  ).toEqual([]);
+  expect(db.query("SELECT item_id FROM tasks").all()).toEqual([
+    { item_id: prerequisite },
+  ]);
+});
 
 it("limits decisions to the owner and configured private projects, including linked tasks", async () => {
   using db = new Database(":memory:");
@@ -187,6 +486,7 @@ it("limits decisions to the owner and configured private projects, including lin
   expect(created.projects).toHaveLength(2);
   expect(created.tasks).toEqual([
     {
+      revision: expect.any(String),
       projectId: f.projectId,
       id: taskId,
       title: "Linked task",
@@ -469,4 +769,101 @@ it("expires dead leases and rechecks goal revisions and repository bindings", as
   });
   expect((await fail(stale)).status).toBe(409);
   expect((await snapshot()).planning).toEqual([]);
+});
+
+it("binds an implementation request to its planning turn and its exact result", async () => {
+  using db = new Database(":memory:");
+  const f = await fixture(db);
+  const g = (await f.snapshot(f.create)).goals[0]!;
+  const queued = {
+    action: "implement",
+    requestId: id(),
+    goalId: g.id,
+    revision: g.revision,
+  };
+  await f.snapshot(queued);
+  expect((await f.post(planningClaimApi, {}, undefined, "1")).status).toBe(204);
+  const turn = await f.claim();
+  expect(turn.implementation).toBe(true);
+  const base = {
+    requestId: turn.requestId,
+    leaseId: turn.leaseId,
+    commit,
+    outcome: "completed",
+    proposal: null,
+    reply: null,
+  };
+  const implementation = {
+    title: "Add search opt-in",
+    scope: "Only directly linked documents.",
+    exclusions: "No changes to existing saved searches.",
+    rationale: "Keep search predictable.",
+    checks: ["Deduplicate shared files."],
+    prerequisiteIds: [],
+    releaseMode: "deploy",
+    sources: ["search.ts"],
+  };
+  const submit = async (patch: object) =>
+    (await f.post(planningResultApi, { ...base, ...patch })).status;
+  expect(await submit({ proposal })).toBe(409);
+  expect(await submit({ reply: "OK" })).toBe(409);
+  expect(await submit({ implementation, proposal })).toBe(400);
+  expect(
+    await submit({
+      implementation: { ...implementation, releaseMode: "automatic" },
+    }),
+  ).toBe(400);
+  expect(
+    await submit({
+      implementation: { ...implementation, prerequisiteIds: [id()] },
+    }),
+  ).toBe(409);
+  expect(await submit({ implementation })).toBe(204);
+  expect(await submit({ implementation })).toBe(204);
+  expect(
+    await submit({
+      implementation: { ...implementation, releaseMode: "review" },
+    }),
+  ).toBe(409);
+  const data = await f.snapshot();
+  expect(data.tasks).toEqual([]);
+  expect(data.decisions).toHaveLength(1);
+  const offer = data.decisions[0]!;
+  expect(offer).toMatchObject({
+    id: turn.requestId,
+    commit,
+    implementation: {
+      goalRevision: g.revision,
+      repositoryUrl: turn.project.repositoryUrl,
+      baseBranch: turn.project.baseBranch,
+      releaseMode: "deploy",
+    },
+  });
+  await f.snapshot({
+    action: "discuss",
+    requestId: id(),
+    decisionId: offer.id,
+    revision: offer.revision,
+    text: "Would saved views change?",
+  });
+  expect((await f.post(planningClaimApi, {}, undefined, "1")).status).toBe(204);
+  const reply = await f.claim();
+  expect(reply.decisions[0]?.implementation).toEqual(offer.implementation);
+  expect(reply.decisionId).toBe(offer.id);
+  expect(reply.implementation).toBeUndefined();
+  expect(
+    await submit({
+      requestId: reply.requestId,
+      leaseId: reply.leaseId,
+      implementation,
+    }),
+  ).toBe(409);
+  expect(
+    await submit({
+      requestId: reply.requestId,
+      leaseId: reply.leaseId,
+      reply: "Existing views keep their filters.",
+    }),
+  ).toBe(204);
+  expect((await f.snapshot()).tasks).toEqual([]);
 });

@@ -74,12 +74,28 @@ with a base branch in their private initial workspace.
   discuss it with Oru, defer for 24 hours or decline. **Save direction**
   records the answer without starting a task or authorizing a release.
 - **History** searches past choices and discussions. **Reconsider** reopens
-  a question and preserves earlier answers.
+  a question and preserves earlier answers. Approved tasks keep their original
+  proposal, a link to the task and the latest run when available.
 
-For a local walkthrough, a fresh seeded workspace includes an Atlas question
-about project search. Save a direction and find it in History. The sample
-projects use placeholder repositories, so use a real configured project to
-try **Ask Oru to propose a decision** or **Discuss → Send to Oru**.
+### From a goal to one task
+
+1. Choose **Ask Oru for a task proposal** from the goal in Plan or from a
+   saved direction in History. Oru drafts one change for review in **Needs you**.
+2. Review its scope, exclusions, acceptance checks, prerequisites and release
+   target. The runner reads the published branch's `package.json`. Projects
+   need `orumai:verify`. With `orumai:deploy` the action is **Queue and deploy
+   after checks**. Otherwise it's **Queue for branch review**.
+3. Approve to create one task assigned to Oru and linked to the goal. No
+   `ready` tag is needed. Retrying the same approval returns the same task.
+   History shows when prerequisites still need to finish or the approval
+   needs review. If the approved task or its inputs change, check the
+   existing task before requesting a fresh proposal. Each approval creates
+   a new task.
+
+Try both paths in a fresh seeded workspace. Save a direction on the Atlas
+search question, then approve the Pigment branch proposal and open the task
+from History. The samples use placeholder repositories. Generating a new
+proposal or running the task needs a configured repository.
 
 Each request waits for a [runner](#run-tagged-tasks-with-codex) with planning
 support. Oru gets a fresh read-only turn with the published base commit, the
@@ -87,7 +103,9 @@ goal, recent decisions for that goal, up to 50 task summaries and excerpts
 from up to four documents linked directly to that project. Filtering the
 inbox never combines project contexts. Review the proposed question or reply
 here. Failed or expired requests can be retried from the goal or decision.
-See the [proposal](doc/decisions.md) for the planned approval and delivery flow.
+Roll out the D1 migration and Worker before updating the runner. Older
+runners can still claim manual work but skip approved tasks. See the
+[work model](doc/work-model.md) and [Decisions roadmap](doc/decisions.md).
 
 ## Related items
 

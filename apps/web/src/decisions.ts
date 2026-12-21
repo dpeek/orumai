@@ -8,7 +8,9 @@ import {
   DecisionsSnapshot,
   decisionsApi,
   type Goal,
+  goalTaskLimit,
   Horizon,
+  implementationDescription,
 } from "./decisions-contract.ts";
 import { DecisionTab, DecisionsRoute } from "./decisions-route.ts";
 import { itemsAccountHeader } from "./item-sync-contract.ts";
@@ -121,6 +123,8 @@ export const Message = UiSchema.TaggedEnum({
   SaveGoal: {},
   Cancel: {},
   Plan: {},
+  Implement: {},
+  Approve: { id: ItemId, revision: ItemId },
   Retry: { jobId: ItemId },
   AddQuestion: {},
   ChangeQuestion: {
@@ -167,13 +171,15 @@ export const visibleDecisions = (model: Model) => {
     .filter((d) => {
       if (!included(model, d.projectId)) return false;
       if (!history) return effectiveStatus(d, model.now) === "open";
-      if (!d.events.length) return false;
+      if (!d.events.length && !d.approvedTaskId) return false;
       if (!model.query.trim()) return true;
       const haystack = [
         data.projects.find((p) => p.id === d.projectId)?.name,
         data.goals.find((g) => g.id === d.goalId)?.title,
         d.question,
         d.rationale,
+        d.implementation && implementationDescription(d.implementation),
+        d.approvedTaskId && "approved",
         ...d.options,
         ...d.events.map((e) => e.text),
       ]
@@ -195,6 +201,57 @@ export const selectedGoal = (m: Model) => {
   return m.data?.goals.find((g) => g.id === goalId);
 };
 
+export const proposalLimit = (goal: Goal) =>
+  goal.taskIds.length >= goalTaskLimit
+    ? "Unlink a task in Edit goal, then ask Oru for a new proposal."
+    : null;
+
+// Explain drift before the owner clicks. The Worker checks again when it
+// accepts the approval. Labels and the selected filters confer no authority.
+export function approvalIssue(data: DecisionsSnapshot, d: Decision) {
+  const proposal = d.implementation;
+  if (!proposal || !d.commit) return "The proposal has no verified source.";
+  const project = data.projects.find((p) => p.id === d.projectId);
+  if (
+    proposal.repositoryUrl !== project?.repositoryUrl ||
+    proposal.baseBranch !== project.baseBranch
+  )
+    return "The repository or base branch changed.";
+  const goal = data.goals.find(
+    (g) => g.id === d.goalId && g.projectId === d.projectId,
+  );
+  const limit = goal && proposalLimit(goal);
+  if (limit) return limit;
+  if (goal?.revision !== proposal.goalRevision) return "The goal changed.";
+  const answers = data.decisions.filter(
+    (item) =>
+      item.goalId === goal.id &&
+      !item.implementation &&
+      item.status === "answered",
+  );
+  if (
+    answers.length !== proposal.directions.length ||
+    proposal.directions.some(
+      ({ id, revision }) =>
+        !answers.some((item) => item.id === id && item.revision === revision),
+    )
+  )
+    return "A saved direction changed.";
+  if (
+    proposal.prerequisites.some(
+      ({ id, revision }) =>
+        !data.tasks.some(
+          (task) =>
+            task.projectId === d.projectId &&
+            task.id === id &&
+            task.revision === revision,
+        ),
+    )
+  )
+    return "A prerequisite changed or left the project.";
+  return null;
+}
+
 const selection = (m: Model, id: string | null, detailOpen: boolean): Model => {
   const rows = m.tab === "plan" ? visibleGoals(m) : visibleDecisions(m);
   const row = rows.find((r) => r.id === id) ?? rows[0];
@@ -202,7 +259,10 @@ const selection = (m: Model, id: string | null, detailOpen: boolean): Model => {
     ...m,
     ...clean,
     selectedId: row?.id ?? null,
-    choice: row && "recommended" in row ? row.recommended : null,
+    choice:
+      row && "recommended" in row && !row.implementation
+        ? row.recommended
+        : null,
     detailOpen: detailOpen && !!row && (!id || row.id === id),
     error: null,
     notice: null,
@@ -312,6 +372,11 @@ function received(m: Model, data: DecisionsSnapshot): Model {
     // If another tab resolves the question mid-edit, keep both drafts with
     // their original question. Never transfer them to the next inbox row.
     const decision = selectedDecision(next);
+    if (m.tab === "needs" && decision?.approvedTaskId && !m.note.trim())
+      return {
+        ...selection({ ...next, tab: "history", query: "" }, decision.id, true),
+        notice: "This proposal was already approved.",
+      };
     if (
       m.tab === "needs" &&
       decision &&
@@ -402,6 +467,17 @@ function received(m: Model, data: DecisionsSnapshot): Model {
         note: "",
         notice: "Message saved. Waiting for Oru.",
       };
+    case "approve":
+      return {
+        ...selection(
+          { ...updated, tab: "history", query: "" },
+          saved.decisionId,
+          true,
+        ),
+        notice: "Task queued for Oru.",
+      };
+    case "implement":
+      return { ...updated, notice: "Oru will draft a task for your review." };
     case "retry":
     case "plan":
       return { ...updated, notice: "Request queued for Oru." };
@@ -564,6 +640,11 @@ export function update(m: Model, msg: Message): Result {
       if (msg.status === 409) {
         return request({ ...next, attempt: null, notice: conflictNotice });
       }
+      if (m.pending && m.attempt?.action === "approve")
+        return error(
+          next,
+          "Could not confirm approval. Refresh to check the result or retry this proposal.",
+        );
       return error(
         next,
         m.pending
@@ -621,12 +702,33 @@ export function update(m: Model, msg: Message): Result {
       return { model: { ...m, note: msg.text, error: null } };
     case "ToggleDiscussion":
       return { model: { ...m, discussing: !m.discussing } };
+    case "Approve": {
+      if (
+        !m.data ||
+        !d?.implementation ||
+        d.approvedTaskId ||
+        d.id !== msg.id ||
+        d.revision !== msg.revision ||
+        effectiveStatus(d, m.now) !== "open" ||
+        dirty(m)
+      )
+        return { model: m };
+      const issue = approvalIssue(m.data, d);
+      if (issue) return error(m, issue);
+      return request(m, {
+        requestId: crypto.randomUUID(),
+        action: "approve",
+        decisionId: d.id,
+        revision: d.revision,
+      });
+    }
     case "Answer":
     case "Decline":
     case "Defer":
     case "Reconsider":
     case "Discuss": {
-      if (!d) return { model: m };
+      if (!d || d.approvedTaskId || (d.implementation && msg._tag === "Answer"))
+        return { model: m };
       const ref = {
         requestId: crypto.randomUUID(),
         decisionId: d.id,
@@ -681,7 +783,8 @@ export function update(m: Model, msg: Message): Result {
       const taskIds = ids.includes(msg.id)
         ? ids.filter((id) => id !== msg.id)
         : [...ids, msg.id];
-      if (taskIds.length > 50) return error(m, "Link up to 50 tasks per goal.");
+      if (taskIds.length > goalTaskLimit)
+        return error(m, `Link up to ${goalTaskLimit} tasks per goal.`);
       return { model: { ...m, error: null, goalDraft: { ...draft, taskIds } } };
     }
     case "SaveGoal":
@@ -734,10 +837,15 @@ export function update(m: Model, msg: Message): Result {
       });
     }
     case "Plan":
-      return goal
+    case "Implement":
+      return goal &&
+        (msg._tag === "Plan" || !proposalLimit(goal)) &&
+        !m.data?.planning.some(
+          (job) => job.goalId === goal.id && !job.decisionId,
+        )
         ? request(m, {
             requestId: crypto.randomUUID(),
-            action: "plan",
+            action: msg._tag === "Plan" ? "plan" : "implement",
             goalId: goal.id,
             revision: goal.revision,
           })

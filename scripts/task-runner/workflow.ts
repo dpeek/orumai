@@ -137,6 +137,7 @@ export function createWorkflow(options: {
   baseBranch?: string;
   reviewBranch?: string;
   scriptedDeployment?: boolean;
+  approvedRelease?: "review" | "deploy" | undefined;
   slotTimeoutMs?: number;
   waiting: () => Promise<void>;
   publishing: () => Promise<void>;
@@ -319,6 +320,13 @@ export function createWorkflow(options: {
       const log = await open(logPath, "a+", 0o600);
       try {
         const scripts = await projectScripts(snapshot);
+        if (
+          options.approvedRelease &&
+          options.approvedRelease !== (scripts.deploy ? "deploy" : "review")
+        )
+          return failure(
+            "The candidate changes the approved release mode. Request a new decision.",
+          );
         if (options.scriptedDeployment) requireDeployScript(scripts);
         for (const script of [scripts.setup, scripts.verify]) {
           if (!script) continue;
@@ -441,15 +449,24 @@ export function createWorkflow(options: {
       return failure(
         `HEAD matches ${baseBranch}. Commit the task changes before publishing.`,
       );
-    if (
-      options.scriptedDeployment &&
-      !scriptsFromManifest(
+    if (options.scriptedDeployment || options.approvedRelease) {
+      const upstreamScripts = scriptsFromManifest(
         JSON.parse(await git(["show", `${upstream}:package.json`])),
-      ).deploy
-    )
-      return failure(
-        `origin/${baseBranch} removed orumai:deploy. Restart the task so it can publish for review.`,
       );
+      if (
+        options.approvedRelease &&
+        (options.approvedRelease !==
+          (upstreamScripts.deploy ? "deploy" : "review") ||
+          options.approvedRelease !== (reviewBranch ? "review" : "deploy"))
+      )
+        return failure(
+          "The approved release mode no longer matches the publication target.",
+        );
+      if (options.scriptedDeployment && !upstreamScripts.deploy)
+        return failure(
+          `origin/${baseBranch} removed orumai:deploy. Restart the task so it can publish for review.`,
+        );
+    }
     // Time spent waiting for a production release is outside the verification
     // budget, including when the preceding release needs a repair.
     const remaining = Math.max(0, deadlineAt - performance.now());

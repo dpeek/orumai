@@ -250,16 +250,17 @@ export async function runNext(
       baseBranch,
     });
     if (settings.intake?.aborted) return;
-    const revision = await queue.claim(
+    const claim = await queue.claimRun(
       task.id,
       task.revision,
       runId,
       next.source,
     );
-    if (!revision) {
+    if (!claim?.revision) {
       await record("claim-lost");
       return;
     }
+    const { revision, approvedRelease } = claim;
     claimed = true;
     settings.claimed?.(task.id, task.title);
     heartbeat = (async () => {
@@ -334,6 +335,10 @@ export async function runNext(
     ]);
     const scripts = await projectScripts(repo);
     const deploy = scripts.deploy !== undefined;
+    if (approvedRelease && approvedRelease !== (deploy ? "deploy" : "review"))
+      throw new Error(
+        "The repository release mode changed after approval. Review this task in Decisions.",
+      );
     const reviewBranch = deploy ? undefined : `codex/${runId}`;
     if (scripts.setup) {
       const setupLog = join(run, "setup.log");
@@ -422,6 +427,7 @@ ${JSON.stringify({ id: task.id, title: task.title, description: task.description
       baseBranch,
       reviewBranch,
       scriptedDeployment: deploy,
+      approvedRelease,
       waiting: async () => {
         await advance({ phase: "waiting-to-publish" });
         await record("waiting-to-publish");
@@ -463,6 +469,13 @@ ${JSON.stringify({ id: task.id, title: task.title, description: task.description
           throw new Error(
             "The task changed after it was claimed. Publishing requires the current run.",
           );
+        if (approvedRelease)
+          await queue.assertApproval({
+            taskId: task.id,
+            runId,
+            revision,
+            releaseMode: approvedRelease,
+          });
         await record("pushing", { sha, reviewBranch });
         const sessionId =
           deploy && legacyOrumaiSession
@@ -475,6 +488,7 @@ ${JSON.stringify({ id: task.id, title: task.title, description: task.description
           sha,
           origin,
           repository,
+          ...(approvedRelease ? { approvedRelease } : {}),
           ...(reviewBranch ? { reviewBranch } : { direct: true }),
           ...(sessionId ? { sessionId } : {}),
           ...(summary ? { summary } : {}),
@@ -710,6 +724,13 @@ export async function recoverDeployment(
   const record = (phase: string, details: Record<string, unknown> = {}) =>
     recordRunEvent(run, taskId, origin, phase, { sha, ...details });
   const assertCurrent = async () => {
+    if (deployment.approvedRelease)
+      await queue.assertApproval({
+        taskId,
+        runId,
+        revision,
+        releaseMode: "deploy",
+      });
     const task = await queue.get(taskId);
     if (
       task.revision !== revision ||
@@ -747,11 +768,15 @@ export async function recoverDeployment(
     repository,
     direct: true,
     repair: true,
+    ...(deployment.approvedRelease
+      ? { approvedRelease: deployment.approvedRelease }
+      : {}),
   } as const;
   const preview = await previewFor(repository, runId).catch(() => undefined);
   const existingPreview = (await preview?.exists()) ? preview : undefined;
   let publicationAttempted = false;
   const workflow = createWorkflow({
+    approvedRelease: deployment.approvedRelease,
     repo,
     mirror,
     run,

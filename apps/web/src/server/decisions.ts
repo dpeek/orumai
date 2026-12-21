@@ -10,9 +10,12 @@ import {
   PlanningResult,
   decisionsApi,
   planningClaimApi,
+  planningQueued,
   planningResultApi,
+  planningVersionHeader,
 } from "../decisions-contract.ts";
 import { itemsAccountHeader } from "../item-sync-contract.ts";
+import { tasksChanged } from "../tasks-contract.ts";
 import { jsonError, privateHeaders } from "./api-response.ts";
 import { ownerId, type authHttp } from "./auth.ts";
 import {
@@ -41,7 +44,7 @@ export function decisionRoutes(
     DB: db,
     FILE_UPLOADS: files,
   }: { DB: D1Database } & Pick<WorkerEnv, "FILE_UPLOADS">,
-  wake: () => void,
+  wake: (change: typeof planningQueued | typeof tasksChanged) => void,
 ) {
   const snapshot = (write: boolean) =>
     Effect.gen(function* () {
@@ -64,7 +67,8 @@ export function decisionRoutes(
             409,
             "The plan changed or a request is already in progress. Refresh and try again.",
           );
-        if (result === "queued") wake();
+        if (result === "queued") wake(planningQueued);
+        if (result === "approved") wake(tasksChanged);
       }
       const data = yield* Effect.tryPromise(() => readDecisions(db, actor));
       return yield* HttpServerResponse.schemaJson(DecisionsSnapshot)(data, {
@@ -80,8 +84,14 @@ export function decisionRoutes(
 
   const claim = Effect.gen(function* () {
     const token = yield* requireCliScope(taskRunnerScope);
+    const request = yield* HttpServerRequest.HttpServerRequest;
     const result = yield* Effect.tryPromise(() =>
-      claimPlanning(db, files, token.id),
+      claimPlanning(
+        db,
+        files,
+        token.id,
+        request.headers[planningVersionHeader] === "2",
+      ),
     );
     return result
       ? yield* HttpServerResponse.schemaJson(PlanningClaim)(result, {

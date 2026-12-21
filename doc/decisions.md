@@ -2,6 +2,12 @@
 
 **Proposal** · One inbox across projects. One living plan per project.
 
+The [current workflow](../README.md#from-a-goal-to-one-task) supports
+private goals, on-demand planning, approval of one task and its latest run.
+[How Orumai represents work](work-model.md) keeps Goal as a name in Plan
+and proposes a Task role for the underlying outcome. Proactive planning,
+delegated approvals and durable evidence across attempts remain future work.
+
 Oru should be able to answer four questions after every Codex session has
 been deleted. What are we trying to achieve? What have we agreed? What
 actually works today? What can I do next without interrupting the owner?
@@ -68,8 +74,8 @@ would exceed the agreed scope.
 
 ## What Oru remembers
 
-Introduce **Goal** and **Decision**. Give each a stable ID, workspace,
-project and revision. Keep the other records in their existing domains.
+Give each **Goal** and **Decision** a stable ID, workspace, project and
+revision. Keep the other records in their existing domains.
 
 | Record | Responsibility |
 | --- | --- |

@@ -7,6 +7,7 @@ import {
   uniqueIndex,
 } from "drizzle-orm/sqlite-core";
 import { taskProjects } from "./task-tables.ts";
+import { accounts } from "./database.ts";
 
 // The owning account and its private initial workspace come from the original
 // project, never a workspace copy. No planning rows enter the shared item feed.
@@ -42,6 +43,7 @@ export const decisions = sqliteTable(
     id: text().primaryKey(),
     goalId: goal(),
     proposal: text().notNull(),
+    implementation: text(),
     commit: text("commit_sha"),
     status: text().notNull(),
     deferredUntil: integer("deferred_until"),
@@ -85,6 +87,8 @@ export const planningJobs = sqliteTable(
     repositoryUrl: text("repository_url").notNull(),
     baseBranch: text("base_branch").notNull(),
     goalRevision: text("goal_revision").notNull(),
+    implementation: integer({ mode: "boolean" }).notNull().default(false),
+    proposalContext: text("proposal_context"),
     decisionRevision: text("decision_revision"),
     error: text(),
   },
@@ -103,3 +107,21 @@ export const planningJobs = sqliteTable(
       .where(sql`${t.status} IN ('queued', 'active')`),
   ],
 );
+
+// The approval is retained when the task is removed. An old offer can never
+// create a second task, and a reused task ID cannot inherit its authority.
+export const taskApprovals = sqliteTable("task_approvals", {
+  taskId: text("task_id").primaryKey(),
+  decisionId: text("decision_id").notNull().unique(),
+  projectId: text("project_id").notNull(),
+  taskRevision: text("task_revision").notNull(),
+  decisionRevision: text("decision_revision").notNull(),
+  repositoryUrl: text("repository_url").notNull(),
+  baseBranch: text("base_branch").notNull(),
+  releaseMode: text("release_mode", { enum: ["review", "deploy"] }).notNull(),
+  prerequisiteIds: text("prerequisite_ids").notNull(),
+  approvedAt: integer("approved_at").notNull(),
+  actorId: text("actor_id")
+    .notNull()
+    .references(() => accounts.id, { onDelete: "cascade" }),
+});

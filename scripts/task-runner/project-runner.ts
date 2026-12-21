@@ -241,6 +241,8 @@ export async function openProjectRunner(
                 }
               : undefined,
             release: production.observe,
+            assertApproval: (check) =>
+              withQueue(null, (queue) => queue.assertApproval(check)),
             recover: orumaiRelease
               ? (deployment, run, failure, recoverySignal) =>
                   withQueue(null, (queue) =>

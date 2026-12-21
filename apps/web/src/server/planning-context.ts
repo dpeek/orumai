@@ -17,7 +17,7 @@ export async function planningContext(
   const [tasks, files] = await Promise.all([
     db
       .prepare(
-        `SELECT i.id, i.title, t.status FROM workspace_tasks t
+        `SELECT i.id, i.title, i.revision, t.status FROM workspace_tasks t
        JOIN workspace_items i ON i.workspace_id = t.workspace_id AND i.id = t.item_id AND i.kind = 'task'
        WHERE t.workspace_id = (${initialWorkspace}) AND t.project_id = ?2
          AND ${runnerProject("?2")} AND ${validItemId("i.id")}

@@ -13,6 +13,7 @@ import {
 } from "../production-release.ts";
 import { PublishQueue } from "./publish-queue.ts";
 import { productionDeployer } from "./production.ts";
+import { savePendingDeployment, watchDeployments } from "./deployments.ts";
 
 const reconciliation = {
   oldDoClassNameByLogicalId: { INDEX: "Index" },
@@ -344,14 +345,70 @@ it("deploys the confirmed project branch through its script and resumes from the
       signal: AbortSignal.timeout(10_000),
     };
     const runner = await productionDeployer(options);
-    expect(await runner.observe(sha, run)).toBeUndefined();
+    let checked = false;
+    expect(
+      await runner.observe(sha, run, false, async () => {
+        checked = true;
+      }),
+    ).toBeUndefined();
     await runner.close();
+    expect(checked).toBe(true);
     const restarted = await productionDeployer(options);
     expect(await restarted.observe(sha, run)).toMatchObject({
       sha,
       conclusion: "success",
       buildUrl: null,
     });
+    // An approved release recorded before restart must still check its
+    // authority at apply time. A refusal must never invoke the script.
+    const approval = {
+      taskId: crypto.randomUUID(),
+      runId: crypto.randomUUID(),
+      revision: crypto.randomUUID(),
+    };
+    const origin = "https://orumai.example",
+      repository = "example/fixture";
+    const pending = join(root, "planned");
+    await mkdir(pending);
+    await savePendingDeployment(root, pending, {
+      ...approval,
+      sha,
+      origin,
+      repository,
+      direct: true,
+      approvedRelease: "deploy",
+    });
+    const checks: unknown[] = [];
+    const reports: unknown[] = [];
+    await expect(
+      watchDeployments({
+        directory: root,
+        origin,
+        repository,
+        signal: options.signal,
+        implementationFinished: AbortSignal.abort(),
+        assertApproval: async (check) => {
+          checks.push(check);
+          throw new Error("Revoked after the push");
+        },
+        release: restarted.observe,
+        complete: async () => {
+          throw new Error("Wrong completion path");
+        },
+        report: async (_taskId, _runId, update) => {
+          reports.push(update);
+          return "updated";
+        },
+      }),
+    ).rejects.toThrow("deployment failed");
+    expect(checks).toEqual([{ ...approval, releaseMode: "deploy" }]);
+    expect(reports).toContainEqual(
+      expect.objectContaining({
+        phase: "finished",
+        outcome: "deployment-failed",
+        reason: expect.stringContaining("Could not confirm task approval"),
+      }),
+    );
     const queue = new PublishQueue();
     const automatic = queue.request();
     const manual = await productionDeployer({

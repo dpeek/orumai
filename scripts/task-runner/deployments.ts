@@ -12,6 +12,8 @@ import { setTimeout } from "node:timers/promises";
 import { ItemId } from "../../apps/web/src/items-contract.ts";
 import {
   TaskRunSummary,
+  TaskReleaseMode,
+  type TaskApprovalCheck,
   type TaskRunUpdate,
   type TaskRunUpdateReceipt,
 } from "../../apps/web/src/task-run-contract.ts";
@@ -32,6 +34,7 @@ const Deployment = Schema.Struct({
   activate: Schema.optionalKey(Schema.Literal(true)),
   summary: Schema.optionalKey(TaskRunSummary),
   direct: Schema.optionalKey(Schema.Literal(true)),
+  approvedRelease: Schema.optionalKey(TaskReleaseMode),
   reviewBranch: Schema.optionalKey(
     Schema.String.check(Schema.isPattern(/^codex\/[a-f0-9-]+$/)),
   ),
@@ -202,10 +205,12 @@ export async function watchDeployments(options: {
   checks?: () => (sha: string) => Promise<ProductionDeployment | undefined>;
   review?: (branch: string, sha: string) => Promise<boolean>;
   projectDeployment?: boolean;
+  assertApproval?: (check: TaskApprovalCheck) => Promise<void>;
   release?: (
     sha: string,
     run: string,
     repair?: boolean,
+    beforeApply?: () => Promise<void>,
   ) => Promise<ProductionDeployment | undefined>;
   recover?: (
     deployment: Recovery,
@@ -356,8 +361,28 @@ export async function watchDeployments(options: {
             reason: `${deployment.recovery.reason} ${recovery?.reason ?? "Agent recovery was interrupted. See the recovery log."}`,
           };
         } else {
+          // This callback runs once the release queue grants the slot and
+          // the exact candidate has been prepared, including after restart.
+          const beforeApply = deployment.approvedRelease
+            ? async () => {
+                if (
+                  !runId ||
+                  !options.assertApproval ||
+                  deployment.approvedRelease !== "deploy"
+                )
+                  throw new Error(
+                    "This release requires a current deployment approval.",
+                  );
+                await options.assertApproval({
+                  taskId,
+                  runId,
+                  revision,
+                  releaseMode: "deploy",
+                });
+              }
+            : undefined;
           production = deployment.direct
-            ? await options.release?.(sha, run, deployment.repair)
+            ? await options.release?.(sha, run, deployment.repair, beforeApply)
             : await check?.(sha);
         }
       } catch (error) {

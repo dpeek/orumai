@@ -539,7 +539,7 @@ it("verifies a project candidate and reports its review branch without updating 
     await Bun.write(join(repo, "candidate.txt"), "verified\n");
     await git(repo, "add", "candidate.txt");
     await git(repo, "commit", "-m", "Candidate");
-    const candidate = await git(repo, "rev-parse", "HEAD");
+    let candidate: string;
     const workflow = createWorkflow({
       repo,
       mirror,
@@ -550,6 +550,7 @@ it("verifies a project candidate and reports its review branch without updating 
       queue: new PublishQueue(),
       baseBranch,
       reviewBranch,
+      approvedRelease: "review",
       waiting: async () => {},
       publishing: async () => {},
       checking: async () => {},
@@ -571,6 +572,17 @@ it("verifies a project candidate and reports its review branch without updating 
     try {
       expect((await workflow.dispatch("fetch")).exitCode).toBe(0);
       expect((await workflow.dispatch("publish")).exitCode).toBe(1);
+      const manifest = await Bun.file(join(repo, "package.json")).json();
+      manifest.scripts["orumai:deploy"] = "echo unexpected";
+      await Bun.write(join(repo, "package.json"), JSON.stringify(manifest));
+      await git(repo, "commit", "-am", "Attempt to introduce deployment");
+      expect(await workflow.dispatch("verify")).toMatchObject({
+        exitCode: 1,
+        message: expect.stringContaining("approved release mode"),
+      });
+      expect((await workflow.dispatch("publish")).exitCode).toBe(1);
+      await git(repo, "revert", "--no-edit", "HEAD");
+      candidate = await git(repo, "rev-parse", "HEAD");
       expect(await workflow.dispatch("verify")).toMatchObject({
         exitCode: 0,
         message: `Verified ${candidate}.`,

@@ -262,7 +262,12 @@ export async function productionDeployer(options: {
     }
   }
 
-  async function release(sha: string, run: string, file: string) {
+  async function release(
+    sha: string,
+    run: string,
+    file: string,
+    authorize?: () => Promise<void>,
+  ) {
     const save = async (value: Release) => {
       const temporary = `${file}.tmp`;
       await writeFile(temporary, JSON.stringify(value) + "\n", { mode: 0o600 });
@@ -273,7 +278,18 @@ export async function productionDeployer(options: {
       const versionId = await deploy(
         sha,
         run,
-        () => save({ status: "applying" }),
+        async () => {
+          if (authorize) {
+            try {
+              await authorize();
+            } catch {
+              const message =
+                "Could not confirm task approval. Deployment held for review.";
+              throw new ReleaseError(message, message, false, false);
+            }
+          }
+          return save({ status: "applying" });
+        },
         false,
       );
       result = { status: "success", ...(versionId ? { versionId } : {}) };
@@ -296,11 +312,16 @@ export async function productionDeployer(options: {
 
   let active: Promise<void> | undefined;
   let failedReceipt: { file: string; reason: string } | undefined;
-  const applyRelease = async (sha: string, run: string, file: string) => {
+  const applyRelease = async (
+    sha: string,
+    run: string,
+    file: string,
+    authorize?: () => Promise<void>,
+  ) => {
     const slot = options.releaseQueue?.request();
     try {
       await slot?.enter(signal);
-      await release(sha, run, file);
+      await release(sha, run, file, authorize);
     } finally {
       slot?.release();
     }
@@ -322,6 +343,7 @@ export async function productionDeployer(options: {
       sha: string,
       run: string,
       repair?: boolean,
+      authorize?: () => Promise<void>,
     ): Promise<ProductionDeployment | undefined> {
       const file = join(
         pending,
@@ -371,7 +393,7 @@ export async function productionDeployer(options: {
         };
       }
       if (!active) {
-        active = applyRelease(sha, run, file)
+        active = applyRelease(sha, run, file, authorize)
           .catch(() => {
             failedReceipt = {
               file,

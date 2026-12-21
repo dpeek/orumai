@@ -5,6 +5,7 @@ import { join } from "node:path";
 import {
   planningClaimApi,
   planningResultApi,
+  planningVersionHeader,
   type PlanningClaim,
   type PlanningResult,
 } from "../../apps/web/src/decisions-contract.ts";
@@ -56,7 +57,7 @@ function claim(): PlanningClaim {
   };
 }
 
-async function fixture() {
+async function fixture(scripts?: Record<string, string>) {
   const dir = await mkdtemp(join(tmpdir(), "oru-planning-"));
   const remote = join(dir, "origin");
   const root = join(dir, "turns");
@@ -88,10 +89,13 @@ async function fixture() {
   git("init", "--quiet", "--template=", "-b", "main");
   const readme = join(remote, "README.md");
   await writeFile(readme, "Published.");
-  git("add", "README.md");
+  const manifest = join(remote, "package.json");
+  if (scripts) await writeFile(manifest, JSON.stringify({ scripts }));
+  git("add", ".");
   git("commit", "-m", "base");
   const commit = git("rev-parse", "HEAD");
   await writeFile(readme, "Private draft.");
+  await writeFile(manifest, "{}");
   const token = "fixture-token";
   const queue: PlanningClaim[] = [];
   const results: PlanningResult[] = [];
@@ -107,6 +111,8 @@ async function fixture() {
         return new Response(null, { status: 403 });
       const { pathname } = new URL(request.url);
       if (pathname === planningClaimApi) {
+        if (request.headers.get(planningVersionHeader) !== "2")
+          return new Response(null, { status: 400 });
         const next = queue.shift();
         return next ? Response.json(next) : new Response(null, { status: 204 });
       }
@@ -309,3 +315,70 @@ it("rejects invalid model results and changed repositories without executing a p
   expect(f.turns.length).toBe(1);
   expect(await readdir(f.root)).toEqual([]);
 });
+
+const implementation = {
+  title: "Include direct files",
+  rationale: "Support the approved search scope.",
+  scope: "Include directly linked files.",
+  exclusions: "Keep saved searches unchanged.",
+  checks: ["Verify a shared file appears once."],
+  prerequisiteIds: [],
+  sources: ["README.md"],
+};
+
+for (const releaseMode of ["review", "deploy"]) {
+  it(`derives ${releaseMode} from the published manifest while drafting a task`, async () => {
+    await using f = await fixture({
+      "orumai:verify": "check",
+      ...(releaseMode === "deploy" ? { "orumai:deploy": "ship" } : {}),
+    });
+    const task = {
+      id: crypto.randomUUID(),
+      title: "Confirm search rules",
+      status: "not-started",
+    };
+    const draft = { ...implementation, prerequisiteIds: [task.id] };
+    f.queue.push({ ...claim(), implementation: true, tasks: [task] });
+    f.replies.push(draft);
+    await (await f.worker.start())!.done;
+    expect(f.results[0]).toMatchObject({
+      outcome: "completed",
+      commit: f.commit,
+      implementation: { ...draft, releaseMode },
+      reply: null,
+      proposal: null,
+    });
+    expect(f.turns[0]).toMatchObject({
+      outputSchema: {
+        additionalProperties: false,
+        required: expect.arrayContaining(Object.keys(implementation)),
+      },
+    });
+    expect(JSON.stringify(f.turns[0])).not.toContain("releaseMode");
+    expect(await readdir(f.root)).toEqual([]);
+  });
+}
+
+it("rejects invented prerequisites, model-supplied release modes and unsupported repositories", async () => {
+  await using f = await fixture({ "orumai:verify": "check" });
+  for (const reply of [
+    { ...implementation, prerequisiteIds: [crypto.randomUUID()] },
+    { ...implementation, releaseMode: "deploy" },
+  ]) {
+    f.queue.push({ ...claim(), implementation: true });
+    f.replies.push(reply);
+    await (await f.worker.start())!.done;
+  }
+  expect(f.results).toMatchObject([
+    { outcome: "failed" },
+    { outcome: "failed" },
+  ]);
+  await using unsupported = await fixture();
+  unsupported.queue.push({ ...claim(), implementation: true });
+  await (await unsupported.worker.start())!.done;
+  expect(unsupported.results[0]).toMatchObject({
+    outcome: "failed",
+    error: expect.stringContaining("release mode"),
+  });
+  expect(unsupported.turns).toHaveLength(0);
+}, 15000);

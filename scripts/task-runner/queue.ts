@@ -17,6 +17,8 @@ import {
 } from "../../apps/web/src/task-attachment-contract.ts";
 import type { Project } from "../../apps/web/src/task-projects-contract.ts";
 import {
+  TaskApprovalResult,
+  type TaskApprovalCheck,
   TaskRunClaimReceipt,
   TaskRunUpdateReceipt,
   type TaskRunClaim,
@@ -33,6 +35,12 @@ const RunnerTaskResult = Schema.Struct({
   task: Schema.Struct(Struct.omit(McpTask.fields, ["dependsOn", "blocks"])),
 });
 const readyTag = "ready";
+type ClaimArgs = [
+  taskId: string,
+  revision: string,
+  runId: string,
+  source?: typeof TaskRunClaim.Type.source,
+];
 
 export type QueueConnection = {
   origin: string;
@@ -151,6 +159,7 @@ export class TaskQueue {
     if (!this.project) return;
     const candidates = {
       projectId: this.project.id,
+      approvalProtocol: 1,
       status: "not-started",
       unblockedOnly: true,
       limit: 1,
@@ -180,14 +189,22 @@ export class TaskQueue {
     return task;
   }
 
-  async claim(
-    taskId: string,
-    revision: string,
-    runId: string,
-    source: typeof TaskRunClaim.Type.source = "ready-tag",
+  // Revision-only callers cannot enforce a release restriction.
+  async claim(...args: ClaimArgs) {
+    return (await this.requestClaim(args, false))?.revision ?? undefined;
+  }
+
+  claimRun(...args: ClaimArgs) {
+    return this.requestClaim(args, true);
+  }
+
+  private async requestClaim(
+    [taskId, revision, runId, source = "ready-tag"]: ClaimArgs,
+    supportsApprovals: boolean,
   ) {
     if (!this.project) return;
-    const claim = await this.read(TaskRunClaimReceipt, "claim_task_run", {
+    return this.read(TaskRunClaimReceipt, "claim_task_run", {
+      ...(supportsApprovals ? { approvalProtocol: 1 } : {}),
       taskId,
       revision,
       runId,
@@ -198,7 +215,18 @@ export class TaskQueue {
         baseBranch: this.project.baseBranch,
       },
     });
-    return claim.revision ?? undefined;
+  }
+
+  async assertApproval(check: TaskApprovalCheck) {
+    const result = await this.read(
+      TaskApprovalResult,
+      "check_task_approval",
+      check,
+    );
+    if (!result.allowed)
+      throw new Error(
+        "The task, its prerequisites or release approval changed. Review it in Decisions before publishing.",
+      );
   }
 
   async report(taskId: string, runId: string, update: TaskRunUpdate) {

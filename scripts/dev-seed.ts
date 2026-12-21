@@ -1,7 +1,11 @@
 import { R2Bucket } from "@alchemy.run/cloudflare-runtime/core/bindings";
 import { getPlatformProxy } from "@alchemy.run/cloudflare-runtime/core/platform-proxy";
 import { defaultCalendarId } from "../apps/web/src/calendar-contract.ts";
-import { GoalFields, Proposal } from "../apps/web/src/decisions-contract.ts";
+import {
+  GoalFields,
+  Implementation,
+  Proposal,
+} from "../apps/web/src/decisions-contract.ts";
 import { defaultMailboxId } from "../apps/web/src/mail-settings-contract.ts";
 import { ownerId } from "../apps/web/src/server/auth.ts";
 import { readCalendarImport } from "../apps/web/src/server/calendar-ical.ts";
@@ -44,7 +48,7 @@ const isoDay = (time: number) => new Date(time).toISOString().slice(0, 10);
 const owner = { accountId: ownerId, kind: "owner" } as const;
 const agent = { accountId: ownerId, kind: "oru" } as const;
 
-// Give the owner one decision to try without Codex or a connected runner.
+// Exercise both a direction and an approval without a connected runner.
 // The repository names are placeholders. No planning jobs are queued.
 const seedDecisions = async (db: D1Database, now: number) => {
   const project = fixtureId(51);
@@ -97,6 +101,22 @@ const seedDecisions = async (db: D1Database, now: number) => {
     recommended: 0,
     sources: [],
   });
+  const implementation = Implementation.make({
+    title: "Copy a color as a CSS hex value",
+    scope:
+      "Add a Copy hex action to each swatch in the palette. Show a brief confirmation after copying.",
+    exclusions: "Keep the palette editor and file export unchanged.",
+    checks: [
+      "Copy the selected six-digit hex value including the #.",
+      "Check keyboard access and clipboard failure feedback.",
+    ],
+    releaseMode: "review",
+    repositoryUrl: "https://github.com/orumai-fixtures/pigment",
+    baseBranch: "main",
+    goalRevision: fixtureId(59),
+    directions: [],
+    prerequisites: [],
+  });
   await db.batch([
     db
       .prepare(
@@ -116,6 +136,51 @@ const seedDecisions = async (db: D1Database, now: number) => {
         fixtureId(57),
         now,
         now,
+      ),
+    db
+      .prepare(
+        `INSERT OR IGNORE INTO planning_goals (id, project_id, fields, revision, created_at, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?)`,
+      )
+      .bind(
+        fixtureId(58),
+        fixtureId(52),
+        JSON.stringify(
+          GoalFields.make({
+            title: "Use palette colors in a stylesheet",
+            brief: "",
+            horizon: "now",
+            requirements: ["Copy colors without retyping values."],
+            taskIds: [],
+          }),
+        ),
+        implementation.goalRevision,
+        now,
+        now,
+      ),
+    db
+      .prepare(
+        `INSERT OR IGNORE INTO decisions (id, goal_id, proposal, revision, status, created_at, updated_at, implementation, commit_sha)
+      VALUES (?, ?, ?, ?, 'open', ?, ?, ?, ?)`,
+      )
+      .bind(
+        fixtureId(60),
+        fixtureId(58),
+        JSON.stringify(
+          Proposal.make({
+            question: implementation.title,
+            rationale:
+              "Swatches display a value, but using it in a stylesheet requires retyping it. A copy action removes that step.",
+            options: ["Queue for branch review", "Decline"],
+            recommended: 0,
+            sources: ["Palette view"],
+          }),
+        ),
+        fixtureId(61),
+        now + 1,
+        now + 1,
+        JSON.stringify(implementation),
+        "a".repeat(40),
       ),
   ]);
 };

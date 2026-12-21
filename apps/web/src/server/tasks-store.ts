@@ -49,6 +49,7 @@ import {
 } from "./task-projects-store.ts";
 import type { ContentScope } from "./content-scope.ts";
 import type { CreationScope } from "./creation-destination.ts";
+import { runnerApprovalEligible } from "./task-authorization.ts";
 import {
   accountSoup,
   initialSoup,
@@ -342,6 +343,7 @@ type TaskFilters = {
   tagId?: string | undefined;
   unblockedOnly?: boolean | undefined;
   runnerQueue?: boolean;
+  approvalProtocol?: 1 | undefined;
   dueOnOrAfter?: string | undefined;
   dueOnOrBefore?: string | undefined;
   limit: number;
@@ -360,6 +362,7 @@ export const listTasks = async (
     tagId,
     unblockedOnly,
     runnerQueue,
+    approvalProtocol,
     dueOnOrAfter,
     dueOnOrBefore,
     limit,
@@ -404,6 +407,7 @@ export const listTasks = async (
         AND original.project_id = t.project_id AND ${runnerProject("t.project_id")}
         AND (original.assignee = 'oru' OR ${runnerReadyTag("i.id")}))`,
       runnerTaskIsUnblocked,
+      runnerApprovalEligible(approvalProtocol === 1),
     );
   else if (unblockedOnly) filters.push(taskIsUnblocked);
   const conditions = filters.map((clause) => `AND ${clause}`).join("\n");
@@ -416,7 +420,9 @@ export const listTasks = async (
   return results.map(decodeTask);
 };
 
-export const createTask = async (
+// Approval and manual creation share the same item, mirror and change writes.
+// The caller must execute every statement in the same batch as the guard.
+export const taskCreation = (
   db: D1Database,
   { accountId: account, kind: author }: WorkspaceActor,
   {
@@ -433,6 +439,7 @@ export const createTask = async (
   }: typeof TaskCreate.Type,
   now: number,
   destination?: CreationScope,
+  guard = destination?.guard() ?? { sql: "1", bindings: [] },
 ) => {
   const revision = crypto.randomUUID();
   const ids = JSON.stringify([...new Set(tagIds)]);
@@ -441,14 +448,13 @@ export const createTask = async (
     destination && !destination.initial ? workspaceSoup : accountSoup;
   const { prefix, column } = tables;
   const scope = prefix ? destination!.workspaceId : account;
-  const guard = destination?.guard() ?? { sql: "1", bindings: [] };
   const authorKind = destination?.owner === false ? "contributor" : author;
   if (
     prerequisiteFor === id ||
     (prefix && (images.length || assignee === "oru"))
   )
-    return { changed: false, task: null, version: 0 };
-  const writes = await db.batch<TaskRow & { version: number }>([
+    return null;
+  const statements = [
     db
       .prepare(
         `INSERT INTO ${prefix}items (${column}, id, kind, title, revision, created_at, updated_at)
@@ -513,6 +519,23 @@ export const createTask = async (
           ...commitDraftImages(db, account, id, revision, images),
           recordTaskChange(db, account, id, revision),
         ]),
+  ];
+  return { revision, statements, scope, prefix, column, guard };
+};
+
+export const createTask = async (
+  db: D1Database,
+  actor: WorkspaceActor,
+  input: typeof TaskCreate.Type,
+  now: number,
+  destination?: CreationScope,
+) => {
+  const creation = taskCreation(db, actor, input, now, destination);
+  if (!creation) return { changed: false, task: null, version: 0 };
+  const { id, prerequisiteFor } = input;
+  const { revision, statements, scope, prefix, column, guard } = creation;
+  const writes = await db.batch<TaskRow & { version: number }>([
+    ...statements,
     versionedTaskStatement(db, { id: scope, prefix, access: guard }, id),
   ]);
   const row = writes.at(-1)!.results[0];

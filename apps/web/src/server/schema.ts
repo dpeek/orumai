@@ -147,4 +147,5 @@ export {
   planningGoals,
   planningHistory,
   planningJobs,
+  taskApprovals,
 } from "./decision-tables.ts";

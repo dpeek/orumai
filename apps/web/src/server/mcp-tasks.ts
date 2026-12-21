@@ -22,6 +22,9 @@ import {
   taskScreenshotMarkdown,
 } from "../task-image-markdown.ts";
 import {
+  approvalProtocol,
+  TaskApprovalCheck,
+  TaskApprovalResult,
   TaskRunClaim,
   TaskRunClaimReceipt,
   TaskRunUpdate,
@@ -69,7 +72,11 @@ import {
   stageTaskScreenshot,
 } from "./task-attachments-store.ts";
 import { listTaskProjects } from "./task-projects-store.ts";
-import { claimTaskRun, updateTaskRun } from "./task-runs-store.ts";
+import {
+  checkTaskApproval,
+  claimTaskRunWithApproval,
+  updateTaskRun,
+} from "./task-runs-store.ts";
 
 const { description, title, status, priority, dueOn, tagIds } = Task.fields;
 const optionalFields = {
@@ -92,6 +99,10 @@ const TaskListInput = Schema.Struct({
   unblockedOnly: Schema.optionalKey(Schema.Boolean),
   dueOnOrAfter: Schema.optional(TaskDate),
   dueOnOrBefore: Schema.optional(TaskDate),
+});
+const RunnerListInput = Schema.Struct({
+  ...TaskListInput.fields,
+  approvalProtocol,
 });
 const TaskId = Schema.Struct({ id: ItemId });
 const AttachmentInput = Schema.Struct({ taskId: ItemId, attachmentId: ItemId });
@@ -177,10 +188,32 @@ export const registerTaskRunnerTools = (
     },
     (input) =>
       runTool("Could not claim the task.", async () => {
-        const revision = await claimTaskRun(db, actor, input, Date.now());
-        if (revision) notifyItemChange(actor.accountId, tasksChanged);
-        return result({ revision });
+        const claim = await claimTaskRunWithApproval(
+          db,
+          actor,
+          input,
+          Date.now(),
+        );
+        if (claim.revision) notifyItemChange(actor.accountId, tasksChanged);
+        return result(claim);
       }),
+  );
+  server.registerTool(
+    "check_task_approval",
+    {
+      title: "Check a task's release approval",
+      description:
+        "Recheck an approved task and its active run before publication or deployment.",
+      inputSchema: standardSchema(TaskApprovalCheck),
+      outputSchema: standardSchema(TaskApprovalResult),
+      annotations: readOnly,
+    },
+    (input) =>
+      runTool("Could not check the approval.", async () =>
+        result({
+          allowed: await checkTaskApproval(db, actor, input, Date.now()),
+        }),
+      ),
   );
   server.registerTool(
     "update_task_run",
@@ -254,7 +287,9 @@ export const registerTaskTools = (
           (actor.kind === "oru"
             ? " Runner requests for not-started tasks default to unblockedOnly."
             : ""),
-        inputSchema: standardSchema(TaskListInput),
+        inputSchema: standardSchema(
+          actor.kind === "oru" ? RunnerListInput : TaskListInput,
+        ),
         outputSchema: standardSchema(McpTaskPage),
         annotations: readOnly,
       },
