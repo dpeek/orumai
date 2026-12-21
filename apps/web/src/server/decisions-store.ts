@@ -26,6 +26,11 @@ import { hasNewForeignTaskImages } from "../task-image-markdown.ts";
 import { resolveCreation } from "./creation-destination.ts";
 import { dependencyStatements } from "./item-relations-store.ts";
 import { validItemId } from "./items-store.ts";
+import {
+  readInspections,
+  inspectionsByGoal,
+  type InspectionRow,
+} from "./requirement-inspections.ts";
 import { initialWorkspace } from "./soup-scope.ts";
 import {
   currentDirections,
@@ -179,37 +184,47 @@ export async function readDecisions(
     ) ${sql}`,
       )
       .bind(instanceOwnerId, ...(runner ? [source.goalId] : active!.bindings));
-  const [catalog, goals, decisions, history, attempts, jobs, tasks, settings] =
-    await db.batch([
-      query("SELECT * FROM projects ORDER BY name COLLATE NOCASE, id"),
-      query(`SELECT id, project_id AS projectId, revision, created_at AS createdAt, updated_at AS updatedAt,
+  const [
+    catalog,
+    goals,
+    decisions,
+    history,
+    attempts,
+    inspections,
+    jobs,
+    tasks,
+    settings,
+  ] = await db.batch([
+    query("SELECT * FROM projects ORDER BY name COLLATE NOCASE, id"),
+    query(`SELECT id, project_id AS projectId, revision, created_at AS createdAt, updated_at AS updatedAt,
              json_set(fields, '$.taskIds', ${linkedTaskIds}) AS fields,
              json_extract(fields, '$.requirementVersions') AS requirementVersions
            FROM goals g ORDER BY updated_at DESC, id`),
-      query(`SELECT d.id, g.project_id AS projectId, d.goal_id AS goalId, d.revision, d.proposal,
+    query(`SELECT d.id, g.project_id AS projectId, d.goal_id AS goalId, d.revision, d.proposal,
              d.created_at AS createdAt, d.updated_at AS updatedAt, d.status, d.deferred_until AS deferredUntil,
              d.commit_sha AS "commit", d.implementation, a.task_id AS approvedTaskId
            FROM decisions d JOIN goals g ON g.id = d.goal_id
            LEFT JOIN task_approvals a ON a.decision_id = d.id AND a.project_id = g.project_id
            ORDER BY d.updated_at DESC, d.id`),
-      query(`SELECT h.decision_id AS decisionId, h.at, h.action AS kind,
+    query(`SELECT h.decision_id AS decisionId, h.at, h.action AS kind,
              json_extract(h.payload, '$.choice') AS choice, coalesce(json_extract(h.payload, '$.text'), '') AS text
            FROM planning_history h JOIN decisions d ON d.id = h.decision_id
            JOIN goals g ON g.id = d.goal_id AND g.project_id = h.project_id
            ORDER BY h.rowid`),
-      query(`SELECT a.decision_id AS decisionId, a.run_id AS runId, a.attempt,
+    query(`SELECT a.decision_id AS decisionId, a.run_id AS runId, a.attempt,
              a.started_at AS startedAt, a.finished_at AS finishedAt, a.outcome, a.evidence
            FROM decision_delivery_attempts a JOIN decisions d ON d.id = a.decision_id
            JOIN goals g ON g.id = d.goal_id ORDER BY a.started_at, a.run_id, a.attempt`),
-      ...(runner
-        ? []
-        : [
-            query(`SELECT j.request_id AS requestId, j.goal_id AS goalId, j.decision_id AS decisionId,
+    query(readInspections),
+    ...(runner
+      ? []
+      : [
+          query(`SELECT j.request_id AS requestId, j.goal_id AS goalId, j.decision_id AS decisionId,
                 j.status, j.error, j.implementation, j.lease_until AS leaseUntil,
                 (p.repositoryUrl <> j.repository_url OR p.baseBranch <> j.base_branch) AS changed
              FROM planning_jobs j JOIN projects p ON p.id = j.project_id
              WHERE j.status IN ('queued','active','failed') ORDER BY j.created_at, j.request_id`),
-            query(`, linked_tasks AS MATERIALIZED (
+          query(`, linked_tasks AS MATERIALIZED (
                 SELECT g.project_id, linked.value AS id FROM goals g, json_each(g.fields, '$.taskIds') linked
                 GROUP BY g.project_id, linked.value
               )
@@ -234,10 +249,10 @@ export async function readDecisions(
                AND (approval.task_id IS NOT NULL OR linked.id IS NOT NULL)
              WHERE t.workspace_id = (${initialWorkspace}) AND ${validItemId("i.id")}
              ORDER BY i.updated_at DESC, i.id`),
-            query(`SELECT p.id AS projectId, coalesce(s.enabled, 0) AS enabled, s.revision
+          query(`SELECT p.id AS projectId, coalesce(s.enabled, 0) AS enabled, s.revision
             FROM projects p LEFT JOIN automatic_planning_settings s ON s.project_id = p.id`),
-          ]),
-    ]);
+        ]),
+  ]);
   const projects = catalog!.results
     .filter(Schema.is(Project))
     .filter((p) => runnerRepositoryName(p.repositoryUrl));
@@ -252,6 +267,9 @@ export async function readDecisions(
     thread.push(event);
     events.set(decisionId, thread);
   }
+  const observations = inspectionsByGoal(
+    inspections!.results as InspectionRow[],
+  );
   const delivery = new Map<string, DeliveryAttempt[]>();
   for (const { decisionId, evidence, ...attempt } of attempts!
     .results as AttemptRow[]) {
@@ -286,6 +304,9 @@ export async function readDecisions(
       return {
         ...g,
         ...current,
+        ...(observations.has(g.id)
+          ? { inspections: observations.get(g.id)! }
+          : {}),
         requirementVersions: requirementVersions
           ? decodeRequirements(requirementVersions)
           : current.requirements.map((text) => ({ text, version: g.id })),

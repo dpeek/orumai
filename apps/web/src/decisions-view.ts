@@ -38,6 +38,8 @@ import {
   type DecisionsSnapshot,
   type Goal,
   type PlanningJob,
+  type RequirementInspection,
+  automaticPlanningPilot,
   goalTaskLimit,
   implementationDescription,
 } from "./decisions-contract.ts";
@@ -56,6 +58,7 @@ import {
   visibleDecisions,
   visibleGoals,
 } from "./decisions.ts";
+import { runnerRepositoryName } from "./project-chat-contract.ts";
 import { requirementEvidence } from "./requirement-evidence.ts";
 import { searchPath } from "./search-contract.ts";
 import { runDisplay } from "./task-run-display.ts";
@@ -87,6 +90,11 @@ const evidenceLabels = {
   delivered: "Delivery evidence recorded",
   awaiting: "Awaiting delivery evidence",
   stale: "Needs fresh evidence",
+};
+const inspectionLabels = {
+  supported: "Code and tests support this requirement",
+  gap: "Gap found in code",
+  uncertain: "Code review inconclusive",
 };
 const reviewActions = {
   stale: "View proposal",
@@ -733,9 +741,56 @@ const backlogReview = (model: Model, data: Data, goal: Goal, h: H) => {
   );
 };
 
+const inspectionDetails = (
+  inspection: RequirementInspection,
+  repository: string | undefined,
+  now: number,
+  h: H,
+) => {
+  const { status, current, commit, summary, at, code, test } = inspection;
+  const citation = (label: string, { path, line }: typeof code) => {
+    const title = `${label} · ${path}#L${line}`;
+    if (!repository) return h.span.children(title);
+    const file = path.split("/").map(encodeURIComponent).join("/");
+    return h.a
+      .attrs({
+        href: `https://github.com/${repository}/blob/${commit}/${file}#L${line}`,
+        target: "_blank",
+        rel: "noreferrer",
+      })
+      .children(title);
+  };
+  return h.details
+    .key(commit)
+    .attr("aria-label", `Code review · ${inspection.text}`)
+    .children(
+      h.summary.children(
+        current ? inspectionLabels[status] : "Earlier code review",
+        " · ",
+        h.code.children(commit.slice(0, 8)),
+      ),
+      !current && h.strong.children(inspectionLabels[status]),
+      h.p.children(summary),
+      h.div
+        .class("decision-meta")
+        .children(citation("Code", code), test && citation("Test", test)),
+      h.p
+        .class("decision-muted")
+        .children(
+          "Oru reviewed the source ",
+          timestamp(at, now, h),
+          " without running tests or checking a deployment.",
+        ),
+    );
+};
+
 const goalDetail = (model: Model, data: Data, goal: Goal, h: H) => {
   const { pending } = model;
   const project = data.projects.find((p) => p.id === goal.projectId);
+  const repository =
+    project && automaticPlanningPilot(project)
+      ? runnerRepositoryName(project.repositoryUrl)
+      : undefined;
   const tasks = data.tasks.filter(
     (t) => t.projectId === goal.projectId && goal.taskIds.includes(t.id),
   );
@@ -809,7 +864,7 @@ const goalDetail = (model: Model, data: Data, goal: Goal, h: H) => {
         {
           title: "Requirements",
           content: h.ol.children(
-            evidence.map(({ text, status }) =>
+            evidence.map(({ text, status, inspection }) =>
               h.li
                 .key(text)
                 .children(
@@ -817,7 +872,16 @@ const goalDetail = (model: Model, data: Data, goal: Goal, h: H) => {
                   status !== "unreviewed" &&
                     h.small
                       .class("decision-muted")
-                      .children(" · ", evidenceLabels[status]),
+                      .children(
+                        " · ",
+                        status === "stale" &&
+                          inspection?.current &&
+                          inspection.status === "supported"
+                          ? "No delivery linked to this version"
+                          : evidenceLabels[status],
+                      ),
+                  inspection &&
+                    inspectionDetails(inspection, repository, model.now, h),
                 ),
             ),
           ),

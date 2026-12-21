@@ -2072,6 +2072,9 @@ it("compares archived delivery against restored requirements beyond the sampled 
   expect(
     turn.goals.find((goal) => goal.id === g.id)?.requirements,
   ).toHaveLength(8);
+  expect(turn.inspectionTargets).toEqual([
+    { goalId: g.id, ...current.requirementVersions![9] },
+  ]);
   expect(turn.subjects).toMatchObject([
     {
       goalId: g.id,
@@ -2095,7 +2098,12 @@ it("compares archived delivery against restored requirements beyond the sampled 
     [decision.id],
   );
   expect((await f.finish(turn, turn.subjects[0])).status).toBe(409);
-  expect((await f.snapshot()).decisions).toHaveLength(1);
+  expect((await f.auto(inspectionResult(turn))).status).toBe(409);
+  const state = await f.snapshot();
+  expect(state.decisions).toHaveLength(1);
+  expect(
+    state.goals.find((item) => item.id === g.id)?.inspections ?? [],
+  ).toEqual([]);
 });
 
 it("keeps repeated claim diagnostics out of the prompt and decline key", async () => {
@@ -2241,6 +2249,230 @@ it("can still ask about a stale draft after a separate blocker on that goal is d
       },
     ]);
     expect((await f.finish(next, next.subjects[0])).status).toBe(204);
+  } finally {
+    clock.mockRestore();
+  }
+});
+
+const supported = {
+  status: "supported",
+  summary:
+    "Search groups matches by file ID and the shared file test asserts one result.",
+  code: { path: "apps/web/src/search.ts", line: 12 },
+  test: { path: "apps/web/src/search.test.ts", line: 40 },
+};
+
+function inspectionResult({
+  requestId,
+  leaseId,
+  commit,
+}: AutomaticPlanningClaim) {
+  return {
+    action: "finish",
+    requestId,
+    leaseId,
+    commit,
+    proposal: null,
+    inspections: [{ target: 0, ...supported }],
+  };
+}
+
+async function inspectionFixture(
+  db: Database,
+  requirements = goal.requirements,
+) {
+  const f = await automaticFixture(db);
+  const g = (await f.snapshot({ ...f.create, requirements })).goals[0]!;
+  const { approve } = await proposeImplementation(f, g);
+  const saved = await f.snapshot(approve);
+  // A task marked complete before any delivery receipt was recorded.
+  await f.edit(saved.tasks[0]!.id, { status: "completed" });
+  await f.toggle(true);
+  return f;
+}
+
+it("records a scoped inspection once without creating a question or manufacturing a delivery", async () => {
+  using db = new Database(":memory:");
+  const f = await inspectionFixture(db);
+  const goalId = f.create.requestId;
+  const before = await f.snapshot({
+    ...f.create,
+    requestId: id(),
+    projectId: f.other,
+  });
+  const turn = await f.decode(await f.start());
+  const text = goal.requirements[0]!;
+  expect(turn.inspectionTargets).toEqual([{ goalId, text, version: goalId }]);
+  const result = inspectionResult(turn);
+  for (let i = 0; i < 2; i++) expect((await f.auto(result)).status).toBe(204);
+  expect(
+    (
+      await f.auto({
+        ...result,
+        inspections: [
+          { ...supported, target: 0, summary: "Changed after the fact." },
+        ],
+      })
+    ).status,
+  ).toBe(409);
+  expect((await f.finish(turn)).status).toBe(409);
+  const after = await f.snapshot();
+  expect(after.tasks).toEqual(before.tasks);
+  expect(after.decisions).toEqual(before.decisions);
+  expect(db.query("SELECT * FROM task_approvals").all()).toHaveLength(1);
+  expect(
+    db.query("SELECT * FROM decision_delivery_attempts").all(),
+  ).toHaveLength(0);
+  expect(
+    after.goals.find((g) => g.projectId === f.other)?.inspections ?? [],
+  ).toEqual([]);
+  const saved = after.goals.find((g) => g.id === goalId)!;
+  expect(saved.inspections).toEqual([
+    {
+      ...supported,
+      text,
+      version: goalId,
+      commit,
+      current: true,
+      at: expect.any(Number),
+    },
+  ]);
+  await f.snapshot({
+    action: "plan",
+    requestId: id(),
+    goalId,
+    revision: saved.revision,
+  });
+  expect((await f.claim()).goal.inspections).toEqual(saved.inspections);
+
+  const revise = async (revision: string, requirements: string[]) =>
+    (
+      await f.snapshot({
+        ...goal,
+        action: "updateGoal",
+        requestId: id(),
+        goalId,
+        revision,
+        requirements,
+      })
+    ).goals.find((g) => g.id === goalId)!;
+  const extended = await revise(saved.revision, ["Respect filters", text]);
+  expect(extended.inspections).toEqual(saved.inspections);
+  const removed = await revise(extended.revision, ["Respect filters"]);
+  expect(removed.inspections ?? []).toEqual([]);
+  const restored = await revise(removed.revision, [text]);
+  expect(restored.requirementVersions![0]!.version).not.toBe(goalId);
+  expect(restored.inspections ?? []).toEqual([]);
+});
+
+it("rejects invalid inspection targets or citations atomically and can pair a real gap with one question", async () => {
+  using db = new Database(":memory:");
+  const f = await inspectionFixture(db);
+  const turn = await f.decode(await f.start());
+  const result = {
+    ...inspectionResult(turn),
+    proposal: {
+      goalId: f.create.requestId,
+      taskId: null,
+      question: proposal.question,
+      rationale: proposal.rationale,
+      options: proposal.options,
+      recommended: 0,
+    },
+  };
+  const gap = {
+    target: 0,
+    ...supported,
+    status: "gap",
+    summary: "Search only includes files in the first project.",
+    test: null,
+  };
+  // A supported result resolves this goal's only evidence gap.
+  expect((await f.auto(result)).status).toBe(409);
+  for (const inspections of [
+    [gap, gap],
+    [gap, { ...gap, target: 1 }],
+    [{ ...gap, code: { path: "../private.ts", line: 2 } }],
+  ])
+    expect([400, 409]).toContain(
+      (await f.auto({ ...result, inspections })).status,
+    );
+  const withoutTest = {
+    ...inspectionResult(turn),
+    inspections: [{ ...supported, target: 0, test: null }],
+  };
+  expect([400, 409]).toContain((await f.auto(withoutTest)).status);
+  const before = await f.snapshot();
+  expect(before.goals[0]!.inspections ?? []).toEqual([]);
+  expect(before.decisions).toHaveLength(1);
+  const valid = { ...result, inspections: [gap] };
+  for (let i = 0; i < 2; i++) expect((await f.auto(valid)).status).toBe(204);
+  const after = await f.snapshot();
+  expect(after.goals[0]?.inspections).toMatchObject([
+    { status: "gap", summary: gap.summary, test: null },
+  ]);
+  expect(after.decisions.filter((d) => d.status === "open")).toMatchObject([
+    { id: turn.requestId, goalId: f.create.requestId },
+  ]);
+  expect(after.tasks).toEqual(before.tasks);
+});
+
+it("rejects inspections on an ordinary planning turn or after a pause", async () => {
+  using db = new Database(":memory:");
+  const f = await automaticFixture(db);
+  const g = (await f.snapshot(f.create)).goals[0]!;
+  await f.toggle(true);
+  const first = await f.decode(await f.start());
+  expect(first.inspectionTargets ?? []).toEqual([]);
+  expect((await f.auto(inspectionResult(first))).status).toBe(409);
+  expect((await f.finish(first)).status).toBe(204);
+  const { approve } = await proposeImplementation(f, g);
+  const approved = await f.snapshot(approve);
+  await f.edit(approved.tasks[0]!.id, { status: "completed" });
+  const clock = vi.spyOn(Date, "now").mockReturnValue(Date.now() + day);
+  try {
+    const next = await f.decode(await f.start());
+    expect(next.inspectionTargets).toHaveLength(1);
+    await f.toggle(false);
+    expect((await f.auto(inspectionResult(next))).status).toBe(409);
+    expect((await f.snapshot()).goals[0]!.inspections ?? []).toEqual([]);
+  } finally {
+    clock.mockRestore();
+  }
+});
+
+it("continues a bounded inspection at the same commit and rechecks a new published base", async () => {
+  using db = new Database(":memory:");
+  const requirements = Array.from({ length: 6 }, (_, i) => "Requirement " + i);
+  const f = await inspectionFixture(db, requirements);
+  const now = Date.now();
+  const first = await f.decode(await f.start());
+  expect(first.inspectionTargets).toHaveLength(5);
+  const inspected = first.inspectionTargets!.map((t) => t.text);
+  const result = {
+    ...inspectionResult(first),
+    inspections: inspected.map((_, target) => ({ ...supported, target })),
+  };
+  expect((await f.auto(result)).status).toBe(204);
+  expect((await f.start()).status).toBe(204);
+  const clock = vi.spyOn(Date, "now").mockReturnValue(now + day);
+  try {
+    const next = await f.decode(await f.start());
+    expect(next.inspectionTargets?.map((t) => t.text)).toEqual(
+      requirements.filter((t) => !inspected.includes(t)),
+    );
+    expect((await f.auto(inspectionResult(next))).status).toBe(204);
+    expect((await f.snapshot()).goals[0]!.inspections).toHaveLength(6);
+    clock.mockReturnValue(now + 2 * day);
+    const sha = "b".repeat(40);
+    const changed = await f.decode(await f.start(undefined, sha));
+    expect(changed.inspectionTargets).toHaveLength(5);
+    expect((await f.auto(inspectionResult(changed))).status).toBe(204);
+    const reviews = (await f.snapshot()).goals[0]!.inspections!;
+    expect(reviews).toHaveLength(6);
+    expect(reviews.filter((r) => r.current)).toMatchObject([
+      { commit: sha, text: changed.inspectionTargets![0]!.text },
+    ]);
   } finally {
     clock.mockRestore();
   }

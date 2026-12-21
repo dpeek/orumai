@@ -50,17 +50,78 @@ export const GoalFields = Schema.Struct({
   ),
 });
 export type GoalFields = typeof GoalFields.Type;
+const requirementTarget = {
+  text: text(500),
+  version: ItemId,
+};
 export const ReviewedRequirements = Schema.Array(
-  Schema.Struct({
-    text: text(500),
-    version: ItemId,
-  }),
+  Schema.Struct(requirementTarget),
 ).check(Schema.isMaxLength(30));
 export type ReviewedRequirements = typeof ReviewedRequirements.Type;
+// Inspection reads immutable Git objects. It never runs a check or certifies
+// delivery. The runner confirms the exact cited lines were shown to Codex.
+const sourceLine = Schema.Struct({
+  path: text(500),
+  line: Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 256_000 })),
+});
+const inspection = {
+  status: Schema.Literals(["supported", "gap", "uncertain"]),
+  summary: text(500),
+  code: sourceLine,
+  test: Schema.NullOr(sourceLine),
+};
+export const inspectionLimit = 5;
+const inspectionResult = Schema.Struct({
+  target: Schema.Int.check(
+    Schema.isBetween({ minimum: 0, maximum: inspectionLimit - 1 }),
+  ),
+  ...inspection,
+});
+const inspectionResults = Schema.Array(inspectionResult).check(
+  Schema.isMaxLength(inspectionLimit),
+);
+const inspectionTarget = Schema.Struct({
+  goalId: ItemId,
+  ...requirementTarget,
+});
+export type InspectionTarget = typeof inspectionTarget.Type;
+export const RequirementInspection = Schema.Struct({
+  ...requirementTarget,
+  ...inspection,
+  commit,
+  at: Schema.Int,
+  current: Schema.Boolean,
+});
+export type RequirementInspection = typeof RequirementInspection.Type;
+const sourcePath = (path: string) =>
+  path
+    .split("/")
+    .every(
+      (part) =>
+        !!part &&
+        part !== "." &&
+        part !== ".." &&
+        !/[\\:#?\p{Cc}\p{Cs}]/u.test(part),
+    ) && /\.(?:[cm]?[jt]sx?|swift|css|html|sql)$/iu.test(path);
+const testPath = (path: string) =>
+  /(?:^|\/)(?:__tests__|tests?)\/|\.(?:test|spec)\.[^.]+$/iu.test(path) ||
+  /Tests?\.swift$/u.test(path);
+export const validInspectionSources = ({
+  code,
+  test,
+  status,
+}: Pick<RequirementInspection, "code" | "test" | "status">) =>
+  sourcePath(code.path) &&
+  !testPath(code.path) &&
+  (test
+    ? sourcePath(test.path) && testPath(test.path) && test.path !== code.path
+    : status !== "supported");
+
 export const Goal = Schema.Struct({
   ...record,
   ...GoalFields.fields,
   requirementVersions: Schema.optionalKey(ReviewedRequirements),
+  inspections: Schema.optionalKey(Schema.Array(RequirementInspection)),
 });
 export type Goal = typeof Goal.Type;
 
@@ -278,6 +339,10 @@ export const AutomaticProposal = Schema.Struct({
 export const AutomaticAnswer = Schema.Struct({
   proposal: Schema.NullOr(AutomaticProposal),
 });
+export const InspectionAnswer = Schema.Struct({
+  ...AutomaticAnswer.fields,
+  inspections: inspectionResults,
+});
 const ReviewFinding = Schema.Struct({
   kind: Schema.Literals(["blocker", "stale", "evidence"]),
   title: Schema.String,
@@ -291,6 +356,9 @@ export const AutomaticPlanningClaim = Schema.Struct({
   project: Project,
   commit,
   goals: Schema.Array(Goal),
+  inspectionTargets: Schema.optionalKey(
+    Schema.Array(inspectionTarget).check(Schema.isMaxLength(inspectionLimit)),
+  ),
   subjects: Schema.Array(
     Schema.Struct({
       ...AutomaticSubject.fields,
@@ -328,6 +396,7 @@ export const AutomaticPlanningRequest = Schema.Union([
     action: Schema.Literal("finish"),
     commit,
     ...AutomaticAnswer.fields,
+    inspections: Schema.optionalKey(inspectionResults),
   }),
   Schema.Struct({ ...lease, action: Schema.Literal("failed") }),
 ]);

@@ -18,6 +18,10 @@ import {
   outstandingAutomaticDecision,
   ownsPlanningProject,
 } from "./decisions-store.ts";
+import {
+  inspectionTargets,
+  recordInspections,
+} from "./requirement-inspections.ts";
 import { initialWorkspace } from "./soup-scope.ts";
 import { runnerQueueEligible } from "./tasks-store.ts";
 
@@ -64,8 +68,9 @@ async function eligibleSubjects(
   db: D1Database,
   projectId: string,
   evidence: AutomaticEvidence,
+  commit: string,
 ) {
-  const subjects = automaticSubjects(evidence);
+  const subjects = automaticSubjects(evidence, commit);
   if (!subjects.length) return [];
   const declinedRows = await db
     .prepare(
@@ -138,8 +143,9 @@ export async function startAutomaticPlanning(
     .first<{ snapshot: string; revision: string }>();
   if (!snapshot) return null;
   const evidence: AutomaticEvidence = JSON.parse(snapshot.snapshot);
-  const subjects = await eligibleSubjects(db, project.id, evidence);
+  const subjects = await eligibleSubjects(db, project.id, evidence, commit);
   if (!subjects.length) return null;
+  const targets = inspectionTargets(evidence, subjects, commit);
   const started = Date.now();
   const requestId = crypto.randomUUID();
   const leaseId = crypto.randomUUID();
@@ -147,8 +153,8 @@ export async function startAutomaticPlanning(
     .prepare(
       `WITH ${busyProject}, ${automaticEvidence}
     INSERT INTO automatic_planning_turns (request_id, lease_id, project_id, day, started_at, token_id,
-      repository_url, base_branch, commit_sha, evidence, settings_revision)
-    SELECT ?12, ?13, ?2, ?7, ?4, ?3, ?5, ?6, ?9, e.snapshot, s.revision
+      repository_url, base_branch, commit_sha, evidence, settings_revision, inspections)
+    SELECT ?12, ?13, ?2, ?7, ?4, ?3, ?5, ?6, ?9, e.snapshot, s.revision, ?14
     FROM automatic_planning_settings s CROSS JOIN evidence e
     WHERE ${canStart} AND ${unevaluated} AND e.snapshot = ?10 AND s.revision = ?11
     ON CONFLICT(project_id, day) DO NOTHING RETURNING 1`,
@@ -167,6 +173,7 @@ export async function startAutomaticPlanning(
       snapshot.revision,
       requestId,
       leaseId,
+      targets.length ? JSON.stringify(targets) : null,
     )
     .first();
   return reserved
@@ -178,6 +185,7 @@ export async function startAutomaticPlanning(
         goals: evidence.goals,
         directions: evidence.directions,
         tasks: evidence.tasks,
+        ...(targets.length ? { inspectionTargets: targets } : {}),
         subjects: subjects.map(({ goalId, taskId, review }) => ({
           goalId,
           taskId,
@@ -195,7 +203,7 @@ export async function finishAutomaticPlanning(
   const { requestId, leaseId } = input;
   const turn = await db
     .prepare(
-      `SELECT project_id AS projectId, evidence, commit_sha AS "commit", outcome, subject_id AS subjectId
+      `SELECT project_id AS projectId, evidence, inspections, commit_sha AS "commit", outcome, subject_id AS subjectId
     FROM automatic_planning_turns WHERE request_id = ? AND lease_id = ? AND token_id = ?`,
     )
     .bind(requestId, leaseId, tokenId)
@@ -205,6 +213,7 @@ export async function finishAutomaticPlanning(
       commit: string;
       outcome: string | null;
       subjectId: string | null;
+      inspections: string | null;
     }>();
   if (!turn || (input.action === "finish" && turn.commit !== input.commit))
     return false;
@@ -239,12 +248,16 @@ export async function finishAutomaticPlanning(
   }
 
   const evidence: AutomaticEvidence = JSON.parse(turn.evidence);
+  const inspections = recordInspections(turn.inspections, input, evidence);
+  if (inspections === false) return false;
   const draft = input.proposal;
   const subject =
     draft &&
     (turn.outcome === "completed"
-      ? automaticSubjects(evidence).filter((s) => s.key === turn.subjectId)
-      : await eligibleSubjects(db, turn.projectId, evidence)
+      ? automaticSubjects(evidence, turn.commit).filter(
+          (s) => s.key === turn.subjectId,
+        )
+      : await eligibleSubjects(db, turn.projectId, evidence, turn.commit)
     ).find((s) => s.goalId === draft.goalId && s.taskId === draft.taskId);
   if (draft && !subject) return false;
   let proposal: Proposal | null = null;
@@ -289,7 +302,7 @@ export async function finishAutomaticPlanning(
       eligible_settings AS MATERIALIZED (
         SELECT s.revision FROM automatic_planning_settings s WHERE ${available}
       )
-      UPDATE automatic_planning_turns AS turn SET outcome = 'completed', subject_id = ?8, subject_evidence = ?9
+      UPDATE automatic_planning_turns AS turn SET outcome = 'completed', subject_id = ?8, subject_evidence = ?9, inspections = ?10
       WHERE ${leased} AND NOT ${declined("?8", "?9")}
         AND turn.settings_revision = (SELECT revision FROM eligible_settings)
         AND EXISTS (SELECT 1 FROM task_projects p WHERE p.id = ?2
@@ -301,6 +314,7 @@ export async function finishAutomaticPlanning(
         now - planningLeaseMs,
         subject?.key ?? null,
         subject?.evidence ?? null,
+        inspections,
       ),
   ];
   if (proposal && subject)
@@ -314,7 +328,7 @@ export async function finishAutomaticPlanning(
     db
       .prepare(
         `SELECT 1 FROM automatic_planning_turns turn WHERE ${identity} AND ${authorized}
-    AND turn.outcome = 'completed' AND turn.subject_id IS ?7
+    AND turn.outcome = 'completed' AND turn.subject_id IS ?7 AND turn.inspections IS ?10
     AND (?7 IS NULL OR EXISTS (SELECT 1 FROM decisions d WHERE d.id = ?5
       AND d.goal_id = ?8 AND d.proposal = ?9))`,
       )
@@ -323,6 +337,7 @@ export async function finishAutomaticPlanning(
         subject?.key ?? null,
         subject?.goalId ?? null,
         proposal ? JSON.stringify(proposal) : null,
+        inspections,
       ),
   );
   const result = await db.batch(writes);

@@ -1,0 +1,1 @@
+ALTER TABLE `automatic_planning_turns` ADD `inspections` text;

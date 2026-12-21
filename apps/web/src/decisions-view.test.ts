@@ -7,6 +7,7 @@ import type {
   Decision,
   DecisionsSnapshot,
   Implementation,
+  RequirementInspection,
 } from "./decisions-contract.ts";
 import { FocusDecision, view } from "./decisions-view.ts";
 import { initial, update, type Message, type Model } from "./decisions.ts";
@@ -323,6 +324,72 @@ it.effect(
       completed
         .expect(HtmlLocator.role("region", { name: "Reviewed requirements" }))
         .toHaveText(/Needs fresh evidence/);
+    }),
+);
+
+it.effect(
+  "shows a source review for a legacy requirement and links the exact inspected revision",
+  () =>
+    Effect.gen(function* () {
+      const inspection: RequirementInspection = {
+        text: "Search annotations by title.",
+        version: goalId,
+        status: "supported",
+        summary: "The title is indexed and matched in the search test.",
+        code: { path: "src/private notes.ts", line: 5 },
+        test: { path: "src/search.test.ts", line: 26 },
+        commit: "d".repeat(40),
+        at: 3,
+        current: true,
+      };
+      const goal = { ...data.goals[0]!, requirements: [inspection.text] };
+      const scene = yield* routeScene(route, {
+        ...plan,
+        data: {
+          ...data,
+          goals: [{ ...goal, inspections: [inspection] }],
+          projects: [
+            {
+              ...data.projects[0]!,
+              repositoryUrl: "git@github.com:dpeek/orumai.git",
+            },
+          ],
+        },
+      });
+      const details = HtmlLocator.role("group", {
+        name: `Code review · ${inspection.text}`,
+      });
+      scene
+        .expect(details)
+        .toHaveText(/Code and tests support this requirement/);
+      scene
+        .expect(details)
+        .toHaveText(/without running tests or checking a deployment/);
+      const blob = `https://github.com/dpeek/orumai/blob/${inspection.commit}/src/`;
+      scene
+        .expect(HtmlLocator.role("link", { name: /Code · src/ }))
+        .toBeAbsent();
+      scene
+        .expect(HtmlLocator.role("link", { name: /Code · src/, hidden: true }))
+        .toHaveAttribute("href", blob + "private%20notes.ts#L5");
+      scene
+        .expect(HtmlLocator.role("link", { name: /Test · src/, hidden: true }))
+        .toHaveAttribute("href", blob + "search.test.ts#L26");
+
+      const earlier = yield* routeScene(route, {
+        ...plan,
+        data: {
+          ...data,
+          goals: [
+            { ...goal, inspections: [{ ...inspection, current: false }] },
+          ],
+        },
+      });
+      earlier.expect(details).toHaveText(/Earlier code review · dddddddd/);
+      earlier.expect(details).toHaveText(/src\/search\.test\.ts#L26/);
+      earlier
+        .expect(HtmlLocator.role("link", { name: /Test · src/, hidden: true }))
+        .toBeAbsent();
     }),
 );
 

@@ -1,4 +1,9 @@
-import type { Decision, Goal } from "./decisions-contract.ts";
+import {
+  type Decision,
+  type Goal,
+  type RequirementInspection,
+  validInspectionSources,
+} from "./decisions-contract.ts";
 
 type Status = "delivered" | "awaiting" | "stale" | "unreviewed";
 
@@ -6,7 +11,11 @@ type Status = "delivered" | "awaiting" | "stale" | "unreviewed";
 export const requirementEvidence = (
   goal: Goal,
   decisions: readonly Decision[],
-): readonly { text: string; status: Status }[] => {
+): readonly {
+  text: string;
+  status: Status;
+  inspection: RequirementInspection | undefined;
+}[] => {
   if (!goal.requirements.length) return [];
   const versions = new Map(
     goal.requirementVersions?.map(({ text, version }) => [text, version]),
@@ -36,5 +45,12 @@ export const requirementEvidence = (
   return goal.requirements.map((text) => ({
     text,
     status: evidence.get(text) ?? (reviewed ? "stale" : "unreviewed"),
+    // Keep source inspections separate from the archive of actual runs.
+    inspection: goal.inspections?.find(
+      (item) =>
+        item.text === text &&
+        item.version === (versions.get(text) ?? goal.id) &&
+        validInspectionSources(item),
+    ),
   }));
 };

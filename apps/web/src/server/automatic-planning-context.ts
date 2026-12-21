@@ -113,7 +113,7 @@ type Subject = AutomaticPlanningClaim["subjects"][number] & {
   evidence: string;
 };
 
-export function automaticSubjects(context: AutomaticEvidence) {
+export function automaticSubjects(context: AutomaticEvidence, commit: string) {
   const { goals, directions, tasks } = context;
   const now = Date.now();
   const subjects = goals.flatMap<Subject>((goal) => {
@@ -144,7 +144,11 @@ export function automaticSubjects(context: AutomaticEvidence) {
       });
     }
     const subjects = [...blocked];
-    for (const { review, priority, basis } of goalReviews(context, goal.id)) {
+    for (const { review, priority, basis } of goalReviews(
+      context,
+      goal.id,
+      commit,
+    )) {
       if (
         blocked.length &&
         (priority === 3 || blocked.some((b) => b.taskId === review?.taskId))

@@ -9,6 +9,7 @@ import {
   planningVersionHeader,
   type AutomaticPlanningClaim,
   type AutomaticPlanningRequest,
+  type InspectionTarget,
   type PlanningClaim,
   type PlanningResult,
 } from "../../apps/web/src/decisions-contract.ts";
@@ -94,6 +95,14 @@ async function fixture(scripts?: Record<string, string>) {
   git("init", "--quiet", "--template=", "-b", "main");
   const readme = join(remote, "README.md");
   await writeFile(readme, "Published.");
+  await writeFile(
+    join(remote, "search.ts"),
+    "export const limit = 20;\n  \nexport const unique = (xs) => [...new Set(xs)];",
+  );
+  await writeFile(
+    join(remote, "search.test.ts"),
+    "expect(unique([1,1])).toEqual([1]);",
+  );
   const manifest = join(remote, "package.json");
   if (scripts) await writeFile(manifest, JSON.stringify({ scripts }));
   git("add", ".");
@@ -106,6 +115,8 @@ async function fixture(scripts?: Record<string, string>) {
   const results: PlanningResult[] = [];
   const statuses: number[] = [];
   const automatic: AutomaticPlanningRequest[] = [];
+  const inspectionTargets: InspectionTarget[] = [];
+  const reads: { path: string; startLine?: number }[] = [];
   const subjects: AutomaticPlanningClaim["subjects"][number][] = [
     { goalId: goal.id, taskId: null },
   ];
@@ -148,6 +159,7 @@ async function fixture(scripts?: Record<string, string>) {
             leaseId: goal.revision,
             goals: [goal],
             subjects,
+            ...(inspectionTargets.length && { inspectionTargets }),
             tasks: [],
             directions: [],
           });
@@ -185,18 +197,21 @@ async function fixture(scripts?: Record<string, string>) {
       if (method === "thread/start") threads.push(params);
       if (method === "turn/start") {
         turns.push(params);
-        for (const tool of [
-          "read_file",
-          "edit_file",
-          "run_command",
-          "browser",
-          "create_task",
+        for (const { tool, args } of [
+          ...[
+            "read_file",
+            "edit_file",
+            "run_command",
+            "browser",
+            "create_task",
+          ].map((tool) => ({ tool, args: { path: "README.md" } })),
+          ...reads.map((args) => ({ tool: "read_file", args })),
         ]) {
           await receive(
             {
               id: 1,
               method: "item/tool/call",
-              params: { threadId, tool, arguments: { path: "README.md" } },
+              params: { threadId, tool, arguments: args },
             },
             (result) => tools.push(result),
           );
@@ -263,6 +278,8 @@ async function fixture(scripts?: Record<string, string>) {
     availability,
     reserve,
     automatic,
+    inspectionTargets,
+    reads,
     subjects,
     automaticWorker,
     connection,
@@ -367,6 +384,38 @@ it("plans once per request with an isolated published revision and retries only 
   expect(f.close).toHaveBeenCalledTimes(2);
 }, 15_000);
 
+it("compares saved inspections to the actual published revision in manual planning", async () => {
+  await using f = await fixture();
+  const inspection = {
+    text: "Deduplicate results.",
+    version: goal.id,
+    status: "uncertain",
+    summary: "No assertion inspected.",
+    code: { path: "search.ts", line: 3 },
+    test: null,
+    at: 2,
+    commit: f.commit,
+    current: true,
+  } as const;
+  for (const current of [true, false]) {
+    if (!current) f.advanceBase();
+    f.queue.push({
+      ...claim(),
+      goal: {
+        ...goal,
+        requirements: [inspection.text],
+        inspections: [inspection],
+      },
+    });
+    f.replies.push(proposal);
+    await (await f.worker.start())!.done;
+    const turn = f.turns.at(-1) as { input: [{ text: string }] };
+    expect(JSON.parse(turn.input[0].text).goal.inspections).toEqual([
+      { ...inspection, current },
+    ]);
+  }
+});
+
 it("rejects invalid model results and changed repositories without executing a proposal", async () => {
   await using f = await fixture();
   f.queue.push(claim(), {
@@ -465,6 +514,99 @@ it("investigates delivery evidence read-only and keeps review metadata out of pr
     });
   expect(await readdir(f.root)).toEqual([]);
 });
+
+it("records only requirement citations read from the published code and tests in this turn", async () => {
+  await using f = await fixture();
+  f.subjects[0] = {
+    goalId: goal.id,
+    taskId: null,
+    review: {
+      kind: "evidence",
+      title: "Deduplicate",
+      detail: "Missing proof.",
+    },
+  };
+  f.inspectionTargets.push({
+    goalId: goal.id,
+    text: "Deduplicate matches.",
+    version: goal.id,
+  });
+  f.reads.push(
+    { path: "search.ts", startLine: 2 },
+    { path: "search.test.ts" },
+    { path: "missing.ts" },
+  );
+  const supported = {
+    target: 0,
+    status: "supported",
+    summary:
+      "The implementation deduplicates results and the test expects a single match.",
+    code: { path: "search.ts", line: 3 },
+    test: { path: "search.test.ts", line: 1 },
+  };
+  const run = async (...inspections: object[]) => {
+    f.availability.idle = true;
+    f.replies.push({ proposal: null, inspections });
+    await (await f.automaticWorker.start())!.done;
+    return f.automatic.at(-1);
+  };
+  expect(await run(supported)).toEqual({
+    action: "finish",
+    requestId: goal.id,
+    leaseId: goal.revision,
+    commit: f.commit,
+    proposal: null,
+    inspections: [supported],
+  });
+  const turn = f.turns[0] as { input: [{ text: string }] };
+  expect(JSON.parse(turn.input[0].text).inspectionTargets).toEqual(
+    f.inspectionTargets,
+  );
+  expect(turn).toMatchObject({
+    outputSchema: {
+      additionalProperties: false,
+      required: ["proposal", "inspections"],
+    },
+  });
+  const failed = {
+    action: "failed",
+    requestId: goal.id,
+    leaseId: goal.revision,
+  };
+  for (const invalid of [
+    { target: 1 },
+    { code: { path: "search.ts", line: 1 } }, // Outside the returned excerpt.
+    { code: { path: "search.ts", line: 2 } }, // Blank.
+    { code: { path: "missing.ts", line: 1 } }, // Failed read.
+    { test: supported.code },
+    { test: null },
+  ])
+    expect(await run({ ...supported, ...invalid })).toEqual(failed);
+  expect(await run(supported, supported)).toEqual(failed);
+  f.reads.splice(1);
+  expect(await run(supported)).toEqual(failed);
+  const uncertain = {
+    ...supported,
+    test: null,
+    status: "uncertain",
+    summary: "No assertion inspected.",
+  };
+  expect(await run(uncertain)).toMatchObject({
+    action: "finish",
+    inspections: [uncertain],
+  });
+  f.inspectionTargets.length = 0;
+  expect(await run(uncertain)).toEqual(failed);
+  f.inspectionTargets.push({
+    goalId: crypto.randomUUID(),
+    text: "Unrelated requirement",
+    version: goal.id,
+  });
+  const count = f.turns.length;
+  expect(await run(uncertain)).toEqual(failed);
+  expect(f.turns).toHaveLength(count);
+  expect(await readdir(f.root)).toEqual([]);
+}, 15_000);
 
 it("only probes the published ref when a wake finds unchanged evidence", async () => {
   await using f = await fixture();

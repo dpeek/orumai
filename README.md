@@ -118,6 +118,18 @@ fresh evidence. A branch review or deployment records what happened for the
 reviewed version. Oru still needs to check the behavior against the code.
 The review cannot edit a proposal, retry a task or mark a goal complete.
 
+During the same daily turn Oru can inspect up to five requirements missing
+evidence after an implementation. It checks previously unreviewed requirements
+first. In **Plan → Requirements**, expand a finding to see the reviewed commit,
+summary and exact lines Oru read. A supported finding needs both implementation
+code and a separate test. These are source readings only. Test execution and
+delivery records stay in History.
+
+A finding can be saved without adding anything to **Needs you**. Gaps and
+inconclusive findings remain visible in Plan. The latest completed automatic
+turn determines which revision is current. Earlier reviews remain labeled
+with their commit, and a new requirement version starts without an inspection.
+
 When planning is enabled, **Save direction** also requests a task draft
 by default. Clear **Have Oru draft a task for my review** to save just the
 answer. Each requested draft uses a separate read-only turn, independent of

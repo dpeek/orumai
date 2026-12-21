@@ -137,6 +137,7 @@ export const automaticPlanningTurns = sqliteTable(
     outcome: text(),
     subjectId: text("subject_id"),
     subjectEvidence: text("subject_evidence"),
+    inspections: text(),
   },
   (t) => [uniqueIndex("automatic_planning_turns_day").on(t.projectId, t.day)],
 );

@@ -5,12 +5,17 @@ import {
 } from "../backlog-review.ts";
 import type { ReviewFinding } from "../decisions-contract.ts";
 import { draftIssue } from "./decisions-store.ts";
+import {
+  requirementInspections,
+  type Candidate,
+} from "./requirement-inspections.ts";
 import { initialWorkspace } from "./soup-scope.ts";
 
 // Keep one proposal and one recent delivery per sampled goal. Compare against
 // *all* accepted versions before trimming the examples sent to the runner.
 // These rows are part of the original reservation and completion guard.
 export type ReviewContext = {
+  candidates: Candidate[];
   drafts: {
     goalId: string;
     decisionId: string;
@@ -63,11 +68,10 @@ export const reviewTables = `
     WHERE EXISTS (SELECT 1 FROM decision_delivery_attempts x WHERE x.decision_id = a.id
       AND x.outcome IN ('branch-review','deployed'))
   ),
+  ${requirementInspections("project_goals")},
   missing AS MATERIALIZED (
-    SELECT g.id, req.key, req.value FROM project_goals g, json_each(g.fields,'$.requirements') req
-    LEFT JOIN delivered x ON x.goal_id = g.id AND x.requirement = req.value
-      AND x.version = coalesce((SELECT json_extract(v.value,'$.version')
-        FROM json_each(g.fields,'$.requirementVersions') v WHERE json_extract(v.value,'$.text') = req.value), g.id)
+    SELECT c.* FROM criteria c
+    LEFT JOIN delivered x ON x.goal_id = c.id AND x.requirement = c.value AND x.version = c.version
     WHERE x.goal_id IS NULL
   ),
   latest_attempts AS MATERIALIZED (
@@ -88,6 +92,14 @@ export const reviewTables = `
   )`;
 
 export const reviewFields = `
+  'candidates', json((SELECT json_group_array(json_object(
+    'goalId', id, 'text', value, 'version', version, 'lastCommit', commit_sha, 'lastStatus', status))
+    FROM (SELECT m.id, m.value, m.version, i.commit_sha, json_extract(i.finding,'$.status') AS status
+      FROM missing m JOIN project_goals g ON g.id = m.id
+      JOIN recent_deliveries d ON d.goal_id = m.id AND d.rank = 1
+      LEFT JOIN inspected i ON i.id = m.id AND i.key = m.key AND i.rank = 1
+      ORDER BY i.started_at, CASE json_extract(g.fields,'$.horizon') WHEN 'now' THEN 0 WHEN 'next' THEN 1 ELSE 2 END,
+        m.id, m.key))),
   'drafts', json((SELECT json_group_array(json_object(
     'goalId', goal_id, 'decisionId', id, 'revision', revision, 'problem', problem,
     'title', json_extract(implementation, '$.title'), 'scope', substr(json_extract(implementation, '$.scope'),1,500)))
@@ -122,6 +134,7 @@ type Topic = { review?: ReviewFinding; priority: number; basis?: object };
 export function goalReviews(
   context: Partial<ReviewContext>,
   goalId: string,
+  commit: string,
 ): Topic[] {
   const topics: Topic[] = [];
   const draft = context.drafts?.find((d) => d.goalId === goalId);
@@ -138,8 +151,24 @@ export function goalReviews(
     });
   const delivery = context.deliveries?.find((d) => d.goalId === goalId);
   if (delivery) {
-    const gap = deliveryFinding(delivery);
+    // A completed inspection is distinct from delivery. Don't spend turns
+    // re-reading the same code, including when a runtime check is still needed.
+    const candidates =
+      context.candidates?.filter((c) => c.goalId === goalId) ?? [];
+    const reviewed = candidates.filter((c) => c.lastCommit === commit);
+    const missing = delivery.missing.filter(
+      (text) => !reviewed.some((c) => c.text === text),
+    );
+    const gap = deliveryFinding({ ...delivery, missing });
+    if (!gap && reviewed.length) return topics;
     const uncertain = delivery.outcome === "release-unconfirmed";
+    // Rechecking previously supported code on a new commit shouldn't
+    // crowd out forward planning on an active repository.
+    const routine =
+      !delivery.risk &&
+      !delivery.failedCheck &&
+      candidates.length > 0 &&
+      candidates.every((c) => c.lastStatus === "supported");
     if (uncertain || !draft || (gap && draft.problem))
       topics.push({
         review: {
@@ -160,7 +189,7 @@ export function goalReviews(
             .filter(Boolean)
             .join("\n"),
         },
-        priority: uncertain ? 0 : gap ? 2 : 3,
+        priority: uncertain ? 0 : gap && !routine ? 2 : 3,
         basis: delivery,
       });
   } else if (!draft) topics.push({ priority: 3 });

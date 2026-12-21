@@ -214,7 +214,11 @@ export function reviewGoal(
   );
   if (latest) {
     const missing = requirementEvidence(goal, decisions)
-      .filter((r) => r.status !== "delivered")
+      .filter(
+        ({ status, inspection }) =>
+          status !== "delivered" &&
+          !(inspection?.current && inspection.status === "supported"),
+      )
       .map((r) => r.text);
     const finding = deliveryFinding({ ...latest, missing });
     if (finding) findings.push(finding);

@@ -4,6 +4,7 @@ import type {
   Decision,
   DecisionsSnapshot,
   Goal,
+  RequirementInspection,
 } from "./decisions-contract.ts";
 import type { DeliveryAttempt, TaskRun } from "./task-run-contract.ts";
 
@@ -191,6 +192,45 @@ it("waits for completed work then requires a receipt for the exact requirement v
   ]);
   const branch = receipt({ ...delivered, outcome: "branch-review" });
   expect(review([done], [branch])).toEqual([]);
+});
+
+it("clears a gap only for current source and test evidence on the exact requirement", () => {
+  const supported: RequirementInspection = {
+    ...requirement,
+    commit: "a".repeat(40),
+    current: true,
+    at: 6,
+    status: "supported",
+    summary: "Results are deduplicated by file ID.",
+    code: { path: "search.ts", line: 8 },
+    test: { path: "search.test.ts", line: 10 },
+  };
+  const inspected = { ...goal, inspections: [supported] };
+  expect(review([done], [approved], inspected)).toEqual([]);
+  for (const patch of [
+    { current: false },
+    { version: id() },
+    { text: "Keep duplicate matches" },
+    { status: "gap" },
+    { status: "uncertain" },
+    { test: null },
+    { code: { path: "../search.ts", line: 8 } },
+  ] as const) {
+    expect(
+      review([done], [approved], {
+        ...goal,
+        inspections: [{ ...supported, ...patch }],
+      }),
+    ).toMatchObject([{ kind: "evidence" }]);
+  }
+  const failed = receipt({ ...delivered, outcome: "release-unconfirmed" });
+  expect(review([done], [failed], inspected)[0]?.detail).toContain(
+    "unconfirmed",
+  );
+  const risk = receipt({ ...delivered, unresolvedRisks: ["Check mobile"] });
+  expect(review([done], [risk], inspected)[0]?.detail).toContain(
+    "Check mobile",
+  );
 });
 
 it("surfaces outstanding risks and clears them after a successful recovery", () => {

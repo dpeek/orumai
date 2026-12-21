@@ -163,8 +163,8 @@ export function decisionRoutes(
     const saved = yield* Effect.tryPromise(() =>
       finishAutomaticPlanning(db, token.id, input),
     );
-    if (saved && input.action === "finish" && input.proposal)
-      wake(decisionsChanged);
+    // An otherwise quiet turn can make earlier inspections out of date.
+    if (saved && input.action === "finish") wake(decisionsChanged);
     return saved
       ? noContent()
       : yield* jsonError(409, "Automatic planning lease unavailable.");
