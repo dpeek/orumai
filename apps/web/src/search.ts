@@ -139,6 +139,9 @@ export const Model = Schema.Struct({
   keepSavedFilters: Schema.Boolean,
   serverResponse: Schema.NullOr(SearchResponse),
   request: RequestId,
+  backgroundRequest: Schema.Boolean,
+  backgroundFailed: Schema.Boolean,
+  refreshQueued: Schema.Boolean,
   failed: Schema.Boolean,
   tags: Schema.NullOr(TagCatalog),
   tagsRequest: RequestId,
@@ -192,6 +195,9 @@ export const init = (
     keepSavedFilters: false,
     serverResponse: null,
     request: null,
+    backgroundRequest: false,
+    backgroundFailed: false,
+    refreshQueued: false,
     failed: false,
     tags: null,
     tagsRequest: null,
@@ -719,7 +725,7 @@ const requestMore = (
   if (!fallbacks.length) return { model: { ...model, offset, failed: false } };
   const request = crypto.randomUUID();
   return {
-    model: { ...model, request, failed: false },
+    model: { ...model, request, backgroundRequest: false, failed: false },
     commands: [
       Load({
         accountId: model.accountId,
@@ -783,7 +789,14 @@ const loadResults = (model: Context, request: string) => {
 const requestResults = (
   model: Context,
   debounce = false,
+  background = false,
 ): Update.Return<Context, Message> => {
+  model = {
+    ...model,
+    backgroundRequest: background,
+    backgroundFailed: false,
+    refreshQueued: false,
+  };
   if (model.privateRelation) {
     const { access, reference } = model.privateRelation;
     const request =
@@ -822,6 +835,15 @@ const requestResults = (
       : [],
   };
 };
+
+const refreshResults = (model: Context) =>
+  model.request
+    ? { model: { ...model, refreshQueued: true } }
+    : requestResults(
+        model,
+        false,
+        model.serverResponse !== null || resultsFor(model).length > 0,
+      );
 
 const reconcileTags = (
   model: Context,
@@ -1142,7 +1164,13 @@ const refreshWorkspaceQuery = (
       const current = queryFor(model)?.fallbacks;
       return !force && JSON.stringify(old) === JSON.stringify(current)
         ? { model }
-        : requestResults(model);
+        : requestResults(
+            model,
+            false,
+            !force &&
+              !model.request &&
+              (model.serverResponse !== null || resultsFor(model).length > 0),
+          );
     },
     (model) =>
       model.choicePicker
@@ -1172,6 +1200,9 @@ export const selectWorkspaces = (
     activeWorkspaceIds: ids,
     offset: 0,
     request: null,
+    backgroundRequest: false,
+    backgroundFailed: false,
+    refreshQueued: false,
     serverResponse: null,
     failed: false,
     tagsRequest: null,
@@ -1320,7 +1351,7 @@ export const receiveSoup = (
     : { model: next };
 };
 
-export const update = (
+const transition = (
   model: Context,
   message: Message,
 ): Update.Return<Context, Message> =>
@@ -1336,6 +1367,9 @@ export const update = (
         ...model,
         collectionView: { ...model.collectionView, open: false },
         request: null,
+        backgroundRequest: false,
+        backgroundFailed: false,
+        refreshQueued: false,
         privateRelation: null,
         ...(model.privateRelation ? { serverResponse: null } : {}),
         tagsRequest: null,
@@ -1445,7 +1479,7 @@ export const update = (
         privateRelation: relation && { ...relation, key: crypto.randomUUID() },
       });
     },
-    RefreshedResults: () => requestResults({ ...model, serverResponse: null }),
+    RefreshedResults: () => refreshResults(model),
     RequestedMore: ({ query, offset }) => requestMore(model, query, offset),
     ChangedChoicePicker: ({ picker, open }) =>
       open
@@ -1514,11 +1548,21 @@ export const update = (
         : { model },
     Loaded: ({ request, response, appendOffset }) => {
       if (request !== model.request) return { model };
+      if (model.backgroundRequest && (!response || response.mailUnavailable))
+        return {
+          model: {
+            ...model,
+            request: null,
+            backgroundRequest: false,
+            backgroundFailed: true,
+          },
+        };
       if (model.privateRelation)
         return {
           model: {
             ...model,
             request: null,
+            backgroundRequest: false,
             serverResponse: response,
             failed: response === null,
           },
@@ -1557,6 +1601,7 @@ export const update = (
           ? model.workspaceCatalog
           : (response?.workspaces ?? model.workspaceCatalog),
         request: null,
+        backgroundRequest: false,
         serverResponse:
           model.filters.workspaceIds === undefined &&
           model.filters.relatedTo &&
@@ -1625,6 +1670,19 @@ export const update = (
       });
     },
   });
+
+export const update = (
+  model: Context,
+  message: Message,
+): Update.Return<Context, Message> => {
+  const result = transition(model, message);
+  return message._tag === "Loaded" &&
+    message.request === model.request &&
+    model.refreshQueued &&
+    !result.model.request
+    ? Update.combine(model, [() => result, refreshResults])
+    : result;
+};
 
 type SearchView = Extract<SavedViewDefinition, { source: "search" }>;
 export const definition = ({ filters, collectionView }: Model): SearchView => ({

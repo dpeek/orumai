@@ -100,6 +100,41 @@ const mailResult = {
   timestamp: 1,
 } as const;
 
+it("keeps accepted Search rows during a live mail recheck and a retryable failure", () => {
+  const search = init("owner");
+  const response = { results: [mailResult], mailIncomplete: false };
+  const visible = {
+    ...search,
+    filters: { ...search.filters, type: "mail" as const, query: "backlog" },
+    serverResponse: response,
+  };
+  const refresh = Search.update(visible, Search.Message.RefreshedResults()).model;
+  expect(refresh.backgroundRequest).toBe(true);
+  expect(Search.resultsFor(refresh)).toEqual([mailResult]);
+  const failed = Search.update(
+    refresh,
+    Search.Message.Loaded({ request: refresh.request!, response: null }),
+  ).model;
+  expect(failed.backgroundFailed).toBe(true);
+  expect(Search.resultsFor(failed)).toEqual([mailResult]);
+  const retry = Search.update(failed, Search.Message.RefreshedResults()).model;
+  const done = Search.update(
+    retry,
+    Search.Message.Loaded({ request: retry.request!, response }),
+  ).model;
+  expect(done.request).toBeNull();
+  expect(done.backgroundFailed).toBe(false);
+  expect(Search.resultsFor(done)).toEqual([mailResult]);
+  const cancelled = Search.update(retry, Search.Message.Left()).model;
+  expect(cancelled.request).toBeNull();
+  expect(
+    Search.update(
+      cancelled,
+      Search.Message.Loaded({ request: retry.request!, response }),
+    ).model,
+  ).toBe(cancelled);
+});
+
 it("selects results within their workspace or mailbox, including legacy search rows", () => {
   const personal = crypto.randomUUID();
   const shared = crypto.randomUUID();

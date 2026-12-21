@@ -408,7 +408,8 @@ export const view = function tasksView(
         : taskListLabels[list]);
   const showInitialStatus = hasInitial || !!selectedId;
   const loadStatus =
-    scope.loading ||
+    (scope.loading &&
+      !scope.workspaces.some(({ tasks }) => tasks.index?.tasks.length)) ||
     (hasInitial && !model.index && !model.error && !model.creation)
       ? "Loading tasks…"
       : null;

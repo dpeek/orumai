@@ -178,13 +178,18 @@ export const Model = Schema.Struct({
   rowActions: ItemActionMenu.Model,
   list: Schema.NullOr(MailPage),
   listRequest: Schema.NullOr(
-    Schema.Struct({ id: Schema.String, cursor: Schema.NullOr(Schema.String) }),
+    Schema.Struct({
+      id: Schema.String,
+      cursor: Schema.NullOr(Schema.String),
+      background: Schema.Boolean,
+    }),
   ),
   listRefreshQueued: Schema.Boolean,
   listError: Schema.NullOr(
     Schema.Struct({
       message: Schema.String,
       cursor: Schema.NullOr(Schema.String),
+      background: Schema.Boolean,
     }),
   ),
   sender: Schema.NullOr(Schema.String),
@@ -1072,7 +1077,11 @@ const loadList = (
   return {
     model: {
       ...model,
-      listRequest: { id: request, cursor },
+      listRequest: {
+        id: request,
+        cursor,
+        background: cursor === null && model.list !== null,
+      },
       listRefreshQueued: false,
       listError: null,
     },
@@ -1083,9 +1092,7 @@ const loadList = (
         folder: model.folder,
         filters: model.filters.selection,
         minimum:
-          cursor === null && model.folder !== "sent"
-            ? (visibleList(model)?.messages.length ?? 0)
-            : 0,
+          cursor === null ? (visibleList(model)?.messages.length ?? 0) : 0,
       }),
     ],
   };
@@ -1970,7 +1977,9 @@ const transition = (model: Model, message: Message): Result =>
     RetriedList: () =>
       model.listError?.cursor
         ? loadList(model, model.listError.cursor)
-        : withUnread(withThread(loadList(model, null))),
+        : model.listError?.background
+          ? loadList(model, null)
+          : withUnread(withThread(loadList(model, null))),
     GotAttachmentPopoverMessage: ({ message }) =>
       foldAttachmentPopover(model, message),
     GotAttachmentMessage: ({ message }) => {
@@ -2550,12 +2559,13 @@ const transition = (model: Model, message: Message): Result =>
     },
     ListFailed: ({ request }) => {
       if (request !== model.listRequest?.id) return { model };
-      const { cursor } = model.listRequest;
+      const { cursor, background } = model.listRequest;
       const next = {
         ...model,
         listRequest: null,
         listError: {
           cursor,
+          background,
           message:
             cursor === null
               ? "Could not load messages. Try again."

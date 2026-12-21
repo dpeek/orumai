@@ -18,6 +18,7 @@ export const ContactUndo = Schema.Struct({
   source: Schema.optionalKey(ItemSource),
 });
 export const Action = MessageSchema.TaggedEnum({
+  RetryBackgroundRefresh: {},
   RetryMailSearch: {},
   RestoreMail: {
     id: MailMessageId,
@@ -31,6 +32,7 @@ export const Action = MessageSchema.TaggedEnum({
 export type Action = typeof Action.Type;
 
 const actionLabels: Record<Action["_tag"], string> = {
+  RetryBackgroundRefresh: "Try again",
   RetryMailSearch: "Try again",
   RestoreMail: "Undo",
   RestoreContact: "Undo",

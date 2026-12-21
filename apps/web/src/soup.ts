@@ -15,6 +15,8 @@ export const Model = Schema.Struct({
   workspaceSync: Schema.Record(Schema.String, WorkspaceItemSync),
   legacyIndex: Schema.NullOr(ItemIndex),
   discoveryFailed: Schema.Boolean,
+  refreshing: Schema.Boolean,
+  refreshFailed: Schema.Boolean,
 });
 export type Model = typeof Model.Type;
 
@@ -23,6 +25,8 @@ export const initial: Model = {
   workspaceSync: {},
   legacyIndex: null,
   discoveryFailed: false,
+  refreshing: false,
+  refreshFailed: false,
 };
 
 export const syncFor = (model: Model, source: ItemSource) => {
@@ -92,6 +96,12 @@ export const receive = (
 ): Model => {
   if (change === "unavailable")
     return model.discoveryFailed ? model : { ...model, discoveryFailed: true };
+  if ("_tag" in change)
+    return {
+      ...model,
+      refreshing: change.active,
+      refreshFailed: change.active ? model.refreshFailed : change.failed,
+    };
   if ("sources" in change) {
     const { sources } = change;
     // Drop the retired grant and its snapshot in the same update as inventory.
@@ -102,6 +112,7 @@ export const receive = (
       }),
     );
     return {
+      ...model,
       sources,
       workspaceSync,
       legacyIndex: null,

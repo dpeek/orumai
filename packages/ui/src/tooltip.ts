@@ -15,6 +15,7 @@ import { buttonClassName } from "./button.ts";
 import { focusRingClassName } from "./focus-ring.ts";
 import { kbdGroupClassName, tooltipKbdClassName } from "./kbd.ts";
 import { unreadBadgeClassName, unreadBadgeText } from "./navigation.ts";
+import { orumaiLogo } from "./orumai-logo.ts";
 import { spinnerIconClassName, spinnerIconPath } from "./spinner.ts";
 import { controls } from "./tokens.stylex.ts";
 
@@ -104,6 +105,9 @@ const TooltipProps = Schema.Struct({
   ariaLabel: Schema.optionalKey(Schema.String),
   description: Schema.optionalKey(Schema.String),
   iconPaths: Schema.Array(Schema.String),
+  logo: Schema.optionalKey(
+    Schema.Struct({ id: Schema.String, loading: Schema.Boolean }),
+  ),
   iconSize: Schema.optionalKey(Schema.Number),
   spinning: Schema.optionalKey(Schema.Boolean),
   side: Schema.optionalKey(Positioning.Side),
@@ -153,24 +157,26 @@ export const IconTooltip = EffectHtml.component({
       trigger,
     } = tooltip;
     const iconSize = String(tooltip.iconSize ?? 16);
-    const icon = h.svg
-      .class(tooltip.spinning ? spinnerIconClassName : "")
-      .attrs({
-        viewBox: "0 0 24 24",
-        width: iconSize,
-        height: iconSize,
-        fill: "none",
-        stroke: "currentColor",
-        "stroke-width": trigger._tag === "Link" ? "1.75" : "2",
-        "stroke-linecap": "round",
-        "stroke-linejoin": "round",
-        "aria-hidden": "true",
-      })
-      .children(
-        ...(tooltip.spinning ? [spinnerIconPath] : iconPaths).map((path) =>
-          h.path.attr("d", path),
-        ),
-      );
+    const icon = tooltip.logo
+      ? orumaiLogo({ ...tooltip.logo, size: tooltip.iconSize ?? 16 }, h)
+      : h.svg
+          .class(tooltip.spinning ? spinnerIconClassName : "")
+          .attrs({
+            viewBox: "0 0 24 24",
+            width: iconSize,
+            height: iconSize,
+            fill: "none",
+            stroke: "currentColor",
+            "stroke-width": trigger._tag === "Link" ? "1.75" : "2",
+            "stroke-linecap": "round",
+            "stroke-linejoin": "round",
+            "aria-hidden": "true",
+          })
+          .children(
+            ...(tooltip.spinning ? [spinnerIconPath] : iconPaths).map((path) =>
+              h.path.attr("d", path),
+            ),
+          );
     const triggerClassName =
       trigger.className === undefined
         ? buttonClassName({ variant: "ghost", size: "icon-sm" })

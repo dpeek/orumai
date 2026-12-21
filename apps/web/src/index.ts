@@ -196,11 +196,15 @@ import {
   WorkspaceItemSync,
   sameItemSource,
 } from "./item-sync-contract.ts";
-import { workspaceItemReplica } from "./workspace-item-replica.ts";
+import {
+  WorkspaceItemActivity,
+  workspaceItemReplica,
+} from "./workspace-item-replica.ts";
 import { refreshItems } from "./item-replica.ts";
 import { contactDirectorySource } from "./item-contacts.ts";
 import { routeItems } from "./signed-in-route.ts";
 import * as Soup from "./soup.ts";
+import * as BackgroundRefresh from "./background-refresh.ts";
 import * as People from "./people.ts";
 import { contactPath, contactsListPath } from "./people-contract.ts";
 import * as PeopleDirectory from "./people-directory.ts";
@@ -334,6 +338,7 @@ const creationMenu = createCommandMenu();
 const Model = Schema.Struct({
   ...WorkspaceRoute.fields,
   navigation: AppNavigation.Model,
+  backgroundRefresh: BackgroundRefresh.Model,
   account: Schema.NullOr(Account),
   appearance: AccountSettings.Appearance,
   taskFieldSettings: AccountSettings.TaskFieldSettings,
@@ -397,6 +402,7 @@ const Message = MessageSchema.TaggedEnum({
   RequestedUrl: { href: Schema.String },
   ChangedUrl: { href: Schema.String },
   GotNavigationMessage: { message: AppNavigation.Message },
+  BackgroundRefreshDelayed: { revision: Schema.Int },
   ToggledWorkspace: { id: Schema.String },
   NavigationFinished: {},
   RequestedFolderSheetClose: {},
@@ -466,6 +472,7 @@ const Message = MessageSchema.TaggedEnum({
       ItemIndex,
       ItemSourceInventory,
       WorkspaceItemSync,
+      WorkspaceItemActivity,
       Schema.Literals(["session-expired", "unavailable"]),
     ]),
   },
@@ -816,6 +823,8 @@ const foldNotifications = Update.foldChild({
   toParentMessage: toNotificationMessage,
   foldOutMessage: (action: Notifications.Action) => (model) => {
     switch (action._tag) {
+      case "RetryBackgroundRefresh":
+        return retryBackgroundRefresh(model);
       case "RetryMailSearch":
         return mailSearchFailed(model)
           ? foldSearch(model, Search.Message.RetriedSearch())
@@ -1860,6 +1869,16 @@ const SignOut = Command.define("SignOut", {
     ),
 });
 
+const RetryWorkspaceRefresh = Command.define("RetryWorkspaceRefresh", {
+  args: { accountId: Schema.String },
+  messages: [Message.NavigationFinished],
+  execute: ({ accountId }) =>
+    Effect.sync(() => {
+      refreshItems(accountId);
+      return Message.NavigationFinished();
+    }),
+});
+
 const closeFolderSheet = (model: Model): Update.Return<Model, Message> => {
   if (model.page === "search")
     return foldSavedViews(
@@ -1949,6 +1968,16 @@ const usesTaskFallback = (model: Model) =>
   );
 
 const subscriptions = routeSubscriptions<Model, Message>((entry) => ({
+  backgroundRefresh: entry({ active: Schema.Boolean, revision: Schema.Int }, {
+    modelToDependencies: ({ backgroundRefresh: { active, revision } }) => ({
+      active,
+      revision,
+    }),
+    dependenciesToStream: ({ active, revision }) =>
+      BackgroundRefresh.delay(active, revision).pipe(
+        Stream.map((revision) => Message.BackgroundRefreshDelayed({ revision })),
+      ),
+  }),
   itemReplicas: entry(
     { accountId: Schema.NullOr(Schema.String), generation: Schema.Int },
     {
@@ -2985,6 +3014,7 @@ const init = (url: URL): Update.Return<Model, Message> => {
   const model: Model = {
     ...(routeForUrl(url, true) ?? searchRoute),
     navigation: AppNavigation.init(),
+    backgroundRefresh: BackgroundRefresh.initial,
     account: null,
     appearance: AccountSettings.initialAppearance,
     taskFieldSettings: AccountSettings.initialTaskFieldSettings,
@@ -3426,6 +3456,15 @@ const update = (
       };
     },
     ClearedReplicaCaches: () => ({ model }),
+    BackgroundRefreshDelayed: ({ revision }) => {
+      const backgroundRefresh = BackgroundRefresh.reveal(
+        model.backgroundRefresh,
+        revision,
+      );
+      return backgroundRefresh === model.backgroundRefresh
+        ? { model }
+        : { model: { ...model, backgroundRefresh } };
+    },
     LoadedAccount: ({ account, searchReturn }) => {
       if (account?.id !== model.account?.id) forgetVaultKey();
       const restored =
@@ -3453,6 +3492,7 @@ const update = (
         relationFilter: RelationFilter.initial,
         privateFilter: RelationFilter.initialPrivate,
         navigation: AppNavigation.init(),
+        backgroundRefresh: BackgroundRefresh.initial,
         account,
         appearance: AccountSettings.initialAppearance,
         taskFieldSettings: AccountSettings.initialTaskFieldSettings,
@@ -4205,6 +4245,8 @@ const update = (
       if (change === "session-expired") return expireReplicaSession(model);
       const soup = Soup.receive(model.soup, change);
       if (soup === model.soup) return { model };
+      if (typeof change !== "string" && "_tag" in change)
+        return { model: { ...model, soup } };
 
       const inventory = typeof change !== "string" && "sources" in change;
       const sync =
@@ -6503,6 +6545,7 @@ const view = (
         isOwner(model),
         canReadMail(model),
         model.navigation,
+        model.backgroundRefresh.loading,
         {
           dialogId: model.creationDialog.id,
           onClick: Message.OpenedCreationMenu(),
@@ -6956,6 +6999,64 @@ const selectMailSearchFeedback =
     );
   };
 
+const backgroundFailures = (model: Model) => ({
+  workspace: model.soup.refreshFailed,
+  search: showsSearchCollection(model) && model.search.backgroundFailed,
+  mail: model.page === "mail" && !!model.inbox.listError?.background,
+});
+
+const retryBackgroundRefresh = (model: Model): Update.Return<Model, Message> => {
+  const accountId = model.account?.id;
+  if (!accountId || model.pending) return { model };
+  const { workspace, search, mail } = backgroundFailures(model);
+  return Update.combine(model, [
+    (current) =>
+      workspace
+        ? {
+            model: {
+              ...current,
+              soup: { ...current.soup, refreshFailed: false },
+            },
+            commands: [RetryWorkspaceRefresh({ accountId })],
+          }
+        : { model: current },
+    (current) =>
+      search
+        ? foldSearch(current, Search.Message.RefreshedResults())
+        : { model: current },
+    (current) =>
+      mail
+        ? foldInbox(current, Inbox.Message.RetriedList())
+        : { model: current },
+  ]);
+};
+
+const selectBackgroundFeedback = (previous: Model, model: Model): Model => {
+  const before = Object.values(backgroundFailures(previous));
+  const after = Object.values(backgroundFailures(model));
+  const key = "background-refresh";
+  if (!after.some(Boolean)) {
+    const notifications = Notifications.dismiss(model.notifications, key);
+    return notifications === model.notifications
+      ? model
+      : { ...model, notifications };
+  }
+  if (
+    !after.some((failed, index) => failed && !before[index]) ||
+    model.notifications.entries.some((entry) => entry.notification.key === key)
+  )
+    return model;
+  return {
+    ...model,
+    notifications: Notifications.show(model.notifications, {
+      key,
+      variant: "Error",
+      title: "Could not refresh some results.",
+      action: Notifications.Action.RetryBackgroundRefresh(),
+    }),
+  };
+};
+
 const updateWithTheme = (model: Model, message: Message) => {
   const result = Update.combine(model, [
     (current) => update(current, message),
@@ -6974,20 +7075,36 @@ const updateWithTheme = (model: Model, message: Message) => {
     selectMembers,
     selectMailSearchFeedback(model),
   ]);
-  const theme = themeFor(result.model);
+  const next = selectBackgroundFeedback(model, result.model);
+  const active =
+    !!next.account &&
+    !next.pending &&
+    (next.soup.refreshing ||
+      (next.search.request !== null && next.search.backgroundRequest) ||
+      next.inbox.listRequest?.background === true);
+  const changedSession =
+    next.notifications.generation !== model.notifications.generation;
+  const backgroundRefresh = BackgroundRefresh.reconcile(
+    changedSession ? model.backgroundRefresh : next.backgroundRefresh,
+    active,
+    changedSession,
+  );
+  const theme = themeFor(next);
   // Apply the preference before rendering the next workspace frame.
   if (theme !== themeFor(model)) AccountSettings.applyDocumentTheme(theme);
-  const dirty = hasUnsavedEditor(result.model);
+  const dirty = hasUnsavedEditor(next);
   const wasDirty = hasUnsavedEditor(model);
   if (!dirty) dirtyEntry = undefined;
   else if (dirtyEntry?.href !== window.location.href)
     dirtyEntry = editorEntry();
-  const unsaved = dirty || hasUnsavedNames(result.model);
+  const unsaved = dirty || hasUnsavedNames(next);
   if (unsaved !== (wasDirty || hasUnsavedNames(model))) {
     if (unsaved) window.addEventListener("beforeunload", warnBeforeReload);
     else window.removeEventListener("beforeunload", warnBeforeReload);
   }
-  return result;
+  return backgroundRefresh === next.backgroundRefresh
+    ? { ...result, model: next }
+    : { ...result, model: { ...next, backgroundRefresh } };
 };
 
 const browserNavigation = UI.Subscription.direct<null, Message>(

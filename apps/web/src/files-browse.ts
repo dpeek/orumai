@@ -15,7 +15,6 @@ import {
   filesIconPaths,
   ItemActionMenu,
   outlineIcon as shellIcon,
-  visuallyHiddenStatus as shellStatus,
   alert,
   buttonElement as button,
   ActionMenu as DropdownMenu,
@@ -324,7 +323,7 @@ const results = (screen: typeof Screen.cases.Results.Type, h: Builder) => {
   return h.div.class("file-browse-results").children(
     visuallyHiddenStatus(emptyState?.title ?? "", h),
     loading &&
-      rows.length > 0 &&
+      rows.length === 0 &&
       h.p
         .class("workspace-header-progress")
         .attr("role", "status")
@@ -750,7 +749,6 @@ export const view = (model: Model, inputs: Inputs, h: HtmlBuilder<Message>) => {
             ...(split ? [] : actions),
           ],
           feedback: [
-            shellStatus(scope.loading ? "Loading files…" : null, h),
             h.p
               .attr("role", "status")
               .class("workspace-header-progress")

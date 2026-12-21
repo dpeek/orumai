@@ -46,7 +46,7 @@ export const fileListScope = (
     const waiting =
       !confirmed &&
       (initial ? !files.error : !items && (!sync || sync.status === "syncing"));
-    loading ||= waiting || sync?.status === "syncing";
+    loading ||= waiting;
     const workspace = { id, name, initial, ...(source && { source }), index };
     const needsRelations =
       files.relatedTo && matchesFileSource(workspace, files.relationSource);

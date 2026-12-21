@@ -41,8 +41,15 @@ import { filesFromItems } from "./item-files.ts";
 import { onScopeRevoked, replicaScope, scopeRevoked } from "./replica-scope.ts";
 import { workspaceIdHeader } from "./workspaces-contract.ts";
 
+export const WorkspaceItemActivity = Schema.TaggedStruct(
+  "WorkspaceItemActivity",
+  { active: Schema.Boolean, failed: Schema.Boolean },
+);
 export type WorkspaceItemReplicaUpdate =
-  ItemReplicaUpdate | WorkspaceItemSync | ItemSourceInventory;
+  | ItemReplicaUpdate
+  | WorkspaceItemSync
+  | ItemSourceInventory
+  | typeof WorkspaceItemActivity.Type;
 const decodeSources = Schema.decodeUnknownSync(ItemSources);
 const parallelPages = 4;
 const requestSignal = (signal: AbortSignal) =>
@@ -142,6 +149,20 @@ const syncWorkspaces = (
   let expired = false;
   let accessCheck = 0;
   const live = () => !signal.aborted && !expired && current();
+  let active = false;
+  let failed = false;
+  const reportActivity = () => {
+    if (!live()) return;
+    const busy =
+      discovering ||
+      pending.size > 0 ||
+      running.size > 0 ||
+      [...feeds.values()].some((feed) => feed.restoring);
+    if (active === busy) return;
+    active = busy;
+    emit({ _tag: "WorkspaceItemActivity", active, failed: !active && failed });
+    if (!active) failed = false;
+  };
   const publish = (feed: Feed, status: WorkspaceItemSync["status"]) => {
     if (feed.checking) status = "checking-access";
     const snapshot = feed.checking ? null : feed.snapshot;
@@ -223,6 +244,7 @@ const syncWorkspaces = (
         pump();
       });
     }
+    reportActivity();
   };
   const read = async (feed: Feed) => {
     const request = new AbortController();
@@ -327,7 +349,10 @@ const syncWorkspaces = (
       if (!source || source.initial) initial = snapshot;
       publish(feed, "ready");
     } catch {
-      if (active()) publish(feed, "unavailable");
+      if (active()) {
+        if (feed.snapshot) failed = true;
+        publish(feed, "unavailable");
+      }
     } finally {
       feed.request = undefined;
     }
@@ -418,6 +443,7 @@ const syncWorkspaces = (
     discoveryPending = true;
     if (discovering) return;
     discovering = true;
+    reportActivity();
     void (async () => {
       try {
         while (discoveryPending && live()) {
@@ -461,6 +487,7 @@ const syncWorkspaces = (
             }
           } catch {
             if (!live()) return;
+            if (initial || inventory !== undefined) failed = true;
             if (mode === "unknown") publish(legacy, "unavailable");
             for (const feed of feeds.values()) {
               if (feed.source?.initial) pending.add(feed);
@@ -471,6 +498,7 @@ const syncWorkspaces = (
         }
       } finally {
         discovering = false;
+        reportActivity();
       }
     })();
   };

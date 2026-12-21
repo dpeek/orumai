@@ -530,9 +530,11 @@ const resultsFor = (
   const stale = catalog.filter(
     ({ id }) => model.soup.workspaceSync[id]?.status === "unavailable",
   );
-  const syncing = catalog.filter(
-    ({ id }) => model.soup.workspaceSync[id]?.status === "syncing",
-  );
+  const loading = model.request !== null && !model.backgroundRequest;
+  const loadingWorkspace = !rows.length && catalog.some(({ id }) => {
+    const sync = model.soup.workspaceSync[id];
+    return sync?.status === "syncing" && !sync.snapshot;
+  });
   const remaining = Search.remoteKinds(model);
   const mailUnavailable = Search.mailResultsUnavailable(model);
   const mailOnly = !searchKinds(model.filters.type, model.filters.types).length;
@@ -552,8 +554,10 @@ const resultsFor = (
       ? mailOnly
         ? "Enter a search term."
         : "Enter a search term, select tags, or choose a related item."
-      : model.request && !hasMore
+      : loading && !hasMore
         ? "Searching…"
+        : loadingWorkspace && model.filters.type !== "mail"
+          ? "Loading results…"
         : !rows.length &&
             !failure &&
             !mailUnavailable &&
@@ -580,16 +584,12 @@ const resultsFor = (
     view: model.collectionView,
     groupCounts: response?.groups ?? [],
     initialId: Search.initialWorkspaceId(model.soup),
-    offset: hasMore ? offset : null,
-    loading: model.request !== null,
+    offset:
+      hasMore && !(model.request && model.backgroundRequest) ? offset : null,
+    loading,
     failed: model.failed,
     privateRelation: model.privateRelation !== null,
     notices: [
-      ...(syncing.length && model.filters.type !== "mail"
-        ? [
-            `Updating results for ${syncing.map(({ name }) => name).join(", ")}…`,
-          ]
-        : []),
       ...(response?.mailIncomplete
         ? ["Mail results may be incomplete while indexing is in progress."]
         : []),

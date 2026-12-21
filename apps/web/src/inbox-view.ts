@@ -360,15 +360,13 @@ export const view = <Parent>(
   const hosted = (screen: typeof Screen.Type, unmount?: Inbox.Message) =>
     host(h, emit, screen, screen._tag === "Messages" && !visible, unmount);
   const indicator =
-    visible && listRequest
+    visible && listRequest && !listRequest.background
       ? hosted(
           Screen.Loading({
             label:
               listRequest.cursor !== null
                 ? "Loading more messages…"
-                : model.list
-                  ? "Refreshing messages…"
-                  : "Loading messages…",
+                : "Loading messages…",
           }),
         )
       : null;

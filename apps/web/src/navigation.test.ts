@@ -104,6 +104,7 @@ const Menu = Html.component({
       h.props.owner,
       false,
       model,
+      false,
       { dialogId: "create", onClick: action("create") },
       (message) => message,
       h,

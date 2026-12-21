@@ -117,6 +117,26 @@ describe("desktop Mail layout", () => {
         .model.filters.selection.status,
     ).toBe("unread");
   });
+
+  it("retains the list and selection on a failed refresh and retries only the list", () => {
+    const refresh = Inbox.update(
+      selected,
+      Inbox.Message.Opened({ id: first, folder: "archive", refresh: true }),
+    ).model;
+    expect(refresh.listRequest?.background).toBe(true);
+    expect(refresh.list).toBe(selected.list);
+    expect(refresh.selected).toBe(first);
+    const failed = Inbox.update(
+      refresh,
+      Inbox.Message.ListFailed({ request: refresh.listRequest!.id }),
+    ).model;
+    expect(failed.listError?.background).toBe(true);
+    expect(failed.list).toBe(selected.list);
+    const retry = Inbox.update(failed, Inbox.Message.RetriedList());
+    expect(retry.model.listRequest?.background).toBe(true);
+    expect(retry.model.selected).toBe(first);
+    expect(retry.commands?.map(({ name }) => name)).toEqual(["LoadInboxList"]);
+  });
 });
 
 it("uses the current row's incoming messages for consecutive read actions", () => {

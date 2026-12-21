@@ -411,6 +411,7 @@ export const navigationView = <ParentMessage>(
   isOwner: boolean,
   canReadMail: boolean,
   model: Model,
+  syncing: boolean,
   create: { dialogId: string; onClick: ParentMessage },
   toParentMessage: (message: Message) => ParentMessage,
   h: Html.H<ParentMessage>,
@@ -434,7 +435,11 @@ export const navigationView = <ParentMessage>(
         ...(count
           ? { ariaLabel: `${destination.label}, ${count} unread` }
           : {}),
-        iconPaths: destination.paths,
+        iconPaths: destination.page === "search" ? [] : destination.paths,
+        ...(destination.page === "search" && {
+          iconSize: 22,
+          logo: { id: "primary-search-logo", loading: syncing },
+        }),
         disabled: model.mobile,
         trigger: {
           _tag: "Link",

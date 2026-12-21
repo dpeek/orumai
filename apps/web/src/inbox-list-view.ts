@@ -77,14 +77,15 @@ export const listProjection = (
   const visible = Inbox.isListVisible(model);
   const filtered =
     mailFilterCount(model.filters.selection) > 0 && supportsMailFilters(folder);
-  const ready = list && !list.indexing && !listRequest && !listError;
+  const error = listError?.background ? null : listError;
+  const ready = list && !list.indexing && !error;
   return {
     mailboxId,
     folder,
     readOnly,
     list,
-    listError,
-    cursor: ready && visible ? list.cursor : null,
+    listError: error,
+    cursor: ready && visible && !listRequest ? list.cursor : null,
     filtered,
     unavailable,
     emptyTitle:
