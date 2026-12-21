@@ -50,3 +50,39 @@ export const routeScene = <Model, Message, Outcome>(
   });
   return HtmlScene.make(Route, {});
 };
+
+// HtmlScene renders the route but leaves regular child components opaque.
+// Keep the caller's action props and dispatch visible to route-level assertions.
+export const testDetailToolbar = (ui: typeof import("@orumai/ui")) => ({
+  ...ui,
+  DetailToolbar: <Message>(
+    props: Parameters<typeof ui.DetailToolbar<Message>>[0],
+    h: Html.H<Message>,
+  ) =>
+    h.header
+      .attr("data-slot", "detail-toolbar")
+      .children([
+        props.navigation,
+        ...(props.secondary ?? []),
+        props.primary,
+        props.more,
+      ]),
+  ToolbarAction: <Message>(
+    props: Parameters<typeof ui.ToolbarAction<Message>>[0],
+    h: Html.H<Message>,
+  ) =>
+    props.href === undefined
+      ? h.button
+          .attr("aria-label", props.label)
+          .on("click", props.onPress)
+          .children(props.label)
+      : h.a
+          .attrs({
+            href: props.href,
+            "aria-label": props.label,
+            target: props.newTab ? "_blank" : undefined,
+            rel: props.newTab ? "noopener noreferrer" : undefined,
+            download: props.download,
+          })
+          .children(props.label),
+});

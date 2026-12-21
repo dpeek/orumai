@@ -1,9 +1,8 @@
 import { Html as BrowserHtml } from "effect/ui/html";
-import type { View } from "effect/ui";
 import { Link } from "@orumai/core/links";
 import {
   alert,
-  button,
+  ToolbarAction,
   buttonClassName,
   detailHeader,
   detailProperties,
@@ -11,7 +10,12 @@ import {
 } from "@orumai/ui";
 import { Schema } from "effect";
 import {
+  detailProvenance,
   itemDetail,
+  itemDetailNavigation,
+  itemDetailToolbar,
+  itemTitle,
+  type DetailChrome,
   type ItemDetailInputs,
   itemIcons,
   itemKey,
@@ -31,7 +35,6 @@ import {
   workspace,
 } from "./workspace.ts";
 
-type Html = View.Content<any> | string | false | null | undefined;
 type HtmlBuilder<Message> = BrowserHtml.H<Message>;
 
 const tagSections = <Message>(
@@ -74,36 +77,43 @@ const tagSections = <Message>(
   ];
 };
 
-const linkSections = <Message>(
+export const savedLinkActions = <Message>(
   url: string,
-  savedAt: number | undefined,
-  copyUrl: Message,
+  copyUrl: NoInfer<Message>,
   h: HtmlBuilder<Message>,
-) => [
-  detailHeader(
+) => ({
+  secondary: [
+    ToolbarAction(
+      {
+        key: "copy-url",
+        label: "Copy URL",
+        iconPaths: Links.copyUrlIconPaths,
+        onPress: copyUrl,
+      },
+      h,
+    ),
+  ],
+  primary: ToolbarAction(
     {
-      title: new URL(url).hostname,
-      actions: [
-        h.a
-          .attr("href", url)
-          .attr("target", "_blank")
-          .attr("rel", "noopener noreferrer")
-          .attr("data-slot", "button")
-          .class(buttonClassName({ variant: "outline", size: "sm" }))
-          .children([outlineIcon(h, Links.openLinkIconPaths), "Open link"]),
-        button(
-          {
-            variant: "ghost",
-            size: "sm",
-            onClick: copyUrl,
-            children: [outlineIcon(h, Links.copyUrlIconPaths), "Copy URL"],
-          },
-          h,
-        ),
-      ],
+      key: "open-link",
+      label: "Open link",
+      iconPaths: Links.openLinkIconPaths,
+      variant: "primary",
+      href: url,
+      newTab: true,
     },
     h,
   ),
+});
+
+export const savedLinkUrl = Schema.is(Link.fields.url);
+
+const linkSections = <Message>(
+  url: string,
+  savedAt: number | undefined,
+  h: HtmlBuilder<Message>,
+) => [
+  itemTitle(new URL(url).hostname, h),
   detailProperties(
     [
       { label: "URL", value: url },
@@ -114,8 +124,6 @@ const linkSections = <Message>(
     h,
   ),
 ];
-
-const isSavedUrl = Schema.is(Link.fields.url);
 
 type TagLinkInputs<ParentMessage> = ItemDetailInputs & {
   kind: "tag" | "link";
@@ -142,12 +150,15 @@ const tagLinkParts = <ParentMessage>(
     (item) => item.id === id && item.kind === kind,
   );
   const available =
-    index && record && (kind === "tag" || isSavedUrl(record.title));
-  const controls = [
-    h.span
-      .class("tag-link-label")
-      .children([outlineIcon(h, itemIcons[kind]), itemLabel(kind)]),
-  ];
+    index && record && (kind === "tag" || savedLinkUrl(record.title));
+  const controls =
+    kind === "tag"
+      ? [
+          h.span
+            .class("tag-link-label")
+            .children([outlineIcon(h, itemIcons[kind]), itemLabel(kind)]),
+        ]
+      : [];
   const feedback = [
     alert(
       {
@@ -163,14 +174,7 @@ const tagLinkParts = <ParentMessage>(
         sections:
           kind === "tag"
             ? tagSections(index, id, record.title, h, href)
-            : linkSections(
-                record.title,
-                record.savedAt,
-                toLinksMessage(
-                  Links.Message.RequestedCopyUrl({ url: record.title }),
-                ),
-                h,
-              ),
+            : linkSections(record.title, record.savedAt, h),
         related,
       }
     : {
@@ -184,28 +188,57 @@ const tagLinkParts = <ParentMessage>(
                 : `Loading ${kind}…`,
           ]),
       };
-  return { controls, feedback, body };
+  const actions =
+    kind === "link" && available
+      ? savedLinkActions(
+          record.title,
+          toLinksMessage(Links.Message.RequestedCopyUrl({ url: record.title })),
+          h,
+        )
+      : undefined;
+  return { controls, feedback, body, actions };
 };
 
 export const tagLinkDetailPane = <ParentMessage>(
   {
     navigation,
+    workspaceLabel,
     ...inputs
-  }: TagLinkInputs<ParentMessage> & {
-    navigation?: () => readonly Html[];
-  },
+  }: TagLinkInputs<ParentMessage> & DetailChrome,
   h: HtmlBuilder<ParentMessage | { readonly _tag: "FocusUpdated" }>,
 ) => {
-  const { controls, feedback, body } = tagLinkParts(inputs, h);
+  const { controls, feedback, body, actions } = tagLinkParts(inputs, h);
   return itemDetail(
     {
       kind: inputs.kind,
       id: inputs.id,
-      header: screenHeader(
-        { pane: "detail", navigation: navigation?.(), controls, feedback },
-        h,
-      ),
-      body,
+      ...(inputs.kind === "link"
+        ? {
+            toolbar: itemDetailToolbar(
+              "link",
+              { navigation: navigation?.(), ...actions },
+              h,
+            ),
+            feedback: h.div.children(feedback),
+          }
+        : {
+            header: screenHeader(
+              {
+                pane: "detail",
+                navigation: [navigation?.()],
+                controls,
+                feedback,
+              },
+              h,
+            ),
+          }),
+      body:
+        "sections" in body && body.sections
+          ? {
+              ...body,
+              sections: [detailProvenance(workspaceLabel, h), ...body.sections],
+            }
+          : body,
     },
     h,
   );
@@ -218,11 +251,30 @@ export const tagLinkDetail = <ParentMessage>(
   }: TagLinkInputs<ParentMessage> & ScreenSwitcherInputs,
   h: HtmlBuilder<ParentMessage | { readonly _tag: "FocusUpdated" }>,
 ) => {
+  if (inputs.kind === "link")
+    return workspace(
+      {
+        className: "tag-link-workspace",
+        layout: "stacked",
+        header: null,
+        hasSelection: true,
+        list: null,
+        detail: tagLinkDetailPane(
+          {
+            ...inputs,
+            navigation: () =>
+              itemDetailNavigation(
+                { href: linksPage, label: "Back to Links" },
+                h,
+              ),
+          },
+          h,
+        ),
+      },
+      h,
+    );
   const { controls, feedback, body } = tagLinkParts(inputs, h);
-  const back =
-    inputs.kind === "tag"
-      ? { href: searchPath, label: "Back to Search" }
-      : { href: linksPage, label: "Back to Links" };
+  const back = { href: searchPath, label: "Back to Search" };
   return workspace(
     {
       className: "tag-link-workspace",

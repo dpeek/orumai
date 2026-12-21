@@ -63,6 +63,8 @@ const styles = stylex.create({
 const Trigger = Schema.TaggedUnion({
   Link: {
     href: Schema.String,
+    newTab: Schema.optionalKey(Schema.Boolean),
+    download: Schema.optionalKey(Schema.String),
     className: Schema.optionalKey(Schema.String),
     disabled: Schema.optionalKey(Schema.Boolean),
     current: Schema.optionalKey(Schema.Boolean),
@@ -185,7 +187,7 @@ export const IconTooltip = EffectHtml.component({
         ? buttonClassName({ variant: "ghost", size: "icon-sm" })
         : `${trigger.className} ${focusRingClassName}`;
     const text =
-      tooltip.textClassName &&
+      tooltip.textClassName !== undefined &&
       h.span.class(tooltip.textClassName).children(label);
     const root = h.div.class(
       rootClassName ?? stylex.props(styles.root).className ?? "",
@@ -215,6 +217,12 @@ export const IconTooltip = EffectHtml.component({
                   h.a
                     .class(triggerClassName)
                     .attr("href", trigger.disabled ? undefined : trigger.href)
+                    .attr("target", trigger.newTab ? "_blank" : undefined)
+                    .attr(
+                      "rel",
+                      trigger.newTab ? "noopener noreferrer" : undefined,
+                    )
+                    .attr("download", trigger.download)
                     .attr("role", trigger.disabled ? "link" : undefined)
                     .attr("data-slot", "tooltip-trigger")
                     .attr("aria-label", ariaLabel ?? label)

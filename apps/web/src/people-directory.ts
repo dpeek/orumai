@@ -18,7 +18,14 @@ import {
   peopleIconPaths,
 } from "@orumai/ui";
 import { Mount as ElementMount } from "effect/ui";
-import { itemDetail, type ItemDetailInputs } from "./item-detail.ts";
+import {
+  detailProvenance,
+  itemDetail,
+  itemDetailNavigation,
+  itemDetailToolbar,
+  type DetailChrome,
+  type ItemDetailInputs,
+} from "./item-detail.ts";
 import {
   contactsListPath,
   type ContactKind,
@@ -29,7 +36,6 @@ import {
   canEditContact,
   canLinkAddress,
   directoryContacts,
-  displayName,
   isDirectoryListVisible,
   Message,
   type Model,
@@ -46,7 +52,6 @@ import {
 import {
   type ScreenSwitcherInputs,
   screenHeader,
-  screenHeaderBack,
   isWorkspaceSplit,
   WatchWorkspaceWidth,
   workspace,
@@ -143,6 +148,7 @@ const listView = <Parent>(
         }),
         h,
         emit,
+        "directory-list",
       ),
     ]),
   ]);
@@ -153,23 +159,39 @@ const detailView = <Parent>(
   directory: Directory,
   feedback: DirectoryFeedback,
   isOwner: boolean,
-  split: boolean,
   h: HtmlBuilder<Parent | { readonly _tag: "FocusUpdated" }>,
   emit: (message: DirectoryMessage) => NoInfer<Parent>,
-  navigation?: () => readonly Html[],
-  related?: ItemDetailInputs["related"],
-  scopeKey?: string,
+  { navigation, workspaceLabel }: DetailChrome,
+  related: ItemDetailInputs["related"],
+  scopeKey: string,
 ) => {
   const edit = directory.edit?.id === selected ? directory.edit : null;
   return itemDetail(
     {
       id: selected,
       kind: "contact",
-      header:
-        navigation &&
-        screenHeader({ pane: "detail", navigation: navigation() }, h),
+      toolbar: itemDetailToolbar(
+        "contact",
+        {
+          navigation: navigation?.(),
+          secondary: [
+            person &&
+              hosted(
+                DetailActions({
+                  ...contactActions(directory, person),
+                  editing: edit !== null,
+                }),
+                h,
+                emit,
+                scopeKey + "-actions",
+              ),
+          ],
+        },
+        h,
+      ),
       body: {
         sections: [
+          detailProvenance(workspaceLabel, h),
           hosted(
             Detail({
               person: person ?? null,
@@ -177,10 +199,6 @@ const detailView = <Parent>(
               editError: directory.editError,
               pending: directory.editRequest !== null,
               isOwner,
-              split,
-              ...(person
-                ? contactActions(directory, person)
-                : { canEdit: false, canDelete: false }),
               feedback,
               missing: Boolean(
                 directory.records &&
@@ -206,15 +224,15 @@ export const scopedDetail = <Parent>(
     person,
     isOwner,
     navigation,
+    workspaceLabel,
     related,
     scopeKey,
   }: {
     person: Person;
     isOwner: boolean;
-    navigation?: () => readonly Html[];
     related: ItemDetailInputs["related"];
     scopeKey: string;
-  },
+  } & DetailChrome,
   h: HtmlBuilder<Parent | { readonly _tag: "FocusUpdated" }>,
   emit: (message: DirectoryMessage) => NoInfer<Parent>,
 ) =>
@@ -224,10 +242,9 @@ export const scopedDetail = <Parent>(
     directory,
     noFeedback,
     isOwner,
-    false,
     h,
     emit,
-    navigation,
+    { navigation, workspaceLabel },
     related,
     scopeKey,
   );
@@ -268,72 +285,40 @@ export const view = <Parent>(
         key("people-workspace"),
         onMount(ElementMount.map(WatchWorkspaceWidth(), emit)),
       ],
-      header: screenHeader(
-        {
-          screenSwitcher,
-          title:
-            !listVisible && person
-              ? displayName(person)
-              : sectionLabels[currentSection],
-          navigation: [
-            ...(!listVisible
-              ? [
-                  screenHeaderBack(
+      header: listVisible
+        ? screenHeader(
+            {
+              screenSwitcher,
+              title: sectionLabels[currentSection],
+              navigation: [
+                h.div.class("workspace-drawer-trigger").children([
+                  button(
                     {
-                      href: contactsListPath(currentSection),
-                      label: backLabel,
+                      variant: "ghost",
+                      size: "icon-sm",
+                      ariaLabel: "Contact folders",
+                      attributes: [
+                        attribute("id", drawerTriggerId),
+                        attribute("aria-expanded", folderSheet.isOpen),
+                      ],
+                      dialogId: folderSheet.id,
+                      onClick: toFolderSheetMessage(
+                        Dialog.Message.RequestedOpen(),
+                      ),
+                      children: [outlineIcon(h, ["M4 6h16M4 12h16M4 18h16"])],
                     },
                     h,
                   ),
-                ]
-              : []),
-            h.div.class("workspace-drawer-trigger").children([
-              button(
-                {
-                  variant: "ghost",
-                  size: "icon-sm",
-                  ariaLabel: "Contact folders",
-                  attributes: [
-                    attribute("id", drawerTriggerId),
-                    attribute("aria-expanded", folderSheet.isOpen),
-                  ],
-                  dialogId: folderSheet.id,
-                  onClick: toFolderSheetMessage(Dialog.Message.RequestedOpen()),
-                  children: [outlineIcon(h, ["M4 6h16M4 12h16M4 18h16"])],
-                },
-                h,
-              ),
-            ]),
-          ],
-          endControls: [
-            workspaceLayoutButton(
-              layout,
-              emit(Message.ToggledDirectorySplitView()),
-              h,
-              directory.edit !== null,
-            ),
-          ],
-        },
-        h,
-      ),
-      detailHeader: split
-        ? screenHeader(
-            {
-              pane: "detail",
-              endControls: person
-                ? [
-                    hosted(
-                      DetailActions({
-                        ...contactActions(directory, person),
-                        self: person.self,
-                        editing: directory.edit?.id === selected,
-                      }),
-                      h,
-                      emit,
-                      person.id,
-                    ),
-                  ]
-                : [],
+                ]),
+              ],
+              endControls: [
+                workspaceLayoutButton(
+                  layout,
+                  emit(Message.ToggledDirectorySplitView()),
+                  h,
+                  directory.edit !== null,
+                ),
+              ],
             },
             h,
           )
@@ -357,11 +342,21 @@ export const view = <Parent>(
               directory,
               listVisible ? noFeedback : feedback,
               isOwner,
-              split,
               h,
               emit,
-              undefined,
+              {
+                navigation: () =>
+                  itemDetailNavigation(
+                    {
+                      split,
+                      href: contactsListPath(currentSection),
+                      label: backLabel,
+                    },
+                    h,
+                  ),
+              },
               related,
+              `directory-detail-${selected}`,
             ),
           }
         : {}),
@@ -426,6 +421,7 @@ export const editorDialog = <Parent>(
           }),
           h,
           emit,
+          "contact-editor",
         ),
       toParentMessage: (message) => emit(Message.GotDialogMessage({ message })),
     },

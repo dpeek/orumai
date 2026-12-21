@@ -10,18 +10,25 @@ import {
 import {
   alert,
   button,
-  buttonClassName,
   detailSection,
-  squareChartGanttIconPaths,
+  trashIconPaths,
   Dialog,
   navigationDrawer,
   outlineIcon,
   visuallyHiddenStatus,
 } from "@orumai/ui";
-import { itemDetail, type ItemDetailInputs } from "./item-detail.ts";
+import {
+  detailMore,
+  detailProvenance,
+  itemDetail,
+  itemDetailNavigation,
+  itemDetailToolbar,
+  type DetailChrome,
+  type ItemDetailInputs,
+} from "./item-detail.ts";
 import * as TaskBrowse from "./task-browse-view.ts";
 import { taskListLabels } from "./task-browse-view.ts";
-import { taskProjectPath } from "./tasks-contract.ts";
+import { taskListPath, taskProjectPath } from "./tasks-contract.ts";
 import { taskFilterCount } from "./tasks-filters.ts";
 import { projectDialog } from "./task-projects-view.ts";
 import { renameTaskViewDialog } from "./task-views-view.ts";
@@ -40,7 +47,6 @@ import * as Projects from "./task-projects.ts";
 import {
   type ScreenSwitcherInputs,
   screenHeader,
-  screenHeaderBack,
   isWorkspaceSplit,
   WatchWorkspaceWidth,
   workspace,
@@ -50,7 +56,6 @@ import type { ViewInputs } from "./task-properties-view.ts";
 import {
   deleteTaskDialog,
   detailDocument,
-  taskDeleteAction,
   taskEditStatus,
   type TaskDocumentInputs,
 } from "./task-editor-view.ts";
@@ -60,11 +65,10 @@ type HtmlBuilder<Message> = BrowserHtml.H<Message>;
 
 export type NativeListInputs = {
   scope: WorkspaceTaskList;
+  workspaceLabel?: string;
   privateMembers?: ReadonlySet<string>;
   scopedSelection?: WorkspaceItemRef;
-  scopedBody?: () => Html;
-  scopedAction?: () => Html;
-  workspaceLabel?: string;
+  scopedBody?: (chrome: DetailChrome) => Html;
   scopedFeedback: () => readonly Html[];
   results: (model: Model, props: TaskBrowse.ListInputs) => Html;
 };
@@ -96,46 +100,27 @@ export const projectDetailView = (
   {
     id,
     navigation,
+    workspaceLabel,
     related,
     href,
-  }: ItemDetailInputs & {
-    id: string;
-    navigation?: () => readonly Html[];
-    href?: (id: string) => string;
-  },
+  }: ItemDetailInputs &
+    DetailChrome & {
+      id: string;
+      href?: (id: string) => string;
+    },
   h: HtmlBuilder<Message>,
 ) => {
   const project = Projects.find(model.projects, id);
-  const header = screenHeader(
-    {
-      pane: "detail",
-      navigation: navigation?.(),
-      endControls: project
-        ? [
-            h.a
-              .attr(
-                "href",
-                model.source?.initial === false
-                  ? workspaceProjectTasks({
-                      workspaceId: model.source.workspaceId,
-                      id,
-                    })
-                  : taskProjectPath(id),
-              )
-              .attr("data-slot", "button")
-              .class(buttonClassName({ variant: "quiet", size: "sm" }))
-              .children(["View project tasks"]),
-          ]
-        : undefined,
-    },
-    h,
-  );
   if (!project)
     return itemDetail(
       {
         id,
         kind: "project",
-        header,
+        toolbar: itemDetailToolbar(
+          "project",
+          { navigation: navigation?.() },
+          h,
+        ),
         body: {
           status: Projects.loading(model.projects)
             ? h.p.attr("role", "status").children(["Loading project…"])
@@ -150,15 +135,18 @@ export const projectDetailView = (
     {
       related,
       href,
-      pane: {
-        header,
-        dialog: projectDialog(
-          model.projects,
-          toProjectMessage,
-          h,
-          model.source?.owner !== false,
-        ),
-      },
+      navigation,
+      workspaceLabel,
+      viewTasksHref:
+        model.source?.initial === false
+          ? workspaceProjectTasks({ workspaceId: model.source.workspaceId, id })
+          : taskProjectPath(id),
+      dialog: projectDialog(
+        model.projects,
+        toProjectMessage,
+        h,
+        model.source?.owner !== false,
+      ),
     },
     h,
   );
@@ -181,7 +169,11 @@ const taskList = (
   const hasTasks = workspaces.some(({ tasks }) => tasks.index?.tasks.length);
   const view = selectedView(model);
   const project = selectedProject(model);
-  const embedded = project && !isWorkspaceSplit(model.layout);
+  const embedded =
+    project &&
+    !isWorkspaceSplit(model.layout) &&
+    !model.selectedId &&
+    !viewInputs.scopedSelection;
   const waitingForView =
     (model.viewId !== null && !view) || (model.projectId !== null && !project);
   const tasks = waitingForView
@@ -270,6 +262,14 @@ const taskList = (
                   h,
                 ),
                 related: viewInputs.related,
+                navigation: () =>
+                  itemDetailNavigation(
+                    {
+                      href: taskListPath("all"),
+                      label: "Back to all tasks",
+                    },
+                    h,
+                  ),
               },
               h,
             )
@@ -295,9 +295,8 @@ type TaskDetailInputs = ItemDetailInputs & {
 const taskDetail = (
   id: string,
   model: Model,
-  viewInputs: TaskDocumentInputs & TaskDetailInputs,
+  viewInputs: TaskDocumentInputs & TaskDetailInputs & DetailChrome,
   h: HtmlBuilder<Message>,
-  header?: Html,
 ) => {
   const task = selectedTask(model);
   const busy = !model.index && !model.error;
@@ -305,10 +304,36 @@ const taskDetail = (
     {
       id,
       kind: "task",
-      header,
+      toolbar: itemDetailToolbar(
+        "task",
+        {
+          navigation: viewInputs.navigation?.(),
+          more:
+            task &&
+            detailMore(
+              "task-detail-more",
+              [
+                {
+                  label: "Delete task",
+                  destructive: true,
+                  iconPaths: trashIconPaths,
+                  disabled: model.request !== null,
+                  message: Message.RequestedDelete(),
+                },
+              ],
+              h,
+            ),
+        },
+        h,
+      ),
+      feedback: taskEditStatus(model, h, {
+        showLoadError: true,
+        retryLoad: true,
+      }),
       body: task
         ? {
             sections: [
+              detailProvenance(viewInputs.workspaceLabel, h),
               detailDocument(
                 model,
                 task,
@@ -336,46 +361,15 @@ const taskDetail = (
   );
 };
 
-// The native host owns the split/stacked header. Mount the same task editor
-// and controls into its slots, routing their events to the selected workspace.
-export const nativeTaskBody = (
-  model: Model,
-  inputs: TaskDocumentInputs & TaskDetailInputs,
-  h: HtmlBuilder<Message>,
-) => (model.selectedId ? taskDetail(model.selectedId, model, inputs, h) : null);
-export const nativeTaskAction = (model: Model, h: HtmlBuilder<Message>) =>
-  taskDeleteAction(model, h);
 export const nativeTaskFeedback = (model: Model, h: HtmlBuilder<Message>) =>
   taskEditStatus(model, h, { showLoadError: true });
 
 export const detailView = (
   model: Model,
-  viewInputs: TaskDocumentInputs &
-    TaskDetailInputs & { navigation?: () => readonly Html[] },
+  viewInputs: TaskDocumentInputs & TaskDetailInputs & DetailChrome,
   h: HtmlBuilder<Message>,
 ) =>
-  model.selectedId
-    ? taskDetail(
-        model.selectedId,
-        model,
-        viewInputs,
-        h,
-        screenHeader(
-          {
-            pane: "detail",
-            navigation: viewInputs.navigation?.(),
-            endControls: [taskDeleteAction(model, h)],
-            feedback: [
-              taskEditStatus(model, h, {
-                showLoadError: true,
-                retryLoad: true,
-              }),
-            ],
-          },
-          h,
-        ),
-      )
-    : null;
+  model.selectedId ? taskDetail(model.selectedId, model, viewInputs, h) : null;
 
 export const view = function tasksView(
   model: Model,
@@ -388,8 +382,7 @@ export const view = function tasksView(
     },
   h: HtmlBuilder<Message>,
 ) {
-  const { screenSwitcher, scope, scopedSelection, scopedBody, scopedAction } =
-    viewInputs;
+  const { screenSwitcher, scope, scopedSelection, scopedBody } = viewInputs;
   const { selectedId, folderSheet, list, savedViews } = model;
   const drawerTriggerId = `${folderSheet.id}-button`;
   const split = isWorkspaceSplit(model.layout);
@@ -416,17 +409,19 @@ export const view = function tasksView(
   // The load error stays visible after Add task closes, without announcing again.
   const loadErrorInDialog =
     (!model.index && model.creation) || model.error?.announcedInCreation;
-  const deleteAction = scopedAction?.() ?? taskDeleteAction(model, h);
   const editStatus = [
-    ...(showInitialStatus ? [taskEditStatus(model, h)] : []),
+    ...(showInitialStatus && !selectedId ? [taskEditStatus(model, h)] : []),
     ...viewInputs.scopedFeedback(),
   ];
-  const workspaceLabel = viewInputs.workspaceLabel
-    ? h.span
-        .class("detail-workspace-name")
-        .attr("title", viewInputs.workspaceLabel)
-        .children([viewInputs.workspaceLabel])
-    : null;
+  const navigation = () =>
+    itemDetailNavigation(
+      {
+        split,
+        href: currentListPath(model),
+        label: `Back to ${label}`,
+      },
+      h,
+    );
   const controls =
     listVisible &&
     (model.viewId === null || selectedView(model)) &&
@@ -446,19 +441,26 @@ export const view = function tasksView(
             : TaskBrowse.saveViewControl(model, h, (message) => message),
         ]
       : undefined;
-  const projectLabel = h.span
-    .class("project-label")
-    .children([outlineIcon(h, squareChartGanttIconPaths), "Project"]);
+  const chrome = { navigation, workspaceLabel: viewInputs.workspaceLabel };
   const detail = scopedBody
-    ? scopedBody()
+    ? scopedBody(chrome)
     : selectedId
-      ? taskDetail(selectedId, model, viewInputs, h)
+      ? taskDetail(selectedId, model, { ...viewInputs, ...chrome }, h)
       : project && split
         ? projectDetail(
             model,
             project,
             {
               related: viewInputs.related,
+              navigation: () =>
+                itemDetailNavigation(
+                  {
+                    split,
+                    href: taskListPath("all"),
+                    label: "Back to all tasks",
+                  },
+                  h,
+                ),
             },
             h,
           )
@@ -468,102 +470,70 @@ export const view = function tasksView(
       className: "tasks-workspace",
       attributes: [key("tasks-workspace"), onMount(WatchWorkspaceWidth())],
       layout: split ? "split" : "stacked",
-      header: screenHeader(
-        {
-          screenSwitcher,
-          title:
-            listVisible && !embedded
-              ? project && !selectedId
-                ? "Active tasks"
-                : label
-              : undefined,
-          controls:
-            listVisible && embedded
-              ? [projectLabel]
-              : !listVisible
-                ? [workspaceLabel]
-                : undefined,
-          navigation: [
-            ...(!listVisible
-              ? [
-                  screenHeaderBack(
-                    { href: currentListPath(model), label: `Back to ${label}` },
+      header:
+        listVisible && !embedded
+          ? screenHeader(
+              {
+                screenSwitcher,
+                title: project && !selectedId ? "Active tasks" : label,
+                navigation: [
+                  h.div.class("workspace-drawer-trigger").children([
+                    button(
+                      {
+                        variant: "ghost",
+                        size: "icon-sm",
+                        ariaLabel: "Task navigation",
+                        attributes: [
+                          attribute("id", drawerTriggerId),
+                          attribute("aria-expanded", folderSheet.isOpen),
+                        ],
+                        dialogId: folderSheet.id,
+                        onClick: toFolderSheetMessage(
+                          Dialog.Message.RequestedOpen(),
+                        ),
+                        children: [outlineIcon(h, ["M4 6h16M4 12h16M4 18h16"])],
+                      },
+                      h,
+                    ),
+                  ]),
+                ],
+                viewControls: embedded ? undefined : controls,
+                endControls: [
+                  workspaceLayoutButton(
+                    model.layout,
+                    Message.ToggledSplitView(),
                     h,
                   ),
-                ]
-              : []),
-            h.div.class("workspace-drawer-trigger").children([
-              button(
-                {
-                  variant: "ghost",
-                  size: "icon-sm",
-                  ariaLabel: "Task navigation",
-                  attributes: [
-                    attribute("id", drawerTriggerId),
-                    attribute("aria-expanded", folderSheet.isOpen),
-                  ],
-                  dialogId: folderSheet.id,
-                  onClick: toFolderSheetMessage(Dialog.Message.RequestedOpen()),
-                  children: [outlineIcon(h, ["M4 6h16M4 12h16M4 18h16"])],
-                },
-                h,
-              ),
-            ]),
-          ],
-          viewControls: embedded ? undefined : controls,
-          endControls: [
-            workspaceLayoutButton(model.layout, Message.ToggledSplitView(), h),
-            ...(split ? [] : [deleteAction]),
-          ],
-          feedback: [
-            ...(split ? [] : editStatus),
-            visuallyHiddenStatus(
-              model.projectId && Projects.loading(model.projects)
-                ? "Loading project…"
-                : model.viewId && loadingViews(model)
-                  ? "Loading saved view…"
-                  : loadStatus,
-              h,
-            ),
-            alert(
-              {
-                message: showInitialStatus
-                  ? (model.error?.message ?? null)
-                  : null,
-                severity: "error",
-                announcement: loadErrorInDialog ? "static" : "status",
-                action:
-                  model.error && !model.index ? retryTasksButton(h) : undefined,
+                ],
+                feedback: [
+                  ...editStatus,
+                  visuallyHiddenStatus(
+                    model.projectId && Projects.loading(model.projects)
+                      ? "Loading project…"
+                      : model.viewId && loadingViews(model)
+                        ? "Loading saved view…"
+                        : loadStatus,
+                    h,
+                  ),
+                  alert(
+                    {
+                      message: showInitialStatus
+                        ? (model.error?.message ?? null)
+                        : null,
+                      severity: "error",
+                      announcement: loadErrorInDialog ? "static" : "status",
+                      action:
+                        model.error && !model.index
+                          ? retryTasksButton(h)
+                          : undefined,
+                    },
+                    h,
+                  ),
+                ],
               },
               h,
-            ),
-          ],
-        },
-        h,
-      ),
-      detailHeader: split
-        ? screenHeader(
-            {
-              pane: "detail",
-              navigation: project
-                ? [
-                    selectedId
-                      ? screenHeaderBack(
-                          {
-                            href: taskProjectPath(project.id),
-                            label: `Back to ${project.name}`,
-                          },
-                          h,
-                        )
-                      : projectLabel,
-                  ]
-                : [workspaceLabel],
-              endControls: [deleteAction],
-              feedback: editStatus,
-            },
-            h,
-          )
-        : null,
+            )
+          : null,
       sidebar: {
         switcher: screenSwitcher,
         content: TaskBrowse.navigationView(

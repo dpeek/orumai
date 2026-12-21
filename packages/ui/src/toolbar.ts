@@ -156,10 +156,12 @@ export const ToolbarAction = <Message>(
     iconPaths: readonly string[];
     variant?: "ghost" | "quiet" | "outline" | "primary" | "destructive";
     iconOnly?: boolean;
+    keepLabel?: boolean;
     pending?: boolean;
+    dialogId?: string;
     disabled?: boolean;
   } & (
-    | { href: string; onPress?: never }
+    | { href: string; newTab?: boolean; download?: string; onPress?: never }
     | { href?: never; onPress: NoInfer<Message> }
   ),
   h: HtmlBuilder<Message>,
@@ -170,7 +172,8 @@ export const ToolbarAction = <Message>(
     buttonClassName({ variant: props.variant ?? "ghost" }),
     stylex.props(
       styles.action,
-      iconOnly ? styles.iconOnly : styles.responsiveAction,
+      iconOnly && styles.iconOnly,
+      !iconOnly && !props.keepLabel && styles.responsiveAction,
     ).className,
   ].join(" ");
   return IconTooltip(h, {
@@ -183,12 +186,29 @@ export const ToolbarAction = <Message>(
         spinning: Boolean(pending),
         busy: Boolean(pending),
         ...(!iconOnly
-          ? { textClassName: stylex.props(styles.actionLabel).className ?? "" }
+          ? {
+              textClassName: props.keepLabel
+                ? ""
+                : (stylex.props(styles.actionLabel).className ?? ""),
+            }
           : {}),
         trigger:
           href === undefined
-            ? { _tag: "Button", className, disabled, activates: true }
-            : { _tag: "Link", className, href, disabled },
+            ? {
+                _tag: "Button",
+                className,
+                disabled,
+                dialogId: props.dialogId,
+                activates: true,
+              }
+            : {
+                _tag: "Link",
+                className,
+                href,
+                disabled,
+                newTab: props.newTab,
+                download: props.download,
+              },
       },
     },
     onEmit: { Activated: () => onPress },

@@ -1,6 +1,6 @@
 .task-browse,
 .task-editor,
-.project-detail,
+.project-view-host,
 .task-dependency-slot,
 .task-dependency-content,
 .task-browse-list,
@@ -278,6 +278,56 @@
   margin-inline: auto;
 }
 
+.workspace .item-detail:has(> [data-slot="detail-toolbar"]) {
+  display: block;
+  padding: 0;
+  color: var(--text);
+}
+
+.workspace-split > .item-detail:has(> [data-slot="detail-toolbar"]) {
+  grid-row: 1 / -1;
+}
+
+.item-detail > [data-slot="detail-toolbar"] {
+  position: sticky;
+  z-index: 1;
+  inset-block-start: 0;
+  max-inline-size: none;
+}
+
+.item-detail:has(> [data-slot="detail-toolbar"])
+  > :not([data-slot="detail-toolbar"]) {
+  padding-inline: clamp(0.75rem, 2vw, 1.5rem);
+}
+
+.item-detail:has(> [data-slot="detail-toolbar"]) > .item-detail-content,
+.item-detail:has(> [data-slot="detail-toolbar"]) > [role="status"] {
+  padding-block: 0.875rem calc(1.5rem + var(--mobile-nav-clearance, 0px));
+}
+
+.item-detail-title {
+  margin: 0;
+  min-inline-size: 0;
+  overflow-wrap: anywhere;
+  font-size: clamp(1.5rem, 4vw, 2rem);
+  line-height: 1.2;
+}
+
+.detail-workspace-name {
+  margin: 0;
+  color: var(--muted);
+  font-size: 0.8125rem;
+  overflow-wrap: anywhere;
+}
+
+.workspace-summary .detail-workspace-name {
+  margin-block-start: 0.5rem;
+}
+
+.workspace-link-url {
+  user-select: text;
+}
+
 .item-detail-content,
 .task-editor {
   display: grid;
@@ -446,10 +496,6 @@
 
 .file-detail .item-detail-content {
   gap: 1rem;
-}
-
-.file-detail [data-slot="detail-header"] h2 {
-  margin: 0;
 }
 
 .file-name-heading,
@@ -825,19 +871,9 @@
   font-size: 0.8125rem;
 }
 
-.project-pane {
-  grid-area: detail;
-  overflow: auto;
-  min-inline-size: 0;
-}
-
 .project-scroll:focus-visible {
   outline: 2px solid var(--focus);
   outline-offset: -2px;
-}
-
-.project-detail {
-  padding: 0.75rem clamp(1rem, 3vw, 2.5rem) 1.5rem;
 }
 
 .project-detail > .item-detail-content {
@@ -846,7 +882,6 @@
   gap: 1.5rem;
 }
 
-.project-label,
 .project-task-empty {
   display: flex;
   align-items: center;

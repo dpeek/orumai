@@ -1,3 +1,4 @@
+import { itemDetailNavigation, type DetailChrome } from "./item-detail.ts";
 import { Html as BrowserHtml } from "effect/ui/html";
 import type { View } from "effect/ui";
 import {
@@ -52,10 +53,8 @@ import {
   fileSelectionHref,
 } from "./files-route.ts";
 import {
-  deleteFileDialog,
   downloadIconPaths,
   fileDetail,
-  fileDetailActions,
   fileLoadError,
   sortedTags,
 } from "./files-view.ts";
@@ -70,7 +69,6 @@ import { ItemId } from "./items-contract.ts";
 import {
   isWorkspaceSplit,
   screenHeader,
-  screenHeaderBack,
   WatchWorkspaceWidth,
   workspace,
   workspaceLayoutButton,
@@ -547,7 +545,10 @@ type Inputs = ScreenSwitcherInputs &
   ItemDetailInputs & {
     scope: FileListScope;
     selection: FileSelection | null;
-    scopedDetail: (selection: WorkspaceItemRef) => ShellHtml;
+    scopedDetail: (
+      selection: WorkspaceItemRef,
+      chrome: DetailChrome,
+    ) => ShellHtml;
     privateMembers?: ReadonlySet<string>;
     savedViews: () => ShellHtml;
     relationFilter: () => ShellHtml;
@@ -662,8 +663,17 @@ export const view = (model: Model, inputs: Inputs, h: HtmlBuilder<Message>) => {
   const listVisible = split || !selection;
   const scoped = selection?._tag === "Workspace" ? selection : null;
   const tags = sortedTags(model);
-  const actions =
-    selection?._tag === "Personal" ? [fileDetailActions(model, h)] : [];
+  const navigation = () =>
+    itemDetailNavigation(
+      {
+        split,
+        href: savedViewHref?.() ?? fileCategoryHref(category),
+        label: savedViewHref
+          ? "Back to saved view"
+          : `Back to ${category === "all" ? "all files" : label}`,
+      },
+      h,
+    );
   const triggerId = `${categorySheet.id}-button`;
   return workspace(
     {
@@ -671,106 +681,95 @@ export const view = (model: Model, inputs: Inputs, h: HtmlBuilder<Message>) => {
       attributes: [key("files-workspace"), onMount(WatchWorkspaceWidth())],
       layout: split ? "split" : "stacked",
       hasSelection: !!selection,
-      header: screenHeader(
-        {
-          screenSwitcher,
-          title: listVisible ? label : undefined,
-          navigation: [
-            !listVisible
-              ? screenHeaderBack(
-                  {
-                    href: savedViewHref?.() ?? fileCategoryHref(category),
-                    label: savedViewHref
-                      ? "Back to saved view"
-                      : `Back to ${category === "all" ? "all files" : label}`,
-                  },
-                  h,
-                )
-              : null,
-            h.div.class("workspace-drawer-trigger").children([
-              hosted(
-                Screen.Drawer({
-                  category,
-                  id: categorySheet.id,
-                  triggerId,
-                  open: categorySheet.isOpen,
-                }),
-                h,
-              ),
-              shellButton(
-                {
-                  variant: "ghost",
-                  size: "icon-sm",
-                  ariaLabel: fileNavigationLabel,
-                  attributes: [
-                    attribute("id", triggerId),
-                    attribute("aria-expanded", categorySheet.isOpen),
-                  ],
-                  dialogId: categorySheet.id,
-                  onClick: toCategorySheetMessage(
-                    Dialog.Message.RequestedOpen(),
+      header: listVisible
+        ? screenHeader(
+            {
+              screenSwitcher,
+              title: listVisible ? label : undefined,
+              navigation: [
+                h.div.class("workspace-drawer-trigger").children([
+                  hosted(
+                    Screen.Drawer({
+                      category,
+                      id: categorySheet.id,
+                      triggerId,
+                      open: categorySheet.isOpen,
+                    }),
+                    h,
                   ),
-                  children: [shellIcon(h, ["M4 6h16M4 12h16M4 18h16"])],
-                },
-                h,
-              ),
-            ]),
-          ],
-          viewControls: listVisible
-            ? [
-                ...((category !== "all" && !savedViewHref) ||
-                scope.workspaces.some(({ initial }) => initial)
-                  ? [
-                      hosted(filterScreen(model, scope), h),
-                      inputs.relationFilter(),
-                    ]
-                  : []),
-                CollectionView.control(
-                  {
-                    id: "file-collection-view",
-                    model: model.collectionView,
-                    toParent: (message) =>
-                      Message.GotCollectionView({ message }),
-                    sorts: [
-                      { value: "default", label: "Date added" },
-                      { value: "updated", label: "Updated" },
-                      { value: "title", label: "Name" },
-                    ],
-                    groupLabel: "Group by file type",
-                    columns: optionalColumns(model.collectionView.grouped),
-                  },
+                  shellButton(
+                    {
+                      variant: "ghost",
+                      size: "icon-sm",
+                      ariaLabel: fileNavigationLabel,
+                      attributes: [
+                        attribute("id", triggerId),
+                        attribute("aria-expanded", categorySheet.isOpen),
+                      ],
+                      dialogId: categorySheet.id,
+                      onClick: toCategorySheetMessage(
+                        Dialog.Message.RequestedOpen(),
+                      ),
+                      children: [shellIcon(h, ["M4 6h16M4 12h16M4 18h16"])],
+                    },
+                    h,
+                  ),
+                ]),
+              ],
+              viewControls: listVisible
+                ? [
+                    ...((category !== "all" && !savedViewHref) ||
+                    scope.workspaces.some(({ initial }) => initial)
+                      ? [
+                          hosted(filterScreen(model, scope), h),
+                          inputs.relationFilter(),
+                        ]
+                      : []),
+                    CollectionView.control(
+                      {
+                        id: "file-collection-view",
+                        model: model.collectionView,
+                        toParent: (message) =>
+                          Message.GotCollectionView({ message }),
+                        sorts: [
+                          { value: "default", label: "Date added" },
+                          { value: "updated", label: "Updated" },
+                          { value: "title", label: "Name" },
+                        ],
+                        groupLabel: "Group by file type",
+                        columns: optionalColumns(model.collectionView.grouped),
+                      },
+                      h,
+                    ),
+                    inputs.savedViews(),
+                  ]
+                : undefined,
+              endControls: [
+                workspaceLayoutButton(
+                  model.layout,
+                  Message.ToggledSplitView(),
                   h,
                 ),
-                inputs.savedViews(),
-              ]
-            : undefined,
-          endControls: [
-            workspaceLayoutButton(model.layout, Message.ToggledSplitView(), h),
-            ...(split ? [] : actions),
-          ],
-          feedback: [
-            h.p
-              .attr("role", "status")
-              .class("workspace-header-progress")
-              .children(
-                model.request?.operation._tag === "Upload"
-                  ? ["Uploading file…"]
-                  : [],
-              ),
-            fileLoadError(model, h),
-          ],
-        },
-        h,
-      ),
-      detailHeader:
-        split && !scoped
-          ? screenHeader({ pane: "detail", endControls: actions }, h)
-          : null,
+              ],
+              feedback: [
+                h.p
+                  .attr("role", "status")
+                  .class("workspace-header-progress")
+                  .children(
+                    model.request?.operation._tag === "Upload"
+                      ? ["Uploading file…"]
+                      : [],
+                  ),
+                !selection && fileLoadError(model, h),
+              ],
+            },
+            h,
+          )
+        : null,
       sidebar: {
         switcher: screenSwitcher,
         content: hosted(Screen.Categories({ category }), h),
       },
-      dialog: scoped ? null : deleteFileDialog(model, h),
       list: applyAttributes(h.section, [
         attribute("class", "workspace-list file-list"),
         attribute("aria-label", "File list"),
@@ -779,9 +778,9 @@ export const view = (model: Model, inputs: Inputs, h: HtmlBuilder<Message>) => {
         onRemove(h, Message.Unmounted()),
       ]).children([hosted(resultScreen(model, inputs, tags), h)]),
       detail: scoped
-        ? inputs.scopedDetail(scoped)
+        ? inputs.scopedDetail(scoped, { navigation })
         : selection
-          ? fileDetail(selection, model, inputs, h)
+          ? fileDetail(selection, model, { ...inputs, navigation }, h)
           : undefined,
     },
     h,

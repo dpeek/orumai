@@ -131,7 +131,6 @@ type Operation = typeof Operation.Type;
 export const creationTitleId = "task-create-title-input";
 export const creationSubmitId = "task-create-submit";
 export const deleteDialogId = "task-delete-dialog";
-export const deleteTaskButtonId = "task-delete-button";
 export const deleteConflictMessage =
   "The task changed. Close this dialog and review the latest task before deleting it.";
 const filterMenu = DropdownMenu.init({ id: "task-filters" });

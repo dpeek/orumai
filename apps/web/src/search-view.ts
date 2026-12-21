@@ -1,19 +1,11 @@
 import { attribute } from "@orumai/ui/view-attributes";
 import { Html as BrowserHtml } from "effect/ui/html";
 import type { View as UiView } from "effect/ui";
-import {
-  key,
-  booleanAttribute,
-  onMount,
-  listen,
-  applyAttributes,
-} from "@orumai/ui/view-attributes";
+import { key, onMount, applyAttributes } from "@orumai/ui/view-attributes";
 import {
   sidebarClassNames,
   alert,
-  backIconPaths,
   buttonElement as button,
-  buttonClassName,
   Checkbox,
   Combobox,
   ComboboxConfig,
@@ -32,7 +24,13 @@ import { Html } from "effect/ui/html";
 import { map as mapMount } from "effect/ui/Mount";
 import { SearchSelection, searchSelectionHref } from "./collection-location.ts";
 import * as CollectionView from "./collection-view.ts";
-import { itemIcons, itemLabel } from "./item-detail.ts";
+import {
+  itemDetail,
+  itemDetailNavigation,
+  itemDetailToolbar,
+  itemIcons,
+  itemLabel,
+} from "./item-detail.ts";
 import { itemHref } from "./item-paths.ts";
 import { itemCatalog, itemKinds, tagNameKey } from "./items-contract.ts";
 import {
@@ -72,7 +70,6 @@ type HtmlBuilder<Message> = BrowserHtml.H<Message>;
 const Message = Search.Message;
 const Event = UiSchema.TaggedEnum({
   Interacted: { message: Message },
-  Back: {},
 });
 const interact = (message: Search.Message) => Event.Interacted({ message });
 type Interaction = typeof Event.Type;
@@ -801,11 +798,6 @@ const View = UiSchema.TaggedEnum({
   ViewOptions: ViewOptions.fields,
   Results: Results.fields,
   Layout: { split: Schema.Boolean },
-  Back: {
-    href: Schema.String,
-    focus: Schema.Boolean,
-    previous: Schema.Boolean,
-  },
   EmptyDetail: { selected: Schema.Boolean },
 });
 
@@ -819,7 +811,6 @@ const SearchView = Html.component({
   init: () => undefined,
   update: {
     Interacted: ($, event) => $.emit(event),
-    Back: ($, event) => $.emit(event),
   },
   view: (h) =>
     h.props.screen
@@ -856,26 +847,6 @@ const SearchView = Html.component({
               .attr("aria-label", label)
               .children(outlineIcon(h, paths));
           },
-          Back: ({ href, focus, previous }) => {
-            if (previous)
-              return button(h, {
-                variant: "ghost",
-                size: "icon-sm",
-                onPress: Event.Back(),
-              })
-                .attr("aria-label", "Back to previous result")
-                .children(outlineIcon(h, backIconPaths));
-            const link = h.a
-              .class(buttonClassName({ variant: "ghost", size: "icon-sm" }))
-              .attrs({
-                href,
-                "data-slot": "button",
-                "aria-label": "Back to results",
-                title: "Back to results",
-              })
-              .children(outlineIcon(h, backIconPaths));
-            return focus ? link.onMount(focusElement()) : link;
-          },
           EmptyDetail: ({ selected }) =>
             h.div
               .class("workspace-detail")
@@ -903,28 +874,23 @@ export const view = <Parent>(
   options: ResultList & {
     type?: Search.CollectionType;
     screenSwitcher: ScreenSwitcherSlot;
-    pane?:
-      | { title: string; detail: ShellHtml }
-      | {
-          key: string;
-          detail: ShellHtml;
-          openInMail: string | null;
-          back: Parent;
-          actions: typeof ConversationActions.Type;
-          archive: Parent;
-          emitMenu: (message: typeof Menu.Message.Type) => Parent;
-        };
-    editor?: (navigation: () => readonly ShellHtml[]) => ShellHtml;
+    pane?: {
+      key: string;
+      detail: ShellHtml;
+      openInMail: string | null;
+      back: Parent;
+      actions: typeof ConversationActions.Type;
+      archive: Parent;
+      emitMenu: (message: typeof Menu.Message.Type) => Parent;
+    };
+    editor?: (navigation: () => ShellHtml) => ShellHtml;
     backToDetail?: Parent;
   },
   emit: (message: Search.Message) => Parent,
   h: HtmlBuilder<Parent>,
 ) => {
-  const hosted = (screen: typeof View.Type, key: string, back?: Parent) =>
-    applyAttributes(h.div, [
-      ...(back === undefined ? [] : [listen("back", () => back)]),
-      attribute("class", "search-view"),
-    ]).children(
+  const hosted = (screen: typeof View.Type, key: string) =>
+    applyAttributes(h.div, [attribute("class", "search-view")]).children(
       SearchView(h, {
         key: key,
         props: { screen: screen },
@@ -935,52 +901,19 @@ export const view = <Parent>(
   const split = isWorkspaceSplit(model.layout);
   const catalog = Search.visibleWorkspaces(model);
   const selected = options.selection !== null;
-  const mail =
-    options.pane && "openInMail" in options.pane ? options.pane : undefined;
+  const mail = options.pane;
   const layoutButton = () =>
     model.layout.wide
       ? hosted(View.Layout({ split: model.layout.split }), "layout")
       : null;
-  const navigation = () => [
-    hosted(
-      View.Back({
-        href: options.listHref,
-        focus: !split,
-        previous: options.backToDetail !== undefined,
-      }),
-      "back",
-      options.backToDetail,
-    ),
-    ...(!split ? (savedViews.navigation ?? []) : []),
-  ];
-  const detailHeader = (pane?: "detail") => {
-    // Editors supply their own header and receive the same navigation actions.
-    if (options.editor || (pane && !split))
-      return screenHeader(
-        { pane, attributes: [booleanAttribute("hidden", true)] },
-        h,
-      );
-    return screenHeader(
-      {
-        ...(pane
-          ? { pane }
-          : {
-              screenSwitcher: options.screenSwitcher,
-              endControls: [layoutButton()],
-            }),
-        title:
-          options.pane && "title" in options.pane
-            ? options.pane.title
-            : undefined,
-        navigation: selected ? navigation() : undefined,
-      },
+  const navigation = () =>
+    itemDetailNavigation(
+      !split && options.backToDetail !== undefined
+        ? { label: "Back to previous result", onPress: options.backToDetail }
+        : { split, label: "Back to results", href: options.listHref },
       h,
     );
-  };
-  const editor = options.editor?.(() => [
-    ...navigation(),
-    ...(!split ? [options.screenSwitcher("compact"), layoutButton()] : []),
-  ]);
+  const editor = options.editor?.(navigation);
   const { filters } = model;
   const scoped = filters.workspaceIds !== undefined && filters.type !== "mail";
   const picker = (props: PickerProps | undefined) =>
@@ -1067,8 +1000,7 @@ export const view = <Parent>(
         : undefined,
       sheet: savedViews.sheet,
       dialog: savedViews.dialog,
-      header: selected && !split && !mail ? detailHeader() : listHeader(),
-      detailHeader: mail ? undefined : detailHeader("detail"),
+      header: selected && !split && !mail ? null : listHeader(),
       detailToolbar: mail
         ? {
             key: mail.key,
@@ -1103,9 +1035,27 @@ export const view = <Parent>(
       detail:
         editor ??
         options.pane?.detail ??
-        (split || selected
-          ? hosted(View.EmptyDetail({ selected }), "detail")
-          : undefined),
+        (selected
+          ? itemDetail(
+              {
+                id: "unavailable-search-result",
+                kind: undefined,
+                toolbar: itemDetailToolbar(
+                  undefined,
+                  { navigation: navigation() },
+                  h,
+                ),
+                body: {
+                  status: h.p
+                    .attr("role", "status")
+                    .children(["This result is unavailable."]),
+                },
+              },
+              h,
+            )
+          : split
+            ? hosted(View.EmptyDetail({ selected: false }), "detail")
+            : undefined),
     },
     h,
   );

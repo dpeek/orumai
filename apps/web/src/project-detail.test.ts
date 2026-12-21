@@ -7,15 +7,16 @@ import { Locator } from "effect/ui/testing";
 import type { Html } from "effect/ui/html";
 import { routeScene } from "./route-view-test-support.ts";
 import { workspaceProjectTasks } from "./collection-view.ts";
-import {
-  ProjectDetail,
-  projectFormScreen,
-  projectScreen,
-} from "./project-detail.ts";
+import { ProjectDetail, projectFormScreen } from "./project-detail.ts";
 import * as Projects from "./task-projects.ts";
 import { projectDetailView } from "./tasks-view.ts";
 import { taskProjectPath } from "./tasks-contract.ts";
 import * as Tasks from "./tasks.ts";
+
+vi.mock("@orumai/ui", async (original) => {
+  const { testDetailToolbar } = await import("./route-view-test-support.ts");
+  return testDetailToolbar(await original<typeof import("@orumai/ui")>());
+});
 
 vi.mock(
   import.meta.resolve("@stylexjs/stylex", import.meta.resolve("@orumai/ui")),
@@ -40,7 +41,11 @@ const project = {
 };
 
 const pane = {
-  update: Tasks.update,
+  update: (model: Tasks.Model, message: Tasks.Message) => ({
+    ...Tasks.update(model, message),
+    outMessage:
+      message._tag === "GotProjectMessage" ? message.message : undefined,
+  }),
   view: (model: Tasks.Model, h: Html.H<Tasks.Message>) =>
     projectDetailView(
       model,
@@ -50,9 +55,8 @@ const pane = {
           h.section
             .attr("aria-label", "Related")
             .children(id, collections ?? []),
-        navigation: () => [
+        navigation: () =>
           h.a.attr("href", "/results").children("Back to results"),
-        ],
         href: (id) => `/results#${id}`,
       },
       h,
@@ -171,9 +175,8 @@ it.effect(
         },
         projects: { ...Tasks.initial.projects, projects: [shared] },
       };
-      const scene = yield* HtmlScene.make(ProjectDetail, {
-        screen: projectScreen(model, shared),
-      });
+      const scene = yield* routeScene(pane, model);
+      scene.mounted(FocusDetail, { _tag: "FocusUpdated" });
       scene.expect(Locator.text(project.description)).toExist();
       scene
         .expect(HtmlLocator.role("link", { name: "Project chat" }))
@@ -181,7 +184,7 @@ it.effect(
       const message = Projects.Message.OpenedEdit({ id: project.id });
       scene
         .click(HtmlLocator.role("button", { name: "Edit project" }))
-        .emitted({ _tag: "Project", message });
+        .emitted(message);
       const opened = Tasks.update(model, Tasks.toProjectMessage(message)).model
         .projects;
       const form = yield* HtmlScene.make(ProjectDetail, {

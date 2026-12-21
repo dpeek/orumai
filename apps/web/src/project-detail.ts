@@ -8,8 +8,8 @@ import {
   editIconPaths,
   alert,
   buttonElement as button,
-  buttonClassName,
-  detailHeader,
+  ToolbarAction,
+  taskIconPaths,
   detailProperties,
   detailSection,
   dialogFooterClassName,
@@ -24,7 +24,14 @@ import {
 import { Schema } from "effect";
 import { UiSchema } from "effect/ui";
 import { Html } from "effect/ui/html";
-import { itemDetail, type ItemDetailInputs } from "./item-detail.ts";
+import {
+  detailProvenance,
+  itemDetail,
+  itemDetailToolbar,
+  itemTitle,
+  type DetailChrome,
+  type ItemDetailInputs,
+} from "./item-detail.ts";
 import { runActivity } from "./task-run-view.ts";
 import { TaskRun } from "./task-run-contract.ts";
 import {
@@ -46,12 +53,6 @@ type RouteContent = View.Content<any> | string | false | null | undefined;
 type HtmlBuilder<Message> = BrowserHtml.H<Message>;
 
 const Screen = UiSchema.TaggedEnum({
-  Detail: {
-    project: Project,
-    chat: Schema.NullOr(Schema.String),
-    repository: Schema.NullOr(Schema.String),
-    dialogId: Schema.String,
-  },
   Runs: {
     rows: Schema.Array(
       Schema.Struct({
@@ -174,31 +175,13 @@ const formView = (
         ),
     );
 
-const detail = (
-  { project, chat, repository, dialogId }: typeof Screen.cases.Detail.Type,
-  h: H,
+const overview = (
+  project: Project,
+  repository: string | null,
+  h: HtmlBuilder<Message>,
 ) =>
   h.div.class("project-overview").children(
-    detailHeader(
-      {
-        title: project.name,
-        actions: [
-          chat &&
-            h.a
-              .class(buttonClassName({ variant: "outline", size: "sm" }))
-              .attrs({ href: chat, "data-slot": "button" })
-              .children(outlineIcon(h, chatIconPaths), "Project chat"),
-          button(h, {
-            variant: "ghost",
-            size: "sm",
-            onPress: dispatch(Projects.Message.OpenedEdit({ id: project.id })),
-          })
-            .attrs({ "aria-haspopup": "dialog", "aria-controls": dialogId })
-            .children(outlineIcon(h, editIconPaths), "Edit project"),
-        ],
-      },
-      h,
-    ),
+    itemTitle(project.name, h),
     project.description &&
       h.p.class("project-description").children(project.description),
     project.repositoryUrl &&
@@ -260,7 +243,6 @@ export const ProjectDetail = Html.component({
   view: (h) =>
     h.props.screen
       ? Screen.match(h.props.screen, {
-          Detail: (screen) => detail(screen, h),
           Form: (screen) => formView(screen, h),
           Runs: (screen) => recentRuns(screen, h),
         })
@@ -274,7 +256,7 @@ const hosted = <Parent>(
   emit: (message: Projects.Message) => Parent,
 ) => {
   return applyAttributes(h.div, [
-    attribute("class", "project-detail"),
+    attribute("class", "project-view-host"),
   ]).children(
     ProjectDetail(h, {
       key: key,
@@ -306,19 +288,6 @@ export const projectForm = <Parent>(
   return screen ? hosted(screen.form.id, screen, h, emit) : null;
 };
 
-export const projectScreen = (model: Model, project: Project) => {
-  const { chat, repository } = Projects.projectLinks(
-    project,
-    model.source?.initial === false ? null : model.accountId,
-  );
-  return Screen.Detail({
-    project,
-    chat,
-    repository,
-    dialogId: model.projects.dialog.id,
-  });
-};
-
 const projectRuns = (
   model: Model,
   id: string,
@@ -345,24 +314,74 @@ export const projectDetail = (
     related,
     tasks,
     href,
-    pane,
-  }: ItemDetailInputs & {
-    tasks?: RouteContent;
-    href?: (id: string) => string;
-    pane?: { header: RouteContent; dialog: RouteContent };
-  },
+    navigation,
+    workspaceLabel,
+    viewTasksHref,
+    dialog,
+  }: ItemDetailInputs &
+    DetailChrome & {
+      tasks?: RouteContent;
+      href?: (id: string) => string;
+      viewTasksHref?: string;
+      dialog?: RouteContent;
+    },
   h: HtmlBuilder<Message>,
 ) => {
   const { id } = project;
   const runs = projectRuns(model, id, href);
+  const { chat, repository } = Projects.projectLinks(
+    project,
+    model.source?.initial === false ? null : model.accountId,
+  );
   const detail = itemDetail(
     {
       id,
       kind: "project",
-      ...(pane ?? { embedded: true }),
+      embedded: Boolean(tasks),
+      toolbar: itemDetailToolbar(
+        "project",
+        {
+          navigation: navigation?.(),
+          secondary: [
+            viewTasksHref &&
+              ToolbarAction(
+                {
+                  key: "view-project-tasks",
+                  label: "View project tasks",
+                  iconPaths: taskIconPaths,
+                  href: viewTasksHref,
+                },
+                h,
+              ),
+            chat &&
+              ToolbarAction(
+                {
+                  key: "project-chat",
+                  label: "Project chat",
+                  iconPaths: chatIconPaths,
+                  href: chat,
+                },
+                h,
+              ),
+            ToolbarAction(
+              {
+                key: "edit-project",
+                label: "Edit project",
+                iconPaths: editIconPaths,
+                dialogId: model.projects.dialog.id,
+                onPress: toProjectMessage(Projects.Message.OpenedEdit({ id })),
+              },
+              h,
+            ),
+          ],
+        },
+        h,
+      ),
+      dialog,
       body: {
         sections: [
-          hosted(id, projectScreen(model, project), h, toProjectMessage),
+          detailProvenance(workspaceLabel, h),
+          overview(project, repository, h),
           ...(tasks ? [tasks] : []),
           ...(runs ? [hosted("project-runs", runs, h, toProjectMessage)] : []),
         ],
@@ -372,17 +391,13 @@ export const projectDetail = (
     },
     h,
   );
-  return pane
-    ? detail
-    : h.div
+  return tasks
+    ? h.div
         .key(id)
-        .class(
-          tasks
-            ? "project-scroll workspace-results"
-            : "project-scroll project-pane",
-        )
+        .class("project-scroll workspace-results")
         .attr("role", "group")
         .attr("aria-label", "Scrollable project details")
         .attr("tabindex", String(0))
-        .children([detail]);
+        .children([detail])
+    : detail;
 };

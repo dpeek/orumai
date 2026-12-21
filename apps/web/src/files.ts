@@ -81,8 +81,8 @@ import {
 } from "./workspace.ts";
 
 export const createUploadInputId = "create-file-upload";
+export const fileDetailMoreId = "file-detail-more";
 export const fileDeleteDialogId = "file-delete-dialog";
-export const fileDeleteButtonId = "file-delete-button";
 export const creationTitleId = "file-create-title";
 export const fileActionsId = "file-actions";
 export const renameFileButtonId = "rename-file-button";
@@ -387,18 +387,28 @@ export const Message = MessageSchema.TaggedEnum({
 });
 
 export const FocusList = Command.define("FocusFileList", {
-  args: WorkspaceItemRef.fields,
-  messages: [Message.FocusUpdated],
-  execute: (selection) => {
-    const list = ".files-workspace .file-list:not([inert])";
-    return focus(`${list} a[href$="${fileSelectionHash(selection)}"]`, {
-      preventScroll: true,
-    }).pipe(
-      Effect.catch(() => focus(list, { preventScroll: true })),
-      Effect.ignore,
-      Effect.as(Message.FocusUpdated()),
-    );
+  args: {
+    id: ItemId,
+    workspaceId: Schema.optionalKey(WorkspaceItemRef.fields.workspaceId),
   },
+  messages: [Message.FocusUpdated],
+  execute: ({ id, workspaceId }) =>
+    Dom.afterCommit.pipe(
+      Effect.andThen(Dom.afterCommit),
+      Effect.andThen(
+        Effect.sync(() => {
+          const list = document.querySelector<HTMLElement>(
+            ".files-workspace .file-list:not([inert])",
+          );
+          const href = workspaceId
+            ? fileSelectionHash({ workspaceId, id })
+            : `/${id}`;
+          const row = list?.querySelector<HTMLElement>(`a[href$="${href}"]`);
+          (row ?? list)?.focus({ preventScroll: true });
+          return Message.FocusUpdated();
+        }),
+      ),
+    ),
 });
 export type Message = typeof Message.Type;
 export const OutMessage = MessageSchema.TaggedEnum({
@@ -445,6 +455,26 @@ const FocusFileHeader = Command.define("FocusFileHeader", {
   execute: focus(fileHeaderSelector, {
     preventScroll: true,
   }).pipe(Effect.ignore, Effect.as(Message.FocusUpdated())),
+});
+const FocusFileEditorActions = Command.define("FocusFileEditorActions", {
+  messages: [Message.FocusUpdated],
+  execute: Dom.afterCommit.pipe(
+    Effect.andThen(Dom.afterCommit),
+    Effect.andThen(
+      Effect.sync(() => {
+        if (document.activeElement === document.body) {
+          const more = document.getElementById(
+            DropdownMenu.buttonId(fileDetailMoreId),
+          );
+          const title = document.querySelector<HTMLElement>(
+            '.file-detail [aria-label="Document title"]',
+          );
+          (more ?? title)?.focus({ preventScroll: true });
+        }
+        return Message.FocusUpdated();
+      }),
+    ),
+  ),
 });
 const FocusTagFilter = Command.define("FocusFileTagFilter", {
   messages: [Message.FocusUpdated],
@@ -1370,8 +1400,14 @@ const transition = (
           : model;
       return {
         model: selectFileDetail(current, id),
-        ...(id === null && model.selectedId && !selectedFile(model)
-          ? { commands: [FocusFileHeader()] }
+        ...(id === null && model.selectedId
+          ? {
+              commands: [
+                selectedFile(model) && category === model.category
+                  ? FocusList({ id: model.selectedId })
+                  : FocusFileHeader(),
+              ],
+            }
           : {}),
       };
     },
@@ -1627,6 +1663,9 @@ const transition = (
               ...model,
               editingRawMarkdown: !model.editingRawMarkdown,
             },
+            ...(model.editingRawMarkdown
+              ? { commands: [FocusFileEditorActions()] }
+              : {}),
           }
         : { model };
     },

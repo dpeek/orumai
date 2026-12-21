@@ -13,6 +13,11 @@ import { searchLimit, searchPath } from "./search-contract.ts";
 import { tagLinkDetail, tagLinkDetailPane } from "./tag-link-detail.ts";
 
 // Render the shared Effect UI controls in Vitest without compiling StyleX.
+vi.mock("@orumai/ui", async (original) => {
+  const { testDetailToolbar } = await import("./route-view-test-support.ts");
+  return testDetailToolbar(await original<typeof import("@orumai/ui")>());
+});
+
 vi.mock(
   import.meta.resolve("@stylexjs/stylex", import.meta.resolve("@orumai/ui")),
   () => ({
@@ -238,9 +243,8 @@ const pane = {
         id,
         related: (source) =>
           h.section.attr("aria-label", "Related").children([source]),
-        navigation: () => [
+        navigation: () =>
           h.a.attr("href", searchPath).children("Back to results"),
-        ],
         href: (itemId) => `${searchPath}#${itemId}`,
         toLinksMessage: (message) => message,
       },

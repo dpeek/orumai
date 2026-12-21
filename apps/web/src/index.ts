@@ -186,7 +186,14 @@ import {
   itemSourcesChanged,
   linksChanged,
 } from "./workspace-change-contract.ts";
-import { itemLabel, type ItemDetailInputs } from "./item-detail.ts";
+import {
+  itemDetail,
+  itemDetailNavigation,
+  itemDetailToolbar,
+  itemLabel,
+  type DetailChrome,
+  type ItemDetailInputs,
+} from "./item-detail.ts";
 import {
   itemRelationsChanged,
   privateMailRelationsChanged,
@@ -271,8 +278,6 @@ import * as TaskBrowse from "./task-browse-view.ts";
 import * as TaskEditor from "./task-editor-view.ts";
 import {
   type NativeListInputs,
-  nativeTaskBody,
-  nativeTaskAction,
   nativeTaskFeedback,
   detailView as taskDetailView,
   projectDetailView,
@@ -3440,6 +3445,18 @@ const update = (
             },
             model.page,
           ),
+        (next) =>
+          model.itemRoute?.kind === "link" && showsNativeLinks(next)
+            ? {
+                model: next,
+                commands: [
+                  Command.mapMessage(
+                    Links.FocusList({ id: model.itemRoute.id }),
+                    toLinksMessage,
+                  ),
+                ],
+              }
+            : { model: next },
       ]);
     },
     RequestedFolderSheetClose: () => closeFolderSheet(model),
@@ -5695,36 +5712,22 @@ const workspaceView = (
         : currentList;
     const item = model.workspaceItem;
     const selectionHref = searchSelectionHref(listHref);
-    const pane = item
-      ? WorkspaceItem.pane(
-          item,
-          showWorkspaceName(model, item.item.workspaceId),
-          toWorkspaceItemMessage,
-          h,
-          fallbackDependencySlot(model, h, (id) =>
-            selectionHref({
-              workspaceId: item.item.workspaceId,
-              id,
-            }),
+    const pane = model.searchMail
+      ? {
+          ...SearchMail.pane(
+            model.searchMail,
+            toSearchMailMessage,
+            h,
+            model.inbox.senderIdentities,
           ),
-          selectionHref,
-        )
-      : model.searchMail
-        ? {
-            ...SearchMail.pane(
-              model.searchMail,
-              toSearchMailMessage,
-              h,
-              model.inbox.senderIdentities,
-            ),
-            back: Message.ReturnedFromSearchMail({ href: listHref }),
-            actions: SearchMail.actions(model.searchMail),
-            archive: toSearchMailMessage(SearchMail.Message.Archive()),
-            emitMenu: (
-              message: Extract<SearchMail.Message, { _tag: "Menu" }>["message"],
-            ) => toSearchMailMessage(SearchMail.Message.Menu({ message })),
-          }
-        : undefined;
+          back: Message.ReturnedFromSearchMail({ href: listHref }),
+          actions: SearchMail.actions(model.searchMail),
+          archive: toSearchMailMessage(SearchMail.Message.Archive()),
+          emitMenu: (
+            message: Extract<SearchMail.Message, { _tag: "Menu" }>["message"],
+          ) => toSearchMailMessage(SearchMail.Message.Menu({ message })),
+        }
+      : undefined;
     return SearchView.view(
       searchContext(model),
       canReadMail(model),
@@ -5760,9 +5763,25 @@ const workspaceView = (
             ? Message.ReturnedToSearchDetail()
             : undefined,
         pane,
-        editor: model.embeddedDetail
-          ? (navigation) => embeddedDetailView(model, h, navigation, listHref)
-          : undefined,
+        editor:
+          model.embeddedDetail || item
+            ? (navigation) =>
+                (model.embeddedDetail
+                  ? embeddedDetailView(model, h, { navigation }, listHref)
+                  : null) ??
+                (item &&
+                  WorkspaceItem.pane(
+                    item,
+                    showWorkspaceName(model, item.item.workspaceId),
+                    toWorkspaceItemMessage,
+                    h,
+                    fallbackDependencySlot(model, h, (id) =>
+                      selectionHref({ workspaceId: item.item.workspaceId, id }),
+                    ),
+                    selectionHref,
+                    { navigation, toLinksMessage },
+                  ))
+            : undefined,
         ...(browseType ? { type: browseType } : {}),
         screenSwitcher,
       },
@@ -5777,30 +5796,18 @@ const workspaceView = (
       .attr("aria-label", title)
       .children([
         model.scopedItem || model.itemRoute
-          ? model.itemRoute?.kind === "link"
-            ? LinksView.detailView(
+          ? model.itemRoute
+            ? tagLinkDetail(
                 {
-                  id: model.itemRoute.id,
+                  ...model.itemRoute,
                   ...routeItems(model.soup),
                   related: relatedSlot(model, h),
                   screenSwitcher,
+                  toLinksMessage,
                 },
                 h,
-                toLinksMessage,
               )
-            : model.itemRoute
-              ? tagLinkDetail(
-                  {
-                    ...model.itemRoute,
-                    index: Soup.snapshot(model.soup),
-                    failed: Soup.initialUnavailable(model.soup),
-                    related: relatedSlot(model, h),
-                    screenSwitcher,
-                    toLinksMessage,
-                  },
-                  h,
-                )
-              : standaloneDetail(model, h)
+            : standaloneDetail(model, h)
           : model.savedRoute && !model.activeView
             ? savedViewStatus(model, h)
             : {
@@ -5917,8 +5924,8 @@ const workspaceView = (
                                     id: model.files.selectedId,
                                   })
                                 : null,
-                            scopedDetail: (selection) =>
-                              nativeFileDetail(model, selection, h),
+                            scopedDetail: (selection, chrome) =>
+                              nativeFileDetail(model, selection, chrome, h),
                             ...(model.privateFilter.selection
                               ? {
                                   privateMembers: new Set(
@@ -6369,6 +6376,11 @@ const nativeTaskInputs = (
   for (const { source, tasks } of Object.values(model.workspaceEditors)) {
     if (!tasks.error && !Object.keys(tasks.edits).length) continue;
     if (
+      selection?.workspaceId === source.workspaceId &&
+      model.embeddedDetail?.kind === "task"
+    )
+      continue;
+    if (
       selection?.workspaceId !== source.workspaceId &&
       !scope.workspaces.some((w) => w.tasks === tasks)
     )
@@ -6423,69 +6435,71 @@ const nativeTaskInputs = (
     return {
       ...list,
       scopedSelection: selection,
-      scopedBody: () =>
+      scopedBody: (chrome) =>
         renderSection(h, {
           ...binding,
           slotId: slot,
-          view: nativeTaskBody,
+          view: taskDetailView,
           viewInputs: {
             ...inputs,
+            ...chrome,
             related: relatedSlot(model, h, href),
             dependencies: dependencySlot(model, h, href),
           },
         }),
-      scopedAction: () =>
-        renderSection(h, {
-          ...binding,
-          slotId: slot + "-action",
-          view: nativeTaskAction,
-        }),
     };
   }
   const fallback = model.workspaceItem;
-  const body =
-    fallback && (!fallback.detail || fallback.detail.item.kind === "task")
-      ? WorkspaceItem.pane(
-          fallback,
-          showWorkspaceName(model, workspaceId),
-          toWorkspaceItemMessage,
-          h,
-          fallbackDependencySlot(model, h),
-        ).detail
-      : h.section
-          .class("workspace-detail")
-          .attr("role", "status")
-          .children([fallback ? "This task is unavailable." : "Loading task…"]);
   return {
     ...list,
     scopedSelection: selection,
-    scopedBody: () => body,
-    scopedAction: () => null,
+    scopedBody: (chrome) =>
+      fallback && (!fallback.detail || fallback.detail.item.kind === "task")
+        ? WorkspaceItem.pane(
+            fallback,
+            showWorkspaceName(model, workspaceId),
+            toWorkspaceItemMessage,
+            h,
+            fallbackDependencySlot(model, h),
+            undefined,
+            chrome,
+          )
+        : itemDetail(
+            {
+              id: selection.id,
+              kind: "task",
+              toolbar: itemDetailToolbar(
+                "task",
+                { navigation: chrome.navigation?.() },
+                h,
+              ),
+              body: {
+                status: h.p
+                  .attr("role", "status")
+                  .children([
+                    fallback ? "This task is unavailable." : "Loading task…",
+                  ]),
+              },
+            },
+            h,
+          ),
   };
 };
 
-// The host supplies navigation. The editor owns its actions, drafts, feedback
-// and dialogs whether opened from a collection or a direct item link.
 const embeddedDetailView = (
   model: Model,
   h: HtmlBuilder<Message>,
-  hostNavigation?: () => readonly Html[],
+  chrome: DetailChrome,
   listHref?: string,
 ): Html => {
   const detail = model.embeddedDetail;
   const editor = selectedEditor(model);
   if (!detail || !editor) return null;
   const scope = sharedSource(model);
-  const label = detailWorkspaceLabel(model, scope);
-  const navigation = label
-    ? () => [
-        ...(hostNavigation?.() ?? []),
-        h.span
-          .class("detail-workspace-name")
-          .attr("title", label)
-          .children([label]),
-      ]
-    : hostNavigation;
+  const detailChrome = {
+    ...chrome,
+    workspaceLabel: detailWorkspaceLabel(model, scope),
+  };
   const taskMessage = scope ? scopedTaskMessage(scope) : toTasksMessage;
   const fileMessage = scope
     ? (message: Files.Message) =>
@@ -6513,7 +6527,7 @@ const embeddedDetailView = (
             {
               person: scoped.person,
               isOwner: isOwner(model),
-              navigation,
+              ...detailChrome,
               related,
               scopeKey: slotId,
             },
@@ -6528,7 +6542,7 @@ const embeddedDetailView = (
         view: taskDetailView,
         model: editor.tasks,
         viewInputs: {
-          navigation,
+          ...detailChrome,
           related,
           dependencies: dependencySlot(model, h, href),
           ...taskViewInputs(model),
@@ -6544,7 +6558,7 @@ const embeddedDetailView = (
           selection: source
             ? FileSelection.Workspace({ workspaceId: source.workspaceId, id })
             : FileSelection.Personal({ id }),
-          navigation,
+          ...detailChrome,
           related,
         },
         toParentMessage: fileMessage,
@@ -6554,7 +6568,7 @@ const embeddedDetailView = (
         slotId,
         view: projectDetailView,
         model: editor.tasks,
-        viewInputs: { id, navigation, related, href },
+        viewInputs: { id, ...detailChrome, related, href },
         toParentMessage: taskMessage,
       });
     case "tag":
@@ -6563,7 +6577,7 @@ const embeddedDetailView = (
         {
           id,
           kind,
-          navigation,
+          ...detailChrome,
           related,
           href,
           index: routeItems(model.soup, scope).index,
@@ -6584,17 +6598,18 @@ const standaloneDetail = (model: Model, h: HtmlBuilder<Message>) => {
         hasSelection: true,
         header: null,
         list: null,
-        detail: embeddedDetailView(model, h, () => [
-          screenHeaderBack(
-            {
-              href: model.collectionReturn ?? searchPath,
-              label: model.collectionReturn
-                ? "Back to results"
-                : "Back to Search",
-            },
-            h,
-          ),
-        ]),
+        detail: embeddedDetailView(model, h, {
+          navigation: () =>
+            itemDetailNavigation(
+              {
+                href: model.collectionReturn ?? searchPath,
+                label: model.collectionReturn
+                  ? "Back to results"
+                  : "Back to Search",
+              },
+              h,
+            ),
+        }),
       },
       h,
     );
@@ -6606,6 +6621,7 @@ const standaloneDetail = (model: Model, h: HtmlBuilder<Message>) => {
         toWorkspaceItemMessage,
         h,
         fallbackDependencySlot(model, h),
+        toLinksMessage,
       )
     : null;
 };
@@ -6613,6 +6629,7 @@ const standaloneDetail = (model: Model, h: HtmlBuilder<Message>) => {
 const nativeFileDetail = (
   model: Model,
   { workspaceId, id }: WorkspaceItemRef,
+  chrome: DetailChrome,
   h: HtmlBuilder<Message>,
 ) => {
   if (
@@ -6620,10 +6637,24 @@ const nativeFileDetail = (
     model.embeddedDetail.source?.workspaceId === workspaceId &&
     model.embeddedDetail.id === id
   )
-    return embeddedDetailView(model, h);
+    return embeddedDetailView(model, h, chrome);
   const item = model.workspaceItem;
   if (item?.item.workspaceId !== workspaceId || item.item.id !== id)
-    return null;
+    return itemDetail(
+      {
+        id,
+        kind: "file",
+        toolbar: itemDetailToolbar(
+          "file",
+          { navigation: chrome.navigation?.() },
+          h,
+        ),
+        body: {
+          status: h.p.attr("role", "status").children(["Loading file…"]),
+        },
+      },
+      h,
+    );
   return WorkspaceItem.pane(
     item.detail && item.detail.item.kind !== "file"
       ? WorkspaceItem.unavailable(item)
@@ -6631,7 +6662,10 @@ const nativeFileDetail = (
     showWorkspaceName(model, item.item.workspaceId),
     toWorkspaceItemMessage,
     h,
-  ).detail;
+    undefined,
+    undefined,
+    chrome,
+  );
 };
 
 const workspaceHosts = (model: Model, h: HtmlBuilder<Message>) => {

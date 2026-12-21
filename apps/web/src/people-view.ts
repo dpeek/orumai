@@ -44,6 +44,7 @@ import {
   personNameLimit,
 } from "./people-contract.ts";
 import * as People from "./people.ts";
+import { detailMore, itemTitle } from "./item-detail.ts";
 
 type HtmlBuilder<Message> = BrowserHtml.H<Message>;
 
@@ -75,12 +76,10 @@ const Screen = UiSchema.TaggedEnum({
     editError: Schema.NullOr(Schema.String),
     pending: Schema.Boolean,
     isOwner: Schema.Boolean,
-    split: Schema.Boolean,
-    ...Actions,
     feedback: Feedback,
     missing: Schema.Boolean,
   },
-  DetailActions: { ...Actions, self: Schema.Boolean, editing: Schema.Boolean },
+  DetailActions: { ...Actions, editing: Schema.Boolean },
   Editor: {
     ready: Schema.Boolean,
     loading: Schema.Boolean,
@@ -112,8 +111,8 @@ const interact = (message: typeof People.Message.Type) =>
 type Interaction = typeof Message.Type;
 type Builder = Html.H<Interaction>;
 
-const profileAvatar = (
-  h: Builder,
+export const profileAvatar = <M>(
+  h: HtmlBuilder<M>,
   person: Person | null,
   address: string,
   options: { name?: string; size?: "lg"; kind?: ContactKind } = {},
@@ -288,30 +287,35 @@ type ActionsView = Omit<
   "_tag" | "editing"
 >;
 
-const detailActions = (h: Builder, { canEdit, canDelete, self }: ActionsView) =>
+const detailActions = (h: Builder, { canEdit, canDelete }: ActionsView) =>
   h.div.class("people-detail-actions").children(
-    button(h, {
-      variant: "ghost",
-      size: "icon-sm",
-      props: { disabled: !canEdit },
-      onPress: interact(People.Message.EditedRecord()),
-    })
-      .ref(editButton)
-      .attrs({
-        id: People.detailEditButtonId,
-        title: "Edit contact",
-        "aria-label": "Edit contact",
-      })
-      .children(outlineIcon(h, editIconPaths)),
-    !self &&
+    canEdit &&
       button(h, {
         variant: "ghost",
-        size: "icon-sm",
-        props: { disabled: !canDelete },
-        onPress: interact(People.Message.RequestedDelete()),
+        size: "icon",
+        onPress: interact(People.Message.EditedRecord()),
       })
-        .attrs({ title: "Delete contact", "aria-label": "Delete contact" })
-        .children(outlineIcon(h, trashIconPaths)),
+        .ref(editButton)
+        .attrs({
+          id: People.detailEditButtonId,
+          title: "Edit contact",
+          "aria-label": "Edit contact",
+        })
+        .children(outlineIcon(h, editIconPaths)),
+    detailMore(
+      "contact-detail-more",
+      canDelete
+        ? [
+            {
+              label: "Delete contact",
+              iconPaths: trashIconPaths,
+              destructive: true,
+              message: interact(People.Message.RequestedDelete()),
+            },
+          ]
+        : [],
+      h,
+    ),
   );
 
 const profileHeader = <R>(
@@ -329,7 +333,7 @@ const profileHeader = <R>(
         .children(
           media,
           h.div.children(
-            h.h2.children(name),
+            itemTitle(name, h),
             subtitle && h.p.class("people-self").children(subtitle),
           ),
         ),
@@ -654,16 +658,7 @@ const profileForm = (
 };
 
 const detail = (h: Builder, screen: typeof Screen.cases.Detail.Type) => {
-  const {
-    person,
-    edit,
-    editError,
-    pending,
-    isOwner,
-    split,
-    canEdit,
-    canDelete,
-  } = screen;
+  const { person, edit, editError, pending, isOwner } = screen;
   return h.div.class("people-detail-content").children(
     loadFeedback(h, screen.feedback),
     person
@@ -680,12 +675,7 @@ const detail = (h: Builder, screen: typeof Screen.cases.Detail.Type) => {
                 profileAvatar(h, person, People.primaryEmail(person), {
                   size: "lg",
                 }),
-                !split &&
-                  detailActions(h, {
-                    canEdit,
-                    canDelete,
-                    self: person.self,
-                  }),
+                null,
                 person.self && person.name
                   ? "Your profile"
                   : person.kind === "company"
@@ -788,16 +778,10 @@ const PeopleView = Html.component({
   onPropsChange: ({ screen }, previous) => {
     const current = previous.screen;
     const finished =
-      (screen?._tag === "Detail" &&
-        current?._tag === "Detail" &&
-        !screen.split &&
-        current.edit &&
-        !screen.edit &&
-        screen.person?.id === current.edit.id) ||
-      (screen?._tag === "DetailActions" &&
-        current?._tag === "DetailActions" &&
-        current.editing &&
-        !screen.editing);
+      screen?._tag === "DetailActions" &&
+      current?._tag === "DetailActions" &&
+      current.editing &&
+      !screen.editing;
     return finished ? Message.RestoreEditFocus() : undefined;
   },
   update: {
@@ -828,10 +812,10 @@ export const hosted = <Parent>(
   screen: typeof Screen.Type,
   h: HtmlBuilder<Parent>,
   emit: (message: typeof People.Message.Type) => NoInfer<Parent>,
-  key?: string,
+  key: string,
 ) => {
   return PeopleView(h, {
-    key: key ? key : undefined,
+    key,
     props: { screen: screen },
     onEmit: { Interacted: ({ message }) => emit(message) },
   });

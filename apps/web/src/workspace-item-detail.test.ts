@@ -15,6 +15,11 @@ import {
   waiting,
 } from "./workspace-item-detail.ts";
 
+vi.mock("@orumai/ui", async (original) => {
+  const { testDetailToolbar } = await import("./route-view-test-support.ts");
+  return testDetailToolbar(await original<typeof import("@orumai/ui")>());
+});
+
 vi.mock(
   import.meta.resolve("@stylexjs/stylex", import.meta.resolve("@orumai/ui")),
   () => ({
@@ -60,7 +65,7 @@ const model = {
 const send = vi.fn<(message: typeof Message.Type) => never>();
 
 it("shows the dependency field beside the task details and retains tag navigation", () => {
-  const { title, detail } = pane(
+  const detail = pane(
     model,
     true,
     send,
@@ -68,7 +73,7 @@ it("shows the dependency field beside the task details and retains tag navigatio
     inertHtml.span.children("Dependency field"),
     searchSelectionHash,
   );
-  expect(title).toBe(item.title);
+  expect(JSON.stringify(detail)).toContain(item.title);
   const html = JSON.stringify(detail);
   expect(html).toContain("Task details");
   expect(html).toContain(model.detail.description);
@@ -98,13 +103,12 @@ it("shows the same field in standalone fallback details", () => {
 });
 
 it("shows the item loading state before the detail arrives", () => {
-  const { title, detail } = pane(
+  const detail = pane(
     { ...initial, request: "loading" },
     true,
     send,
     inertHtml,
   );
-  expect(title).toBe("Workspace item");
   expect(JSON.stringify(detail)).toContain("Loading workspace item…");
 });
 
@@ -127,7 +131,7 @@ it("keeps fallback project files scoped to their source and current results", ()
   };
   const href = searchSelectionHref("/app?collection=projects");
   const html = JSON.stringify(
-    pane(project, true, send, inertHtml, undefined, href).detail,
+    pane(project, true, send, inertHtml, undefined, href),
   );
   expect(html).toContain('"aria-label":"Files"');
   expect(html).toContain(href(file));
@@ -135,9 +139,9 @@ it("keeps fallback project files scoped to their source and current results", ()
   expect(html).not.toContain(href(related));
   expect(html).not.toContain("Link file");
   const empty = { ...project, detail: { ...project.detail, related: [] } };
-  expect(
-    JSON.stringify(pane(empty, true, send, inertHtml).detail),
-  ).not.toContain('"aria-label":"Files"');
+  expect(JSON.stringify(pane(empty, true, send, inertHtml))).not.toContain(
+    '"aria-label":"Files"',
+  );
 });
 
 it("shows fallback tags for read-only records and gates editing and retry messages", () => {
@@ -156,15 +160,15 @@ it("shows fallback tags for read-only records and gates editing and retry messag
     source: shared.item,
     target: { workspaceId, id: tag.id },
   });
-  const readOnly = JSON.stringify(pane(shared, true, send, inertHtml).detail);
+  const readOnly = JSON.stringify(pane(shared, true, send, inertHtml));
   expect(readOnly).toContain(workspaceItemPath(workspaceId, tag.id));
   expect(readOnly).not.toContain("Remove Launch");
   expect(update(shared, remove).commands).toBeUndefined();
 
   const writable = { ...shared, detail: { ...shared.detail, canEdit: true } };
-  expect(
-    JSON.stringify(pane(writable, true, send, inertHtml).detail),
-  ).toContain("Remove Launch");
+  expect(JSON.stringify(pane(writable, true, send, inertHtml))).toContain(
+    "Remove Launch",
+  );
   expect(update(writable, remove).commands).toHaveLength(1);
 
   const error = {
@@ -172,7 +176,7 @@ it("shows fallback tags for read-only records and gates editing and retry messag
     source,
     error: "This workspace item is unavailable.",
   };
-  const failed = JSON.stringify(pane(error, true, send, inertHtml).detail);
+  const failed = JSON.stringify(pane(error, true, send, inertHtml));
   expect(failed).toContain('"role":"alert"');
   expect(failed).toContain("Try again");
   expect(update(error, Message.Retry()).commands).toHaveLength(1);

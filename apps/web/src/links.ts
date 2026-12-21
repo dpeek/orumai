@@ -222,6 +222,25 @@ const FocusFilter = Command.define("FocusSavedLinksFilter", {
     Effect.as(Message.FocusedFilter()),
   ),
 });
+export const FocusList = Command.define("FocusSavedLinkList", {
+  args: { id: ItemId },
+  messages: [Message.FocusedFilter],
+  execute: ({ id }) =>
+    Dom.afterCommit.pipe(
+      Effect.andThen(Dom.afterCommit),
+      Effect.andThen(
+        Effect.sync(() => {
+          const row = document.getElementById(
+            ItemActionMenu.rowLinkId(actionsId, id),
+          );
+          (row ?? document.getElementById(filterId))?.focus({
+            preventScroll: true,
+          });
+          return Message.FocusedFilter();
+        }),
+      ),
+    ),
+});
 const RecoverDeletedLinkFocus = Command.define("RecoverDeletedLinkFocus", {
   args: { neighborId: Schema.NullOr(Schema.String) },
   messages: [Message.RecoveredDeletedLinkFocus],

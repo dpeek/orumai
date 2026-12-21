@@ -1,15 +1,13 @@
 import { Html as BrowserHtml } from "effect/ui/html";
-import type { View } from "effect/ui";
 import { attribute, applyAttributes } from "@orumai/ui/view-attributes";
 import {
-  filesIconPaths,
+  ToolbarAction,
   trashIconPaths,
   alert,
   AlertDialog,
   buttonElement as button,
-  buttonClassName,
   Combobox,
-  detailHeader,
+  DropdownMenu,
   detailProperties,
   dialogFooterClassName,
   field,
@@ -47,8 +45,8 @@ import {
   createUploadInputId,
   documentLoadFailed,
   fileCacheScope,
-  fileDeleteButtonId,
   fileDeleteDialogId,
+  fileDetailMoreId,
   fileRequestHeaders,
   fileType,
   Message,
@@ -60,21 +58,20 @@ import {
   tagPickerId,
   writingCreation,
 } from "./files.ts";
-import { itemDetail, type ItemDetailInputs } from "./item-detail.ts";
-import { itemHref } from "./item-paths.ts";
-import { workspaceItemKey } from "./item-reference-contract.ts";
+import {
+  detailMore,
+  detailProvenance,
+  itemDetail,
+  itemDetailToolbar,
+  type DetailChrome,
+  type ItemDetailInputs,
+} from "./item-detail.ts";
 import { ItemId, Tag } from "./items-contract.ts";
 import { editorMediaUrl } from "./item-sync-contract.ts";
 import { markdownEditor } from "./markdown-editor-contract.ts";
 import { onScopeRevoked } from "./replica-scope.ts";
-import {
-  workspaceFileContentApi,
-  type WorkspaceItemDetail,
-} from "./search-contract.ts";
 import { tagComboboxConfig } from "./tag-picker-view.ts";
-import { screenHeader } from "./workspace.ts";
 
-type ShellHtml = View.Content<any> | string | false | null | undefined;
 type HtmlBuilder<Message> = BrowserHtml.H<Message>;
 
 const RenderPdf = Mount.make(
@@ -198,12 +195,6 @@ const RenderImage = Mount.makeStream(
 );
 
 const Screen = UiSchema.TaggedEnum({
-  ScopedSummary: {
-    workspace: Schema.NullOr(Schema.String),
-    description: Schema.NullOr(Schema.String),
-    openHref: Schema.NullOr(Schema.String),
-    downloadHref: Schema.NullOr(Schema.String),
-  },
   Detail: {
     file: StoredFile,
     available: Schema.Boolean,
@@ -220,19 +211,6 @@ const Screen = UiSchema.TaggedEnum({
     version: Schema.NullOr(FileIndex.fields.version),
     tagPicker: Model.fields.tagPicker,
     tags: Schema.Array(Tag),
-  },
-  Actions: {
-    file: Schema.NullOr(StoredFile),
-    markdown: Schema.NullOr(
-      Schema.Struct({
-        id: ItemId,
-        raw: Schema.Boolean,
-        uploading: Schema.Boolean,
-      }),
-    ),
-    session: Model.fields.session,
-    busy: Schema.Boolean,
-    deleteOpen: Schema.Boolean,
   },
   Delete: {
     deletion: Model.fields.deletion,
@@ -286,10 +264,10 @@ const Focus = Mount.make("FocusFileControl", {}, (node: HTMLElement) =>
 const cleanTitle = (value: string) => value.replace(/[\r\n]+/gu, " ");
 
 const documentTitle = ({ file, draft }: Detail, h: H) => {
-  if (!draft) return h.h2.children(file.name);
+  if (!draft) return h.h1.class("item-detail-title").children(file.name);
   const blur = interact(Message.BlurredDocument({ id: file.id }));
   return h.div.class("task-document-title file-document-title").children(
-    h.h2.class("task-document-title-text").children(
+    h.h1.class("task-document-title-text").children(
       h.span
         .class("task-document-input")
         .attr("data-value", draft.title)
@@ -335,7 +313,7 @@ const uploadedFileTitle = (
 ) => {
   if (rename?.id !== file.id)
     return h.div.class("file-name-heading").children(
-      h.h2.children(file.name),
+      h.h1.class("item-detail-title").children(file.name),
       button(h, {
         variant: "ghost",
         size: "icon-sm",
@@ -456,6 +434,7 @@ const documentEditor = (screen: Detail, h: H) => {
               "aria-describedby": excess > 0 ? limitErrorId : undefined,
             })
             .value(draft.markdown)
+            .onMount(Focus())
             .on("input", ({ value }) => editMarkdown(value))
             .on("blur", blur),
           h.p
@@ -579,13 +558,7 @@ const preview = (
 const detail = (screen: Detail, h: H) => {
   const { file, available, previewFailed } = screen;
   return h.div.class("file-view-content").children(
-    detailHeader(
-      {
-        title: file.authored ? documentTitle(screen, h) : uploadedFileTitle(screen, h),
-        actions: [],
-      },
-      h,
-    ),
+    file.authored ? documentTitle(screen, h) : uploadedFileTitle(screen, h),
     !file.authored &&
       detailProperties(
         [
@@ -620,91 +593,8 @@ const detail = (screen: Detail, h: H) => {
   );
 };
 
-const scopedSummary = (
-  {
-    workspace,
-    description,
-    openHref,
-    downloadHref,
-  }: typeof Screen.cases.ScopedSummary.Type,
-  h: H,
-) =>
-  h.div
-    .class("file-view-content")
-    .children(
-      h.p
-        .class("workspace-item-label")
-        .attr("title", "File")
-        .children(outlineIcon(h, filesIconPaths), workspace),
-      description && h.p.children(description),
-      openHref &&
-        h.p.children(h.a.attr("href", openHref).children("Open item")),
-      downloadHref &&
-        h.p.children(
-          h.a
-            .attrs({ href: downloadHref, download: "" })
-            .children("Download file"),
-        ),
-    );
-
 export const downloadIconPaths = ["M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4"];
-
-const actions = (
-  {
-    file,
-    markdown,
-    session,
-    busy,
-    deleteOpen,
-  }: typeof Screen.cases.Actions.Type,
-  h: H,
-) =>
-  h.div.class("file-view-content").children(
-    markdown &&
-      button(h, {
-        variant: "quiet",
-        size: "icon-sm",
-        props: { disabled: markdown.uploading },
-        onPress: interact(Message.ToggledRawMarkdown({ id: markdown.id })),
-      })
-        .attrs({
-          title: "Edit raw Markdown",
-          "aria-label": "Edit raw Markdown",
-          "aria-pressed": markdown.raw ? "true" : "false",
-        })
-        .children(outlineIcon(h, ["m9 6-6 6 6", "m15 6 6 6-6 6"])),
-    file &&
-      !file.authored &&
-      h.a
-        .class(buttonClassName({ variant: "ghost", size: "icon-sm" }))
-        .attrs({
-          href: editorMediaUrl(
-            fileContentApi(file.id, "download"),
-            session?.source,
-          ),
-          download: file.name,
-          "data-slot": "button",
-          "aria-label": `Download ${file.name}`,
-          title: `Download ${file.name}`,
-        })
-        .children(outlineIcon(h, downloadIconPaths)),
-    file &&
-      button(h, {
-        variant: "ghost",
-        size: "icon-sm",
-        props: { disabled: busy },
-        onPress: interact(Message.RequestedDelete()),
-      })
-        .attrs({
-          id: fileDeleteButtonId,
-          title: "Delete file",
-          "aria-label": "Delete file",
-          "aria-haspopup": "dialog",
-          "aria-controls": deleteOpen ? fileDeleteDialogId : undefined,
-          "aria-expanded": deleteOpen ? "true" : "false",
-        })
-        .children(outlineIcon(h, trashIconPaths)),
-  );
+const sourceIconPaths = ["m9 6-6 6 6", "m15 6 6 6-6 6"];
 
 const deleteDialog = (
   { deletion, open, pending, stale }: typeof Screen.cases.Delete.Type,
@@ -714,7 +604,7 @@ const deleteDialog = (
     props: {
       config: {
         id: fileDeleteDialogId,
-        triggerId: fileDeleteButtonId,
+        triggerId: DropdownMenu.buttonId(fileDetailMoreId),
         open,
         title: "Delete file?",
         description: `“${deletion?.name ?? ""}” will be permanently deleted${deletion?.authored ? " along with its images" : ""}.`,
@@ -951,9 +841,7 @@ const FileView = Html.component({
   view: (h) =>
     h.props.screen
       ? Screen.match(h.props.screen, {
-          ScopedSummary: (screen) => scopedSummary(screen, h),
           Detail: (screen) => detail(screen, h),
-          Actions: (screen) => actions(screen, h),
           Delete: (screen) => deleteDialog(screen, h),
           Feedback: (screen) => feedback(screen, h),
           Create: (screen) => create(screen, h),
@@ -976,31 +864,6 @@ const hosted = <Parent>(
       props: { screen: screen },
       onEmit: (event) =>
         event._tag === "Interacted" ? emit(event.message) : undefined,
-    }),
-  );
-};
-
-export const scopedFileSummary = <Parent>(
-  { item, initial, description, downloadable }: WorkspaceItemDetail,
-  showWorkspace: boolean,
-  h: HtmlBuilder<Parent>,
-) => {
-  return applyAttributes(h.div, [
-    attribute("class", "file-view-host"),
-  ]).children(
-    FileView(h, {
-      key: workspaceItemKey(item),
-      props: {
-        screen: Screen.ScopedSummary({
-          workspace: showWorkspace || !initial ? item.workspaceName : null,
-          description,
-          openHref: initial ? itemHref(item) : null,
-          downloadHref:
-            !initial && downloadable
-              ? workspaceFileContentApi(item.workspaceId, item.id)
-              : null,
-        }),
-      },
     }),
   );
 };
@@ -1066,10 +929,8 @@ const selectionKey = (selection: FileSelection, model: Model) =>
 export const fileDetail = (
   selection: FileSelection,
   model: Model,
-  { related }: ItemDetailInputs,
+  { related, navigation, workspaceLabel }: ItemDetailInputs & DetailChrome,
   h: HtmlBuilder<Message>,
-  header?: ShellHtml,
-  dialog?: ShellHtml,
 ) => {
   const id = selection.id;
   const selected = model.selectedId === id;
@@ -1081,6 +942,7 @@ export const fileDetail = (
     ? {
         related: savedFile ? related : null,
         sections: [
+          detailProvenance(workspaceLabel, h),
           hosted(
             Screen.Detail({
               file,
@@ -1118,26 +980,83 @@ export const fileDetail = (
                 : "File details are unavailable.",
           ]),
       };
-  return itemDetail({ id, kind: "file", header, body, dialog }, h);
-};
-
-export const fileDetailActions = (model: Model, h: HtmlBuilder<Message>) => {
-  const file = selectedFile(model);
-  const id = model.selectedId;
-  const draft = id ? model.documents[id] : undefined;
-  return hosted(
-    Screen.Actions({
-      file,
-      markdown:
-        id && draft && (file?.authored || changed(draft))
-          ? { id, raw: model.editingRawMarkdown, uploading: uploading(draft) }
-          : null,
-      session: model.session,
-      busy: model.request !== null,
-      deleteOpen: model.deleteDialogOpen,
-    }),
+  const markdown =
+    draft && (savedFile?.authored || changed(draft)) ? draft : null;
+  const raw = model.editingRawMarkdown;
+  const busy = model.request !== null;
+  const toggleSource = Message.ToggledRawMarkdown({ id });
+  return itemDetail(
+    {
+      id,
+      kind: "file",
+      toolbar: itemDetailToolbar(
+        "file",
+        {
+          navigation: navigation?.(),
+          primary:
+            savedFile && !savedFile.authored
+              ? ToolbarAction(
+                  {
+                    key: "download",
+                    label: "Download",
+                    iconPaths: downloadIconPaths,
+                    variant: "primary",
+                    href: editorMediaUrl(
+                      fileContentApi(id, "download"),
+                      model.session?.source,
+                    ),
+                    download: savedFile.name,
+                  },
+                  h,
+                )
+              : markdown && raw
+                ? ToolbarAction(
+                    {
+                      key: "return-to-editor",
+                      label: "Return to editor",
+                      keepLabel: true,
+                      iconPaths: sourceIconPaths,
+                      disabled: uploading(markdown),
+                      onPress: toggleSource,
+                    },
+                    h,
+                  )
+                : null,
+          more: detailMore(
+            fileDetailMoreId,
+            [
+              ...(markdown && !raw
+                ? [
+                    {
+                      label: "Edit raw Markdown",
+                      iconPaths: sourceIconPaths,
+                      disabled: uploading(markdown),
+                      message: toggleSource,
+                    },
+                  ]
+                : []),
+              ...(savedFile
+                ? [
+                    {
+                      label: "Delete file",
+                      iconPaths: trashIconPaths,
+                      disabled: busy,
+                      destructive: true,
+                      message: Message.RequestedDelete(),
+                    },
+                  ]
+                : []),
+            ],
+            h,
+          ),
+        },
+        h,
+      ),
+      feedback: fileLoadError(model, h),
+      body,
+      dialog: deleteFileDialog(model, h),
+    },
     h,
-    (message) => message,
   );
 };
 
@@ -1174,25 +1093,6 @@ export const fileLoadError = (model: Model, h: HtmlBuilder<Message>) =>
 
 export const detailView = (
   model: Model,
-  inputs: ItemDetailInputs & {
-    selection: FileSelection;
-    navigation?: () => readonly ShellHtml[];
-  },
+  inputs: ItemDetailInputs & DetailChrome & { selection: FileSelection },
   h: HtmlBuilder<Message>,
-) =>
-  fileDetail(
-    inputs.selection,
-    model,
-    inputs,
-    h,
-    screenHeader(
-      {
-        pane: "detail",
-        navigation: inputs.navigation?.(),
-        endControls: [fileDetailActions(model, h)],
-        feedback: [fileLoadError(model, h)],
-      },
-      h,
-    ),
-    deleteFileDialog(model, h),
-  );
+) => fileDetail(inputs.selection, model, inputs, h);

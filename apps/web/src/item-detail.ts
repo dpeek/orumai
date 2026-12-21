@@ -7,6 +7,11 @@ import {
   onMount,
 } from "@orumai/ui/view-attributes";
 import {
+  ActionMenu,
+  DetailToolbar,
+  ToolbarAction,
+  backIconPaths,
+  ellipsisIconPaths,
   collection,
   detailSection,
   filesIconPaths,
@@ -116,7 +121,11 @@ export const FocusDetail = ElementMount.make(
   (element: Element) =>
     Effect.sync(() => {
       if (element instanceof HTMLElement)
-        element.focus({ preventScroll: true });
+        (
+          element.querySelector<HTMLElement>(
+            ':scope > [data-slot="detail-toolbar"] [data-slot="toolbar-start"] :is(a, button)',
+          ) ?? element
+        ).focus({ preventScroll: true });
       return DetailMessage.FocusUpdated();
     }),
 );
@@ -151,9 +160,11 @@ type DetailBody =
 export const itemDetail = <Message>(
   props: {
     id: string;
-    kind: ItemSummary["kind"];
+    kind: ItemSummary["kind"] | undefined;
     embedded?: boolean;
     header?: Html;
+    toolbar?: Html;
+    feedback?: Html;
     body: DetailBody;
     dialog?: Html;
   },
@@ -164,14 +175,18 @@ export const itemDetail = <Message>(
     elementKey(id),
     attribute(
       "class",
-      `${props.embedded ? "embedded-detail" : "workspace-detail"} item-detail ${kind}-detail`,
+      `${props.embedded ? "embedded-detail" : "workspace-detail"} item-detail${kind ? ` ${kind}-detail` : ""}`,
     ),
-    attribute("aria-label", `${itemLabel(kind)} details`),
+    attribute(
+      "aria-label",
+      `${kind ? itemLabel(kind) : "Workspace item"} details`,
+    ),
     ...(props.embedded
       ? []
       : [attribute("tabindex", -1), onMount(FocusDetail())]),
   ]).children([
-    props.header ?? null,
+    props.toolbar ?? props.header ?? null,
+    props.feedback ?? null,
     "status" in body
       ? body.status
       : itemDetailContent(
@@ -185,3 +200,90 @@ export const itemDetail = <Message>(
     props.dialog ?? null,
   ]);
 };
+
+export type DetailChrome = {
+  navigation?: () => Html;
+  workspaceLabel?: string;
+};
+
+export const itemTitle = <Message>(title: string, h: HtmlBuilder<Message>) =>
+  h.h1.class("item-detail-title").children([title]);
+
+export const detailProvenance = <Message>(
+  label: string | undefined,
+  h: HtmlBuilder<Message>,
+) => (label ? h.p.class("detail-workspace-name").children([label]) : null);
+
+export const itemDetailNavigation = <Message>(
+  props: { split?: boolean; label: string } & (
+    | { href: string; onPress?: never }
+    | { href?: never; onPress: NoInfer<Message> }
+  ),
+  h: HtmlBuilder<Message>,
+) =>
+  ToolbarAction(
+    {
+      key: "detail-navigation",
+      label: props.split ? "Close details" : props.label,
+      iconPaths: props.split ? ["m6 6 12 12M18 6 6 18"] : backIconPaths,
+      iconOnly: true,
+      ...(props.href === undefined
+        ? { onPress: props.onPress }
+        : { href: props.href }),
+    },
+    h,
+  );
+
+export const itemDetailToolbar = <Message>(
+  kind: ItemKind | undefined,
+  props: Omit<Parameters<typeof DetailToolbar<Message>>[0], "label">,
+  h: HtmlBuilder<Message>,
+) =>
+  DetailToolbar(
+    { label: `${kind ? itemLabel(kind) : "Workspace item"} actions`, ...props },
+    h,
+  );
+
+export const detailMore = <Message>(
+  menuId: string,
+  actions: readonly {
+    label: string;
+    iconPaths: readonly string[];
+    disabled?: boolean;
+    destructive?: boolean;
+    message: NoInfer<Message>;
+  }[],
+  h: HtmlBuilder<Message>,
+) =>
+  actions.length
+    ? ActionMenu(h, {
+        key: menuId,
+        props: {
+          menuId,
+          label: "More actions",
+          open: null,
+          contextLabel: null,
+          rowLinkId: null,
+          hideRowTrigger: false,
+          triggerSize: "icon",
+          triggers: [
+            {
+              label: "More actions",
+              title: "More actions",
+              iconPaths: ellipsisIconPaths,
+            },
+          ],
+          content: {
+            items: actions.map(({ message: _, ...action }) => ({
+              ...action,
+              action: action.label,
+            })),
+            options: { side: "bottom", align: "end" },
+          },
+        },
+        onEmit: (event) =>
+          event._tag === "Picked"
+            ? actions.find(({ label }) => label === event.action)?.message
+            : undefined,
+      })
+    : null;

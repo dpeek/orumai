@@ -4,7 +4,6 @@ import { Html as BrowserHtml } from "effect/ui/html";
 import { applyAttributes } from "@orumai/ui/view-attributes";
 import {
   documentTypography,
-  trashIconPaths,
   alert,
   AlertDialog,
   alertDialogConfig,
@@ -99,7 +98,6 @@ const Screen = UiSchema.TaggedEnum({
     runTime: Schema.Number,
   },
   ConfirmDelete: { config: alertDialogConfig },
-  Delete: { open: Schema.Boolean, disabled: Schema.Boolean },
   Feedback: {
     saving: Schema.Boolean,
     errors: Schema.Array(
@@ -480,26 +478,6 @@ const confirmDelete = (config: typeof alertDialogConfig.Type, h: H) =>
     },
   });
 
-const deleteAction = (
-  { open, disabled }: typeof Screen.cases.Delete.Type,
-  h: H,
-) =>
-  button(h, {
-    variant: "ghost",
-    size: "icon-sm",
-    props: { disabled },
-    onPress: emit(Tasks.Message.RequestedDelete()),
-  })
-    .attrs({
-      id: Tasks.deleteTaskButtonId,
-      title: "Delete task",
-      "aria-label": "Delete task",
-      "aria-haspopup": "dialog",
-      "aria-controls": Tasks.deleteDialogId,
-      "aria-expanded": open ? "true" : "false",
-    })
-    .children(outlineIcon(h, trashIconPaths));
-
 const feedback = (screen: typeof Screen.cases.Feedback.Type, h: H) =>
   h.div.children(
     h.div
@@ -571,7 +549,6 @@ export const TaskEditor = Html.component({
           Create: (screen) => createForm(screen, h),
           Detail: (screen) => detail(screen, h, h.slots.dependencies),
           ConfirmDelete: ({ config }) => confirmDelete(config, h),
-          Delete: (screen) => deleteAction(screen, h),
           Feedback: (screen) => feedback(screen, h),
           ReadOnly: ({ id, description }) =>
             renderedDescription(id, description, null, h) || h.div,
@@ -704,7 +681,7 @@ export const deleteTaskDialog = (
     Screen.ConfirmDelete({
       config: {
         id: Tasks.deleteDialogId,
-        triggerId: Tasks.deleteTaskButtonId,
+        triggerId: "task-detail-more-button",
         open: model.deleteDialogOpen,
         title: "Delete task?",
         description: `“${deletion?.title ?? ""}” and its screenshots will be permanently deleted.`,
@@ -776,22 +753,6 @@ export const detailDocument = (
     dependencies,
   );
 };
-
-export const taskDeleteAction = (
-  model: Tasks.Model,
-  h: HtmlBuilder<Tasks.Message>,
-) =>
-  model.selectedId
-    ? hosted(
-        Tasks.deleteDialogId,
-        Screen.Delete({
-          open: model.deleteDialogOpen,
-          disabled: !Tasks.selectedTask(model) || model.request !== null,
-        }),
-        h,
-        taskEvent,
-      )
-    : null;
 
 export const taskEditStatus = (
   model: Tasks.Model,

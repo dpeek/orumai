@@ -1,24 +1,27 @@
 import { matchMessage } from "@orumai/ui/match-message";
 import { Html as BrowserHtml } from "effect/ui/html";
 import type { View } from "effect/ui";
-import { button, combobox, outlineIcon } from "@orumai/ui";
+import { button, combobox, taskIconPaths, ToolbarAction } from "@orumai/ui";
 import { Effect, Schema } from "effect";
 import * as Command from "./route-command.ts";
 import * as Update from "./route-update.ts";
 import { UiSchema as MessageSchema } from "effect/ui";
 import * as CollectionView from "./collection-view.ts";
-import { scopedFileSummary } from "./files-view.ts";
+import { downloadIconPaths } from "./files-view.ts";
+import * as Links from "./links.ts";
+import { savedLinkActions, savedLinkUrl } from "./tag-link-detail.ts";
+import { profileAvatar } from "./people-view.ts";
+import { primaryEmail } from "./people.ts";
 import { workspaceViewPath } from "./saved-views-contract.ts";
 import { itemCatalog } from "./items-contract.ts";
+import { workspace, workspaceRetryButton } from "./workspace.ts";
 import {
-  screenHeader,
-  screenHeaderBack,
-  workspace,
-  workspaceRetryButton,
-} from "./workspace.ts";
-import {
+  detailProvenance,
+  FocusDetail,
   itemDetailContent,
-  itemIcons,
+  itemDetailNavigation,
+  itemDetailToolbar,
+  itemTitle,
   itemLabel,
   itemLink,
   itemListSection,
@@ -47,6 +50,7 @@ import {
   WorkspaceItemRef,
   searchApi,
   searchPath,
+  workspaceFileContentApi,
   workspaceItemApi,
   workspaceItemPath,
   workspaceSearchParams,
@@ -371,9 +375,6 @@ export const update = (
         },
       });
 
-const itemTitle = (model: Model) =>
-  model.detail?.item.title ?? "Workspace item";
-
 const projectFiles = <ParentMessage>(
   rows: WorkspaceItemDetail["related"],
   href: (item: WorkspaceItemRef) => string,
@@ -405,7 +406,6 @@ const itemContent = <ParentMessage>(
 ) => {
   const { detail } = model;
   const editable = Boolean(tagEditorSource(model));
-  const projectTasks = CollectionView.workspaceProjectTasks(model.item);
 
   const tagsSection = (rows: NonNullable<WorkspaceItemDetail["tags"]>) => {
     const kind = "tag";
@@ -487,48 +487,42 @@ const itemContent = <ParentMessage>(
         ? h.p.attr("role", "status").children(["Loading workspace item…"])
         : workspaceRetryButton(toParent(Message.Retry()), h)
       : h.div.children([
-          detail.item.kind === "file"
-            ? scopedFileSummary(detail, showWorkspace, h)
-            : h.p
-                .class("workspace-item-label")
-                .attr("title", itemLabel(detail.item.kind))
+          detail.contact
+            ? h.div
+                .class("workspace-contact-title people-profile-identity")
                 .children([
-                  outlineIcon(h, itemIcons[detail.item.kind]),
-                  ...(showWorkspace || !detail.initial
-                    ? [detail.item.workspaceName]
-                    : []),
-                ]),
+                  profileAvatar(
+                    h,
+                    detail.contact,
+                    primaryEmail(detail.contact),
+                    { size: "lg" },
+                  ),
+                  itemTitle(detail.item.title, h),
+                ])
+            : itemTitle(
+                detail.item.kind === "link" &&
+                  detail.url &&
+                  savedLinkUrl(detail.url)
+                  ? new URL(detail.url).hostname
+                  : detail.item.title,
+                h,
+              ),
+          detailProvenance(
+            showWorkspace || !detail.initial
+              ? detail.item.workspaceName
+              : undefined,
+            h,
+          ),
           ...(detail.item.kind === "task" && dependencies
             ? [itemPropertyStrip([dependencies], h)]
             : []),
-          detail.item.kind !== "file" && detail.description
+          detail.description
             ? detail.item.kind === "task"
               ? readOnlyTaskDescription(detail.item.id, detail.description, h)
               : h.p.children([detail.description])
             : null,
-          detail.item.kind === "project"
-            ? h.p.children([
-                h.a.attr("href", projectTasks).children(["View project tasks"]),
-              ])
-            : null,
-          (detail.initial && detail.item.kind !== "file") ||
-          detail.item.kind === "view"
-            ? h.p.children([
-                h.a
-                  .attr(
-                    "href",
-                    detail.item.kind === "view"
-                      ? workspaceViewPath(
-                          detail.item.workspaceId,
-                          detail.item.id,
-                        )
-                      : itemHref(detail.item),
-                  )
-                  .children(["Open item"]),
-              ])
-            : null,
-          detail.url && /^https?:\/\//iu.test(detail.url)
-            ? h.a.attr("href", detail.url).children([detail.url])
+          detail.url && savedLinkUrl(detail.url)
+            ? h.p.class("workspace-link-url").children([detail.url])
             : null,
           ...(itemCatalog[detail.item.kind].taggable &&
           (editable || detail.tags?.length)
@@ -545,22 +539,92 @@ export const pane = <ParentMessage>(
   model: Model,
   showWorkspace: boolean,
   toParent: (message: Message) => ParentMessage,
-  h: HtmlBuilder<ParentMessage>,
+  h: HtmlBuilder<ParentMessage | { readonly _tag: "FocusUpdated" }>,
   dependencies?: Html,
   relatedHref?: (item: WorkspaceItemRef) => string,
-) => ({
-  title: itemTitle(model),
-  detail: h.section
+  chrome?: {
+    navigation?: () => Html;
+    toLinksMessage?: (message: Links.Message) => ParentMessage;
+  },
+) => {
+  const { detail } = model;
+  const kind = detail?.item.kind;
+  const url = kind === "link" ? detail?.url : null;
+  const linkActions =
+    url && savedLinkUrl(url) && chrome?.toLinksMessage
+      ? savedLinkActions(
+          url,
+          chrome.toLinksMessage(Links.Message.RequestedCopyUrl({ url })),
+          h,
+        )
+      : undefined;
+  const openHref =
+    detail && (detail.initial || kind === "view")
+      ? kind === "view"
+        ? workspaceViewPath(detail.item.workspaceId, detail.item.id)
+        : itemHref(detail.item)
+      : null;
+  return h.section
     .key(workspaceItemKey(model.item))
-    .class("workspace-detail item-detail")
+    .class("workspace-detail item-detail workspace-summary")
     .attr(
       "aria-label",
-      model.detail
-        ? `${itemLabel(model.detail.item.kind)} details`
-        : "Workspace item details",
+      kind ? `${itemLabel(kind)} details` : "Workspace item details",
     )
-    .attr("tabindex", String(-1))
+    .attr("tabindex", "-1")
+    .onMount(FocusDetail())
     .children([
+      itemDetailToolbar(
+        kind,
+        {
+          navigation: chrome?.navigation?.(),
+          secondary: [
+            ...(linkActions?.secondary ?? []),
+            kind === "project" &&
+              ToolbarAction(
+                {
+                  key: "view-project-tasks",
+                  label: "View project tasks",
+                  iconPaths: taskIconPaths,
+                  href: detail?.initial
+                    ? itemHref(detail.item)
+                    : CollectionView.workspaceProjectTasks(model.item),
+                },
+                h,
+              ),
+            openHref &&
+              kind !== "project" &&
+              !linkActions &&
+              ToolbarAction(
+                {
+                  key: "open-item",
+                  label: "Open item",
+                  iconPaths: Links.openLinkIconPaths,
+                  href: openHref,
+                },
+                h,
+              ),
+          ],
+          primary:
+            kind === "file" && detail && !detail.initial && detail.downloadable
+              ? ToolbarAction(
+                  {
+                    key: "download",
+                    label: "Download",
+                    iconPaths: downloadIconPaths,
+                    variant: "primary",
+                    href: workspaceFileContentApi(
+                      detail.item.workspaceId,
+                      detail.item.id,
+                    ),
+                    download: "",
+                  },
+                  h,
+                )
+              : linkActions?.primary,
+        },
+        h,
+      ),
       itemDetailContent(
         itemContent(
           model,
@@ -572,46 +636,36 @@ export const pane = <ParentMessage>(
         ),
         h,
       ),
-    ]),
-});
+    ]);
+};
 
 export const view = <ParentMessage>(
   model: Model,
   returnTo: string | null,
   showWorkspace: boolean,
   toParent: (message: Message) => ParentMessage,
-  h: HtmlBuilder<ParentMessage>,
+  h: HtmlBuilder<ParentMessage | { readonly _tag: "FocusUpdated" }>,
   dependencies?: Html,
-) => {
-  const back = screenHeaderBack(
+  toLinksMessage?: (message: Links.Message) => ParentMessage,
+) =>
+  workspace(
     {
-      href: returnTo ?? searchPath,
-      label: returnTo ? "Back to results" : "Back to Search",
-    },
-    h,
-  );
-  return workspace(
-    {
-      className: "search-workspace",
+      className: "item-workspace",
       layout: "stacked",
-      hasSelection: false,
-      header: screenHeader(
-        {
-          title: itemTitle(model),
-          navigation: [back],
-        },
-        h,
-      ),
-      list: h.div
-        .class("workspace-list")
-        .children([
-          itemDetailContent(
-            itemContent(model, showWorkspace, toParent, h, dependencies),
+      hasSelection: true,
+      header: null,
+      list: null,
+      detail: pane(model, showWorkspace, toParent, h, dependencies, undefined, {
+        navigation: () =>
+          itemDetailNavigation(
+            {
+              href: returnTo ?? searchPath,
+              label: returnTo ? "Back to results" : "Back to Search",
+            },
             h,
-            { scrollable: true },
           ),
-        ]),
+        toLinksMessage,
+      }),
     },
     h,
   );
-};

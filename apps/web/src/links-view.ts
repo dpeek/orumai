@@ -5,7 +5,6 @@ import { Link } from "@orumai/core/links";
 import {
   ellipsisIconPaths,
   ItemActionMenu,
-  alert as shellAlert,
   linkIconPaths,
   navigationLinks,
   outlineIcon as shellIcon,
@@ -13,8 +12,6 @@ import {
   avatar,
   buttonElement as button,
   buttonClassName,
-  detailHeader,
-  detailProperties,
   dialogFooterClassName,
   ActionMenu as DropdownMenu,
   empty,
@@ -29,7 +26,6 @@ import {
 import { Schema } from "effect";
 import { UiSchema } from "effect/ui";
 import { Html } from "effect/ui/html";
-import { itemDetail, type ItemDetailInputs } from "./item-detail.ts";
 import type { ItemIndex } from "./item-sync-contract.ts";
 import { ItemId } from "./items-contract.ts";
 import { LinksRoute } from "./links-route.ts";
@@ -38,7 +34,6 @@ import { websiteIconHostname, websiteIconPath } from "./website-icon-host.ts";
 import {
   type ScreenSwitcherInputs,
   screenHeader,
-  screenHeaderBack,
   workspace,
 } from "./workspace.ts";
 
@@ -63,7 +58,6 @@ const View = UiSchema.TaggedEnum({
     saving: Schema.Boolean,
     blocked: Schema.Boolean,
   },
-  Detail: { url: Link.fields.url, savedAt: Schema.optionalKey(Schema.Number) },
 });
 const Event = UiSchema.TaggedEnum({ Interacted: { message: Links.Message } });
 const interact = (message: Links.Message) => Event.Interacted({ message });
@@ -316,41 +310,6 @@ const create = (
     );
 };
 
-const detail = ({ url, savedAt }: typeof View.cases.Detail.Type, h: Builder) =>
-  h.div.class("link-detail-fields").children(
-    detailHeader(
-      {
-        title: new URL(url).hostname,
-        actions: [
-          h.a
-            .attrs({
-              href: url,
-              target: "_blank",
-              rel: "noopener noreferrer",
-              "data-slot": "button",
-            })
-            .class(buttonClassName({ variant: "outline", size: "sm" }))
-            .children(outlineIcon(h, Links.openLinkIconPaths), "Open link"),
-          button(h, {
-            variant: "ghost",
-            size: "sm",
-            onPress: interact(Links.Message.RequestedCopyUrl({ url })),
-          }).children(outlineIcon(h, Links.copyUrlIconPaths), "Copy URL"),
-        ],
-      },
-      h,
-    ),
-    detailProperties(
-      [
-        { label: "URL", value: url },
-        ...(savedAt === undefined
-          ? []
-          : [{ label: "Saved", value: savedAtTime(savedAt, h) }]),
-      ],
-      h,
-    ),
-  );
-
 const LinksView = Html.component({
   name: "LinksView",
   props: Schema.Struct({ screen: Schema.NullOr(View) }),
@@ -365,7 +324,6 @@ const LinksView = Html.component({
       ? View.match(h.props.screen, {
           List: (screen) => list(screen, h),
           Create: (screen) => create(screen, h),
-          Detail: (screen) => detail(screen, h),
         })
       : h.div,
 });
@@ -487,93 +445,6 @@ export const listView = <Parent>(
           ]),
         ]),
       hasSelection: false,
-    },
-    h,
-  );
-};
-
-const validUrl = Schema.is(Link.fields.url);
-export const detailView = <Parent>(
-  {
-    id,
-    index,
-    failed,
-    related,
-    screenSwitcher,
-  }: ScreenSwitcherInputs &
-    ItemDetailInputs & {
-      id: string;
-      index: ItemIndex | null;
-      failed: boolean;
-    },
-  h: HtmlBuilder<Parent | { readonly _tag: "FocusUpdated" }>,
-  emit: (message: Links.Message) => NoInfer<Parent>,
-) => {
-  const row = index?.items.find((row) => row.kind === "link" && row.id === id);
-  const available = row && validUrl(row.title);
-  return workspace(
-    {
-      className: "tag-link-workspace",
-      layout: "stacked",
-      header: screenHeader(
-        {
-          screenSwitcher,
-          navigation: [
-            screenHeaderBack(
-              { href: LinksRoute.List.href(), label: "Back to Links" },
-              h,
-            ),
-          ],
-          controls: [
-            h.span
-              .class("tag-link-label")
-              .children([shellIcon(h, linkIconPaths), "Link"]),
-          ],
-          feedback: [
-            shellAlert(
-              {
-                message:
-                  failed && available ? "Could not refresh this link." : null,
-                severity: "error",
-                announcement: "status",
-              },
-              h,
-            ),
-          ],
-        },
-        h,
-      ),
-      hasSelection: true,
-      list: null,
-      detail: itemDetail(
-        {
-          id,
-          kind: "link",
-          body: available
-            ? {
-                sections: [
-                  hosted(
-                    View.Detail({ url: row.title, savedAt: row.savedAt }),
-                    h,
-                    emit,
-                  ),
-                ],
-                related,
-              }
-            : {
-                status: h.p
-                  .attr("role", "status")
-                  .children([
-                    failed
-                      ? "Could not load this link."
-                      : index
-                        ? "This link is unavailable."
-                        : "Loading link…",
-                  ]),
-              },
-        },
-        h,
-      ),
     },
     h,
   );
