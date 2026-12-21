@@ -105,9 +105,18 @@ the runner can use one read-only planning turn per UTC day. It checks on
 startup, after changes and reconnects, and every minute. A turn counts when
 it starts, even if it fails or finds nothing useful to ask.
 
-Oru prioritizes blockers and can offer one question at a time. Deferring it
-keeps its place. Declining it suppresses the same topic until the supporting
-evidence changes.
+Oru looks first for blocked tasks and unconfirmed releases, then for stale
+task proposals and gaps in delivery evidence. It can ask one question at a
+time. Deferring the question keeps its place. Declining it suppresses that
+topic until the supporting evidence changes. If Oru finds no useful question,
+it waits for the project evidence or published revision to change.
+
+Open a goal in **Plan** and expand **Backlog review** to inspect issues
+without using a planning turn. Follow the links to the task, proposal or
+History entry. Changing a requirement or restoring a removed one requires
+fresh evidence. A branch review or deployment records what happened for the
+reviewed version. Oru still needs to check the behavior against the code.
+The review cannot edit a proposal, retry a task or mark a goal complete.
 
 When planning is enabled, **Save direction** also requests a task draft
 by default. Clear **Have Oru draft a task for my review** to save just the

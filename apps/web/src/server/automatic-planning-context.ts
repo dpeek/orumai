@@ -1,3 +1,10 @@
+import { taskBlocker } from "../backlog-review.ts";
+import {
+  goalReviews,
+  reviewFields,
+  reviewTables,
+  type ReviewContext,
+} from "./automatic-planning-review.ts";
 import type { AutomaticPlanningClaim } from "../decisions-contract.ts";
 import { validItemId } from "./items-store.ts";
 import { initialWorkspace } from "./soup-scope.ts";
@@ -7,7 +14,8 @@ import { latestRunExpression, runnerTaskIsUnblocked } from "./tasks-store.ts";
 export type AutomaticEvidence = Pick<
   AutomaticPlanningClaim,
   "goals" | "directions" | "tasks"
-> & { project: { name: string; description: string } };
+> &
+  Partial<ReviewContext> & { project: { name: string; description: string } };
 
 const workspace = `(${initialWorkspace})`;
 
@@ -76,8 +84,10 @@ export const automaticEvidence = `
       WHERE decision_id = d.id AND action = 'answer' ORDER BY rowid DESC LIMIT 1)
     WHERE d.status = 'answered' AND d.implementation IS NULL
   ),
+  ${reviewTables},
   evidence AS MATERIALIZED (
     SELECT json_object(
+      ${reviewFields},
       'project', json_object('name', p.name, 'description', substr(p.description, 1, 1600)),
       'goals', json((SELECT json_group_array(json(fields)) FROM (
         SELECT json_object(
@@ -98,42 +108,62 @@ export const automaticEvidence = `
   )`;
 
 type Subject = AutomaticPlanningClaim["subjects"][number] & {
+  priority: number;
   key: string;
   evidence: string;
 };
 
-export function automaticSubjects({
-  goals,
-  directions,
-  tasks,
-}: AutomaticEvidence) {
+export function automaticSubjects(context: AutomaticEvidence) {
+  const { goals, directions, tasks } = context;
+  const now = Date.now();
   const subjects = goals.flatMap<Subject>((goal) => {
     const linked = tasks.filter((task) => goal.taskIds.includes(task.id));
     const saved = directions.filter(
       (direction) => direction.goalId === goal.id,
     );
-    const blocked = linked.filter(
-      (task) =>
-        task.status === "not-started" &&
-        (task.hold || task.latestRun?.outcome?.endsWith("-failed")),
-    );
-    if (blocked.length)
-      return blocked.map((task) => ({
+    const blocked: Subject[] = [];
+    for (const task of linked) {
+      const failure = context.failures?.find((f) => f.taskId === task.id);
+      const uncertain = context.unconfirmed?.find((t) => t.taskId === task.id);
+      const review = taskBlocker(task, now, failure?.kind, !!uncertain);
+      if (!review) continue;
+      blocked.push({
         goalId: goal.id,
         taskId: task.id,
+        review,
+        priority: 0,
         key: `task:${task.id}`,
-        // This task's state, prerequisites, run and saved directions support
-        // the idea. Edits to other tasks or the published SHA do not revive it.
-        evidence: JSON.stringify([goal.revision, saved, task]),
-      }));
-    return [
-      {
+        // Preserve prior declines. A new diagnostic reference or retry count
+        // is not a change in the underlying problem.
+        evidence: JSON.stringify([
+          goal.revision,
+          saved,
+          task,
+          ...[failure, uncertain].filter(Boolean),
+        ]),
+      });
+    }
+    const subjects = [...blocked];
+    for (const { review, priority, basis } of goalReviews(context, goal.id)) {
+      if (
+        blocked.length &&
+        (priority === 3 || blocked.some((b) => b.taskId === review?.taskId))
+      )
+        continue;
+      subjects.push({
         goalId: goal.id,
         taskId: null,
-        key: `goal:${goal.id}`,
-        evidence: JSON.stringify([goal.revision, saved]),
-      },
-    ];
+        ...(review ? { review } : {}),
+        priority,
+        key: review ? `${review.kind}:${review.decisionId}` : `goal:${goal.id}`,
+        evidence: JSON.stringify([
+          goal.revision,
+          saved,
+          ...(basis ? [basis] : []),
+        ]),
+      });
+    }
+    return subjects;
   });
   // If a blocker serves multiple goals, give it one stable subject.
   return subjects.filter(

@@ -278,12 +278,25 @@ export const AutomaticProposal = Schema.Struct({
 export const AutomaticAnswer = Schema.Struct({
   proposal: Schema.NullOr(AutomaticProposal),
 });
+const ReviewFinding = Schema.Struct({
+  kind: Schema.Literals(["blocker", "stale", "evidence"]),
+  title: Schema.String,
+  detail: Schema.String,
+  decisionId: Schema.optionalKey(ItemId),
+  taskId: Schema.optionalKey(ItemId),
+});
+export type ReviewFinding = typeof ReviewFinding.Type;
 export const AutomaticPlanningClaim = Schema.Struct({
   ...lease,
   project: Project,
   commit,
   goals: Schema.Array(Goal),
-  subjects: Schema.Array(AutomaticSubject),
+  subjects: Schema.Array(
+    Schema.Struct({
+      ...AutomaticSubject.fields,
+      review: Schema.optionalKey(ReviewFinding),
+    }),
+  ),
   directions: Schema.Array(
     Schema.Struct({
       ...DirectionReference.fields,

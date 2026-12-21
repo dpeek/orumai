@@ -231,6 +231,101 @@ const proposal: Decision = {
   commit: "d".repeat(40),
 };
 
+const review = HtmlLocator.role("group", { name: "Backlog review" });
+const plan = { ...selected, tab: "plan" as const, selectedId: goalId };
+
+it.effect("shows a collapsed review only when a goal needs attention", () =>
+  Effect.gen(function* () {
+    const current = yield* routeScene(route, {
+      ...plan,
+      data: { ...data, decisions: [proposal] },
+    });
+    current.expect(review).toBeAbsent();
+
+    const stale = yield* routeScene(route, {
+      ...plan,
+      data: {
+        ...data,
+        projects: [{ ...data.projects[0]!, baseBranch: "trunk" }],
+        decisions: [proposal],
+      },
+    });
+    stale.expect(review).toHaveText(/1 stale proposal/);
+    stale
+      .expect(HtmlLocator.role("button", { name: /View proposal/ }))
+      .toBeAbsent();
+    stale
+      .click(
+        HtmlLocator.role("button", { name: /View proposal/, hidden: true }),
+      )
+      .expectMount(FocusDecision());
+    stale
+      .expect(HtmlLocator.role("region", { name: "Decision details" }))
+      .toHaveText(/The repository or base branch changed/);
+    stale.expect(button("Queue for branch review")).toBeAbsent();
+  }),
+);
+
+it.effect(
+  "links a blocker to its task and an evidence gap to its approval in History",
+  () =>
+    Effect.gen(function* () {
+      const taskId = crypto.randomUUID();
+      const task = { id: taskId, projectId, title: draft.title };
+      const text = "Search annotations by title.";
+      const snapshot: DecisionsSnapshot = {
+        ...data,
+        goals: [
+          {
+            ...data.goals[0]!,
+            taskIds: [taskId],
+            requirements: [text],
+            requirementVersions: [{ text, version: crypto.randomUUID() }],
+          },
+        ],
+        decisions: [
+          {
+            ...proposal,
+            implementation: {
+              ...draft,
+              reviewedRequirements: [{ text, version: crypto.randomUUID() }],
+            },
+            approvedTaskId: taskId,
+            status: "answered",
+            events: [{ kind: "approve", text: "", at: 2, choice: null }],
+          },
+        ],
+      };
+      const blocked = yield* routeScene(route, {
+        ...plan,
+        data: {
+          ...snapshot,
+          tasks: [{ ...task, status: "not-started", hold: "approval" }],
+        },
+      });
+      blocked.expect(review).toHaveText(/1 blocker/);
+      blocked
+        .expect(HtmlLocator.role("link", { name: /Open task/, hidden: true }))
+        .toHaveAttribute("href", taskProjectPath(projectId, taskId));
+
+      const completed = yield* routeScene(route, {
+        ...plan,
+        data: { ...snapshot, tasks: [{ ...task, status: "completed" }] },
+      });
+      completed.expect(review).toHaveText(/Check delivery evidence/);
+      completed.expect(review).toHaveText(/Search annotations by title/);
+      completed
+        .click(
+          HtmlLocator.role("button", { name: /View in History/, hidden: true }),
+        )
+        .expectMount(FocusDecision());
+      completed.expect(HtmlLocator.label("Search history")).toHaveValue("");
+      completed
+        .expect(HtmlLocator.role("region", { name: "Reviewed requirements" }))
+        .toHaveText(/Needs fresh evidence/);
+    }),
+);
+
 it.effect(
   "shows a blocked claim with a log reference and no duplicate approval or retry action",
   () =>

@@ -27,6 +27,7 @@ import {
 import { Effect } from "effect";
 import { Component, Mount } from "effect/ui";
 import type { Html } from "effect/ui/html";
+import { reviewGoal } from "./backlog-review.ts";
 import {
   deliveryHistory,
   reviewedRequirements,
@@ -55,6 +56,7 @@ import {
   visibleDecisions,
   visibleGoals,
 } from "./decisions.ts";
+import { requirementEvidence } from "./requirement-evidence.ts";
 import { searchPath } from "./search-contract.ts";
 import { runDisplay } from "./task-run-display.ts";
 import { latestRunDetails } from "./task-run-view.ts";
@@ -80,6 +82,16 @@ const statusLabels = {
   answered: "Answered",
   deferred: "Deferred",
   declined: "Declined",
+};
+const evidenceLabels = {
+  delivered: "Delivery evidence recorded",
+  awaiting: "Awaiting delivery evidence",
+  stale: "Needs fresh evidence",
+};
+const reviewActions = {
+  stale: "View proposal",
+  blocker: "View approval",
+  evidence: "View in History",
 };
 const eventLabels: Record<DecisionEvent["kind"], string> = {
   answer: "Direction saved",
@@ -678,6 +690,49 @@ const proposalButton = (
   }).children(open ? "Review task proposal" : "Ask Oru for a task proposal");
 };
 
+const backlogReview = (model: Model, data: Data, goal: Goal, h: H) => {
+  const findings = reviewGoal(data, goal, model.now);
+  if (!findings.length) return null;
+  const summary = ["Backlog review"];
+  for (const [kind, label] of [
+    ["blocker", "blocker"],
+    ["stale", "stale proposal"],
+  ] as const) {
+    const count = findings.filter((finding) => finding.kind === kind).length;
+    if (count) summary.push(`${count} ${label}${count === 1 ? "" : "s"}`);
+  }
+  if (findings.some(({ kind }) => kind === "evidence"))
+    summary.push("Check delivery evidence");
+  return h.details.attr("aria-label", "Backlog review").children(
+    h.summary.children(summary.join(" · ")),
+    h.ol.class("decision-activity").children(
+      findings.map(({ kind, title, detail, decisionId, taskId }) =>
+        h.li.key(`${kind}:${decisionId}:${taskId}`).children(
+          h.strong.children(title),
+          h.p.class("decision-muted").children(detail),
+          h.div.class("decision-meta").children(
+            taskId &&
+              h.a
+                .class(buttonClassName({ variant: "quiet", size: "sm" }))
+                .attr("href", taskProjectPath(goal.projectId, taskId))
+                .attr("aria-label", `Open task · ${title}`)
+                .children("Open task"),
+            decisionId &&
+              button(h, {
+                size: "sm",
+                variant: "quiet",
+                props: { disabled: model.pending },
+                onPress: Message.OpenDecision({ id: decisionId }),
+              })
+                .attr("aria-label", `${reviewActions[kind]} · ${title}`)
+                .children(reviewActions[kind]),
+          ),
+        ),
+      ),
+    ),
+  );
+};
+
 const goalDetail = (model: Model, data: Data, goal: Goal, h: H) => {
   const { pending } = model;
   const project = data.projects.find((p) => p.id === goal.projectId);
@@ -685,15 +740,7 @@ const goalDetail = (model: Model, data: Data, goal: Goal, h: H) => {
     (t) => t.projectId === goal.projectId && goal.taskIds.includes(t.id),
   );
   const decisions = data.decisions.filter((d) => d.goalId === goal.id);
-  const reviewed = decisions.filter(
-    (d) => d.approvedTaskId && d.implementation?.reviewedRequirements,
-  );
-  const delivered = reviewed.filter((d) =>
-    d.deliveryAttempts?.some(
-      (attempt) =>
-        attempt.outcome === "branch-review" || attempt.outcome === "deployed",
-    ),
-  );
+  const evidence = requirementEvidence(goal, decisions);
   const limit = proposalLimit(goal);
   const job = data.planning.find((j) => j.goalId === goal.id && !j.decisionId);
   return h.article.class("decision-content").children(
@@ -736,6 +783,7 @@ const goalDetail = (model: Model, data: Data, goal: Goal, h: H) => {
     ),
     limit && h.p.class("decision-muted").children(limit),
     planning(job, pending, h),
+    backlogReview(model, data, goal, h),
     decisions.length > 0 &&
       detailSection(
         {
@@ -756,48 +804,22 @@ const goalDetail = (model: Model, data: Data, goal: Goal, h: H) => {
         },
         h,
       ),
-    goal.requirements.length > 0 &&
+    evidence.length > 0 &&
       detailSection(
         {
           title: "Requirements",
           content: h.ol.children(
-            goal.requirements.map((text) => {
-              const line = goal.requirementVersions?.find(
-                (line) => line.text === text,
-              );
-              const hasEvidence =
-                line &&
-                delivered.some((d) =>
-                  d.implementation?.reviewedRequirements?.some(
-                    (prior) =>
-                      prior.text === text && prior.version === line.version,
-                  ),
-                );
-              const wasReviewed =
-                line &&
-                reviewed.some((d) =>
-                  d.implementation?.reviewedRequirements?.some(
-                    (prior) =>
-                      prior.text === text && prior.version === line.version,
-                  ),
-                );
-              return h.li
+            evidence.map(({ text, status }) =>
+              h.li
                 .key(text)
                 .children(
                   text,
-                  reviewed.length > 0 &&
+                  status !== "unreviewed" &&
                     h.small
                       .class("decision-muted")
-                      .children(
-                        " · ",
-                        hasEvidence
-                          ? "Delivery evidence recorded"
-                          : wasReviewed
-                            ? "Awaiting delivery evidence"
-                            : "Needs fresh evidence",
-                      ),
-                );
-            }),
+                      .children(" · ", evidenceLabels[status]),
+                ),
+            ),
           ),
         },
         h,

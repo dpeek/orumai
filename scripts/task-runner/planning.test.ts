@@ -7,9 +7,10 @@ import {
   planningClaimApi,
   planningResultApi,
   planningVersionHeader,
+  type AutomaticPlanningClaim,
+  type AutomaticPlanningRequest,
   type PlanningClaim,
   type PlanningResult,
-  type AutomaticPlanningRequest,
 } from "../../apps/web/src/decisions-contract.ts";
 import { taskRunnerEventsPath } from "../../apps/web/src/workspace-change-contract.ts";
 import type { openAppServer } from "./codex-server.ts";
@@ -105,6 +106,9 @@ async function fixture(scripts?: Record<string, string>) {
   const results: PlanningResult[] = [];
   const statuses: number[] = [];
   const automatic: AutomaticPlanningRequest[] = [];
+  const subjects: AutomaticPlanningClaim["subjects"][number][] = [
+    { goalId: goal.id, taskId: null },
+  ];
   const pilot = {
     ...project,
     repositoryUrl: "https://github.com/dpeek/orumai",
@@ -143,7 +147,7 @@ async function fixture(scripts?: Record<string, string>) {
             requestId: goal.id,
             leaseId: goal.revision,
             goals: [goal],
-            subjects: [{ goalId: goal.id, taskId: null }],
+            subjects,
             tasks: [],
             directions: [],
           });
@@ -259,6 +263,7 @@ async function fixture(scripts?: Record<string, string>) {
     availability,
     reserve,
     automatic,
+    subjects,
     automaticWorker,
     connection,
     failed,
@@ -412,6 +417,52 @@ it("discovers an idle pilot on periodic reconciliation without a work notificati
   }
   expect(f.failed).not.toHaveBeenCalled();
   expect(f.turns).toHaveLength(1);
+  expect(await readdir(f.root)).toEqual([]);
+});
+
+it("investigates delivery evidence read-only and keeps review metadata out of proposals", async () => {
+  await using f = await fixture();
+  const review = {
+    kind: "evidence",
+    title: "Search scope changed",
+    detail: "The branch checked direct links only.",
+    decisionId: crypto.randomUUID(),
+    taskId: crypto.randomUUID(),
+  } as const;
+  const subject = { goalId: goal.id, taskId: null };
+  f.subjects[0] = { ...subject, review };
+  const { sources: _sources, ...draft } = proposal;
+  const answer = { ...draft, ...subject };
+  const run = async (proposal: object) => {
+    f.availability.idle = true;
+    f.replies.push({ proposal });
+    await (await f.automaticWorker.start())!.done;
+    return f.automatic.at(-1);
+  };
+  expect(await run(answer)).toEqual({
+    action: "finish",
+    requestId: goal.id,
+    leaseId: goal.revision,
+    commit: f.commit,
+    proposal: answer,
+  });
+  const turn = f.turns[0] as { input: [{ text: string }] };
+  expect(JSON.parse(turn.input[0].text).subjects).toEqual(f.subjects);
+  expect(f.tools[0]).toMatchObject({
+    result: { success: true, contentItems: [{ text: "1: Published." }] },
+  });
+  for (const tool of f.tools.slice(1))
+    expect(tool).toMatchObject({ error: { code: -32601 } });
+  // An evidence reference grants no authority to switch to a task subject.
+  for (const invalid of [
+    { ...answer, taskId: review.taskId },
+    { ...answer, review },
+  ])
+    expect(await run(invalid)).toEqual({
+      action: "failed",
+      requestId: goal.id,
+      leaseId: goal.revision,
+    });
   expect(await readdir(f.root)).toEqual([]);
 });
 

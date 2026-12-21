@@ -19,7 +19,11 @@ import { itemsAccountHeader } from "../item-sync-contract.ts";
 import { workspaceIdHeader } from "../workspaces-contract.ts";
 import { redeemInvitationPath } from "../account-invitation-contract.ts";
 import { createTaskProject } from "./task-projects-store.ts";
-import { claimTaskRunWithApproval, updateTaskRun } from "./task-runs-store.ts";
+import {
+  claimTaskRunWithApproval,
+  recordClaimFailure,
+  updateTaskRun,
+} from "./task-runs-store.ts";
 import type { TaskRunUpdate } from "../task-run-contract.ts";
 import { createTask, getTask, updateTask } from "./tasks-store.ts";
 import {
@@ -321,6 +325,42 @@ it("approves exactly the offered task and prerequisites once across concurrent t
   ).toMatchObject({ id: runId, phase: "setup" });
 });
 
+const createAttempt = async (
+  f: Awaited<ReturnType<typeof fixture>>,
+  goalId: string,
+  releaseMode: "review" | "deploy",
+) => {
+  const g = (await f.snapshot()).goals.find((goal) => goal.id === goalId)!;
+  const { offer, approve } = await proposeImplementation(f, g, [], releaseMode);
+  const data = await f.snapshot(approve);
+  const decision = data.decisions.find((d) => d.id === offer.id)!;
+  const task = data.tasks.find((t) => t.id === decision.approvedTaskId)!;
+  const runId = id();
+  const actor = { kind: "oru", accountId: "owner" } as const;
+  const claim = await claimTaskRunWithApproval(
+    f.env.DB,
+    actor,
+    {
+      taskId: task.id,
+      projectId: task.projectId,
+      revision: task.revision!,
+      runId,
+      source: "assignment",
+      approvalProtocol: 1,
+      repository: {
+        url: offer.implementation!.repositoryUrl,
+        baseBranch: "main",
+      },
+    },
+    Date.now(),
+  );
+  expect(claim.approvedRelease).toBe(releaseMode);
+  const report = (update: TaskRunUpdate) =>
+    updateTaskRun(f.env.DB, actor, task.id, runId, update, Date.now());
+  await report({ phase: "implementation" });
+  return { decision, task, runId, report };
+};
+
 it("retains attempt evidence and requirement versions for History and fresh planning claims", async () => {
   using db = new Database(":memory:");
   const f = await fixture(db);
@@ -331,46 +371,8 @@ it("retains attempt evidence and requirement versions for History and fresh plan
   const first = (
     await f.snapshot({ ...f.create, requirements: initialRequirements })
   ).goals[0]!;
-  const createAttempt = async (
-    goalId: string,
-    releaseMode: "review" | "deploy",
-  ) => {
-    const g = (await f.snapshot()).goals.find((goal) => goal.id === goalId)!;
-    const { offer, approve } = await proposeImplementation(
-      f,
-      g,
-      [],
-      releaseMode,
-    );
-    const data = await f.snapshot(approve);
-    const decision = data.decisions.find((d) => d.id === offer.id)!;
-    const task = data.tasks.find((t) => t.id === decision.approvedTaskId)!;
-    const runId = id();
-    const actor = { kind: "oru", accountId: "owner" } as const;
-    const claim = await claimTaskRunWithApproval(
-      f.env.DB,
-      actor,
-      {
-        taskId: task.id,
-        projectId: task.projectId,
-        revision: task.revision!,
-        runId,
-        source: "assignment",
-        approvalProtocol: 1,
-        repository: {
-          url: offer.implementation!.repositoryUrl,
-          baseBranch: "main",
-        },
-      },
-      Date.now(),
-    );
-    expect(claim.approvedRelease).toBe(releaseMode);
-    const report = (update: TaskRunUpdate) =>
-      updateTaskRun(f.env.DB, actor, task.id, runId, update, Date.now());
-    await report({ phase: "implementation" });
-    return { decision, task, runId, report };
-  };
-  const original = await createAttempt(first.id, "deploy");
+
+  const original = await createAttempt(f, first.id, "deploy");
   const failedCommit = "b".repeat(40);
   const repairedCommit = "c".repeat(40);
   const previewUrl = `https://fixture--r${original.runId.replaceAll("-", "")}.example.test/`;
@@ -448,14 +450,14 @@ it("retains attempt evidence and requirement versions for History and fresh plan
   );
   expect((await original.report(deployed)).status).toBe("stale");
 
-  const review = await createAttempt(first.id, "review");
+  const review = await createAttempt(f, first.id, "review");
   await review.report({
     phase: "finished",
     outcome: "published",
     reviewUrl: "https://example.test/branch",
     delivery: { candidateCommit: commit, resultCommit: commit },
   });
-  const uncertain = await createAttempt(first.id, "review");
+  const uncertain = await createAttempt(f, first.id, "review");
   await uncertain.report({
     phase: "finished",
     outcome: "publish-failed",
@@ -465,7 +467,7 @@ it("retains attempt evidence and requirement versions for History and fresh plan
   const other = (
     await f.snapshot({ ...f.create, requestId: id(), projectId: f.other })
   ).goals.find((goal) => goal.projectId === f.other)!;
-  const privateRun = await createAttempt(other.id, "review");
+  const privateRun = await createAttempt(f, other.id, "review");
   await privateRun.report({
     phase: "finished",
     outcome: "published",
@@ -1310,7 +1312,8 @@ async function automaticFixture(db: Database) {
       leaseId,
       commit,
       proposal: selected && {
-        ...selected,
+        goalId: selected.goalId,
+        taskId: selected.taskId,
         question,
         rationale: "Work is waiting for review.",
         options: ["Review the prerequisite", "Keep the work paused"],
@@ -1678,7 +1681,13 @@ it("reserves one automatic turn and Decision across runners, with the blocker an
     claimResponse.status === 200 ? claimResponse : claims[1]!,
   );
   const [subject] = claim.subjects;
-  expect(claim.subjects).toEqual([{ goalId: blocker.id, taskId: task.id }]);
+  expect(claim.subjects).toMatchObject([
+    {
+      goalId: blocker.id,
+      taskId: task.id,
+      review: { kind: "blocker", taskId: task.id },
+    },
+  ]);
   expect(claim.goals.map((g) => g.title)).toEqual(
     expect.arrayContaining(["Find project files", "Improve navigation"]),
   );
@@ -1696,7 +1705,8 @@ it("reserves one automatic turn and Decision across runners, with the blocker an
     leaseId: claim.leaseId,
     commit,
     proposal: {
-      ...subject,
+      goalId: subject!.goalId,
+      taskId: subject!.taskId,
       question: "Review the prerequisite now?",
       rationale:
         "The search task failed checks and cannot run until the design is reviewed.",
@@ -1931,6 +1941,306 @@ it("counts turns on start, drops paused results and preserves manual planning", 
         .query("SELECT day FROM automatic_planning_turns ORDER BY day")
         .values(),
     ).toEqual([0, 1, 2].map((n) => [Math.floor(beforeMidnight / day) + n]));
+  } finally {
+    clock.mockRestore();
+  }
+});
+
+it("compares drafts with all saved answers and respects a deferral or current replacement", async () => {
+  using db = new Database(":memory:");
+  const f = await automaticFixture(db);
+  const g = (await f.snapshot(f.create)).goals[0]!;
+  for (let i = 0; i < 5; i++) {
+    await f.snapshot({
+      ...draftAnswer(await f.question(g.id)),
+      draftTask: false,
+    });
+  }
+  const { offer } = await proposeImplementation(f, g);
+  expect(offer.implementation?.directions).toHaveLength(5);
+  await f.toggle(true);
+  expect((await f.start()).status).toBe(204);
+  await f.snapshot({
+    ...draftAnswer(await f.question(g.id)),
+    draftTask: false,
+  });
+  const deferred = (
+    await f.snapshot({
+      action: "defer",
+      requestId: id(),
+      decisionId: offer.id,
+      revision: offer.revision,
+    })
+  ).decisions.find((d) => d.id === offer.id)!;
+  expect((await f.start()).status).toBe(204);
+  const clock = vi.spyOn(Date, "now").mockReturnValue(deferred.deferredUntil!);
+  try {
+    const turn = await f.decode(await f.start());
+    expect(turn.directions).toHaveLength(4);
+    expect(turn.subjects).toMatchObject([
+      {
+        goalId: g.id,
+        taskId: null,
+        review: {
+          kind: "stale",
+          decisionId: offer.id,
+          detail: expect.stringContaining("saved direction changed"),
+        },
+      },
+    ]);
+    // A replacement can land after the read-only turn starts.
+    await proposeImplementation(f, g);
+    expect((await f.finish(turn, turn.subjects[0])).status).toBe(409);
+    clock.mockReturnValue(deferred.deferredUntil! + day);
+    expect((await f.start()).status).toBe(204);
+    expect((await f.snapshot()).tasks).toEqual([]);
+  } finally {
+    clock.mockRestore();
+  }
+});
+
+it("prioritizes the stale proposal and cites its real title without changing it", async () => {
+  using db = new Database(":memory:");
+  const f = await automaticFixture(db);
+  const g = (await f.snapshot(f.create)).goals[0]!;
+  const prereq = await f.task("Verify the search index");
+  const { offer } = await proposeImplementation(f, g, [prereq.id]);
+  await f.edit(prereq.id, { title: "Review schema" });
+  await f.snapshot({ ...f.create, requestId: id(), title: "Other goal" });
+  await f.toggle(true);
+  const turn = await f.decode(await f.start());
+  expect(turn.subjects).toMatchObject([
+    {
+      goalId: g.id,
+      taskId: null,
+      review: {
+        kind: "stale",
+        detail: expect.stringContaining("prerequisite changed"),
+      },
+    },
+  ]);
+  expect((await f.finish(turn, turn.subjects[0])).status).toBe(204);
+  const state = await f.snapshot();
+  expect(state.decisions.find((d) => d.id === offer.id)).toEqual(offer);
+  expect(
+    state.decisions.find((d) => d.id === turn.requestId)?.sources,
+  ).toContain("Stale proposal · Include project files");
+  expect(state.tasks.map((t) => t.id)).toEqual([prereq.id]);
+});
+
+it("compares archived delivery against restored requirements beyond the sampled goal and drops changed proof", async () => {
+  using db = new Database(":memory:");
+  const f = await automaticFixture(db);
+  const requirements = Array.from(
+    { length: 10 },
+    (_, i) => "Search requirement " + (i + 1),
+  );
+  const g = (await f.snapshot({ ...f.create, requirements })).goals[0]!;
+  const { decision, task, report } = await createAttempt(f, g.id, "review");
+  expect(
+    (
+      await report({
+        phase: "finished",
+        outcome: "published",
+        reviewUrl: "https://example.test/branch",
+        delivery: {
+          summary: "Deduplicated links",
+          checks: [{ name: "Project search", result: "passed" }],
+          candidateCommit: commit,
+          resultCommit: commit,
+        },
+      })
+    ).status,
+  ).toBe("updated");
+  let current = (await f.snapshot()).goals[0]!;
+  for (const lines of [requirements.slice(0, 9), requirements]) {
+    current = (
+      await f.snapshot({
+        ...goal,
+        action: "updateGoal",
+        goalId: g.id,
+        revision: current.revision,
+        requestId: id(),
+        requirements: lines,
+        taskIds: [],
+      })
+    ).goals[0]!;
+  }
+  await f.snapshot({ ...f.create, requestId: id(), title: "Elsewhere" });
+  await f.toggle(true);
+  const turn = await f.decode(await f.start());
+  expect(
+    turn.goals.find((goal) => goal.id === g.id)?.requirements,
+  ).toHaveLength(8);
+  expect(turn.subjects).toMatchObject([
+    {
+      goalId: g.id,
+      taskId: null,
+      review: { kind: "evidence", decisionId: decision.id, taskId: task.id },
+    },
+  ]);
+  const detail = turn.subjects[0]!.review!.detail;
+  for (const text of [
+    "Search requirement 10",
+    "1 requirement.",
+    "Deduplicated links",
+    "branch-review",
+    "Project search",
+    commit,
+  ])
+    expect(detail).toContain(text);
+  expect(detail).not.toContain("Search requirement 9");
+  db.run(
+    "UPDATE decision_delivery_attempts SET evidence = json_set(evidence, '$.unresolvedRisks', json_array('Mobile untested')) WHERE decision_id = ?",
+    [decision.id],
+  );
+  expect((await f.finish(turn, turn.subjects[0])).status).toBe(409);
+  expect((await f.snapshot()).decisions).toHaveLength(1);
+});
+
+it("keeps repeated claim diagnostics out of the prompt and decline key", async () => {
+  using db = new Database(":memory:");
+  const f = await automaticFixture(db);
+  const g = (await f.snapshot(f.create)).goals[0]!;
+  const { approve } = await proposeImplementation(f, g);
+  const task = (await f.snapshot(approve)).tasks[0]!;
+  const now = Date.now();
+  const fail = (reference: string) =>
+    recordClaimFailure(
+      f.env.DB,
+      { kind: "oru", accountId: "owner" },
+      {
+        projectId: g.projectId,
+        taskId: task.id,
+        revision: task.revision!,
+        source: "assignment",
+        runId: id(),
+      },
+      { kind: "depth", reference },
+      Date.now(),
+    );
+  const reference = id();
+  await fail(reference);
+  await f.toggle(true);
+  const turn = await f.decode(await f.start());
+  expect(turn.subjects).toMatchObject([
+    {
+      goalId: g.id,
+      taskId: task.id,
+      review: {
+        kind: "blocker",
+        detail: expect.stringContaining("depth limit"),
+      },
+    },
+  ]);
+  expect(JSON.stringify(turn)).not.toContain(reference);
+  await fail(id());
+  expect((await f.finish(turn, turn.subjects[0])).status).toBe(204);
+  const d = (await f.snapshot()).decisions.find(
+    (d) => d.id === turn.requestId,
+  )!;
+  await f.snapshot({
+    action: "decline",
+    requestId: id(),
+    decisionId: d.id,
+    revision: d.revision,
+  });
+  const clock = vi.spyOn(Date, "now").mockReturnValue(now + day);
+  try {
+    await fail(id());
+    expect((await f.start(undefined, "b".repeat(40))).status).toBe(204);
+  } finally {
+    clock.mockRestore();
+  }
+});
+
+it("keeps an unconfirmed release visible after another task ships, even when unlinked", async () => {
+  using db = new Database(":memory:");
+  const f = await automaticFixture(db);
+  const g = (await f.snapshot(f.create)).goals[0]!;
+  const first = await createAttempt(f, g.id, "review");
+  expect(
+    (
+      await first.report({
+        phase: "finished",
+        outcome: "publish-failed",
+        reason: "No release confirmation.",
+        delivery: { candidateCommit: commit },
+      })
+    ).status,
+  ).toBe("updated");
+  const later = await createAttempt(f, g.id, "review");
+  expect(
+    (
+      await later.report({
+        phase: "finished",
+        outcome: "published",
+        reviewUrl: "https://example.test/branch",
+        delivery: { candidateCommit: commit, resultCommit: commit },
+      })
+    ).status,
+  ).toBe("updated");
+  const current = (await f.snapshot()).goals[0]!;
+  await f.snapshot({
+    ...goal,
+    action: "updateGoal",
+    goalId: g.id,
+    revision: current.revision,
+    requestId: id(),
+    taskIds: [],
+  });
+  await f.toggle(true);
+  const turn = await f.decode(await f.start());
+  expect(turn.subjects).toMatchObject([
+    {
+      goalId: g.id,
+      taskId: null,
+      review: {
+        kind: "evidence",
+        decisionId: first.decision.id,
+        detail: expect.stringContaining("release is unconfirmed"),
+      },
+    },
+  ]);
+  expect((await f.finish(turn, turn.subjects[0])).status).toBe(204);
+  expect((await f.finish(turn, turn.subjects[0])).status).toBe(204);
+});
+
+it("can still ask about a stale draft after a separate blocker on that goal is declined", async () => {
+  using db = new Database(":memory:");
+  const f = await automaticFixture(db);
+  const task = await f.task("Run checks");
+  const required = await f.task("Approve fixtures");
+  await setTaskDependency(f.env.DB, "owner", task.id, required.id, true);
+  const g = (await f.snapshot({ ...f.create, taskIds: [task.id] })).goals[0]!;
+  const { offer } = await proposeImplementation(f, g, [required.id]);
+  await f.edit(required.id, { title: "Select approved fixtures" });
+  await f.toggle(true);
+  const turn = await f.decode(await f.start());
+  expect(turn.subjects).toMatchObject([
+    { goalId: g.id, taskId: task.id, review: { kind: "blocker" } },
+  ]);
+  expect((await f.finish(turn, turn.subjects[0])).status).toBe(204);
+  const d = (await f.snapshot()).decisions.find(
+    (d) => d.id === turn.requestId,
+  )!;
+  await f.snapshot({
+    action: "decline",
+    requestId: id(),
+    decisionId: d.id,
+    revision: d.revision,
+  });
+  const clock = vi.spyOn(Date, "now").mockReturnValue(Date.now() + day);
+  try {
+    const next = await f.decode(await f.start());
+    expect(next.subjects).toMatchObject([
+      {
+        goalId: g.id,
+        taskId: null,
+        review: { kind: "stale", decisionId: offer.id },
+      },
+    ]);
+    expect((await f.finish(next, next.subjects[0])).status).toBe(204);
   } finally {
     clock.mockRestore();
   }

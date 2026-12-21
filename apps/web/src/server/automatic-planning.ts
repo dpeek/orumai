@@ -48,8 +48,11 @@ const canStart = `${available} AND EXISTS (
 ) AND EXISTS (SELECT 1 FROM planning_goals WHERE project_id = ?2)
 AND NOT EXISTS (SELECT 1 FROM automatic_planning_turns WHERE project_id = ?2
   AND (day = ?7 OR (started_at > ?8 AND outcome IS NULL AND settings_revision = s.revision)))`;
+// A null result applies to the entire snapshot. A declined proposal only
+// settles its own subject. Other problems can still warrant a later turn.
 const unevaluated = `NOT EXISTS (SELECT 1 FROM automatic_planning_turns t
-  WHERE t.project_id = ?2 AND t.commit_sha = ?9 AND t.evidence = e.snapshot AND t.outcome = 'completed')`;
+  WHERE t.project_id = ?2 AND t.commit_sha = ?9 AND t.evidence = e.snapshot AND t.outcome = 'completed'
+    AND t.subject_id IS NULL)`;
 const declined = (subject: string, evidence: string) => `EXISTS (
   SELECT 1 FROM automatic_planning_turns previous
   JOIN planning_history h ON h.decision_id = previous.request_id AND h.action = 'decline'
@@ -62,22 +65,22 @@ async function eligibleSubjects(
   projectId: string,
   evidence: AutomaticEvidence,
 ) {
-  const rows = await db
+  const subjects = automaticSubjects(evidence);
+  if (!subjects.length) return [];
+  const declinedRows = await db
     .prepare(
-      `SELECT DISTINCT turn.subject_id AS id, turn.subject_evidence AS evidence
-    FROM automatic_planning_turns turn WHERE turn.project_id = ? AND turn.subject_id IS NOT NULL
-      AND EXISTS (SELECT 1 FROM planning_history h WHERE h.decision_id = turn.request_id AND h.action = 'decline')`,
+      `SELECT CAST(candidate.key AS INTEGER) AS idx FROM json_each(?1) candidate
+      WHERE ${declined("json_extract(candidate.value,'$.key')", "json_extract(candidate.value,'$.evidence')")}`,
     )
-    .bind(projectId)
-    .all<{ id: string; evidence: string }>();
-  const remaining = automaticSubjects(evidence).filter(
-    (s) =>
-      !rows.results.some(
-        (row) => row.id === s.key && row.evidence === s.evidence,
-      ),
-  );
-  const blockers = remaining.filter((s) => s.taskId !== null);
-  return blockers.length ? blockers : remaining;
+    .bind(
+      JSON.stringify(subjects.map(({ key, evidence }) => ({ key, evidence }))),
+      projectId,
+    )
+    .all<{ idx: number }>();
+  const skipped = new Set(declinedRows.results.map((r) => r.idx));
+  const remaining = subjects.filter((_, index) => !skipped.has(index));
+  const priority = Math.min(...remaining.map((s) => s.priority));
+  return remaining.filter((s) => s.priority === priority);
 }
 
 type Check = Extract<AutomaticPlanningRequest, { action: "check" | "start" }>;
@@ -175,7 +178,11 @@ export async function startAutomaticPlanning(
         goals: evidence.goals,
         directions: evidence.directions,
         tasks: evidence.tasks,
-        subjects: subjects.map(({ goalId, taskId }) => ({ goalId, taskId })),
+        subjects: subjects.map(({ goalId, taskId, review }) => ({
+          goalId,
+          taskId,
+          ...(review ? { review } : {}),
+        })),
       }
     : null;
 }
@@ -188,7 +195,7 @@ export async function finishAutomaticPlanning(
   const { requestId, leaseId } = input;
   const turn = await db
     .prepare(
-      `SELECT project_id AS projectId, evidence, commit_sha AS "commit", outcome
+      `SELECT project_id AS projectId, evidence, commit_sha AS "commit", outcome, subject_id AS subjectId
     FROM automatic_planning_turns WHERE request_id = ? AND lease_id = ? AND token_id = ?`,
     )
     .bind(requestId, leaseId, tokenId)
@@ -197,6 +204,7 @@ export async function finishAutomaticPlanning(
       evidence: string;
       commit: string;
       outcome: string | null;
+      subjectId: string | null;
     }>();
   if (!turn || (input.action === "finish" && turn.commit !== input.commit))
     return false;
@@ -235,7 +243,7 @@ export async function finishAutomaticPlanning(
   const subject =
     draft &&
     (turn.outcome === "completed"
-      ? automaticSubjects(evidence)
+      ? automaticSubjects(evidence).filter((s) => s.key === turn.subjectId)
       : await eligibleSubjects(db, turn.projectId, evidence)
     ).find((s) => s.goalId === draft.goalId && s.taskId === draft.taskId);
   if (draft && !subject) return false;
@@ -260,6 +268,13 @@ export async function finishAutomaticPlanning(
           .filter((t) => t.status !== "completed")
           .slice(0, 2)
           .map((t) => `Prerequisite · ${t.title} (${t.status})`) ?? []),
+        ...(subject.review && subject.review.kind !== "blocker"
+          ? [
+              `${subject.review.kind === "stale" ? "Stale proposal" : "Delivery evidence"} · ${subject.review.title}`
+                .slice(0, 300)
+                .trimEnd(),
+            ]
+          : []),
         ...(direction
           ? [`Saved direction · ${direction.question}`.slice(0, 300).trimEnd()]
           : []),

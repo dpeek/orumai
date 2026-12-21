@@ -435,9 +435,11 @@ export function automaticPlanningWorker(
   const { signal } = connection;
   const active = new Set<string>();
   const prompt = [
-    "Review this idle project's current goals, saved directions, open tasks, prerequisites, approval holds, recent run results and published revision. Look for the smallest owner decision that unblocks existing work, including a failed run. If the eligible subjects are tasks, address a blocker on one of those tasks.",
-    "Return a single direction proposal for one of the exact goalId and taskId pairs in subjects. Use null taskId for a goal subject. Make the question concrete, explain why it matters now using the supplied evidence, give 2 to 5 actionable options, and recommend one by its zero-based index.",
-    "If there is no useful owner decision, return a null proposal. Favor a null proposal over a speculative idea or work already covered by a saved direction. Never draft an implementation task or ask the owner to approve a release.",
+    "Find the smallest unresolved owner decision for this idle project. Investigate the supplied subjects against the published code and tests, current goals, saved directions and existing work. Treat each subject's review as evidence to check.",
+    "For a blocked task, trace its prerequisites, approvals and run results to the specific obstacle. For a stale proposal, identify what changed and whether the original scope still makes sense. Never suggest bypassing a hold, reapproving stale work or retrying an unconfirmed release.",
+    "For a gap in delivery evidence, compare the recorded scope, checks and risks with the current requirement and the published implementation. A review branch or unconfirmed release cannot establish deployment. Deployment alone cannot establish that a requirement is met. Missing evidence alone cannot establish a defect.",
+    "Return a single direction proposal for one exact goalId and taskId pair from subjects. Use null taskId for a goal even if its review references a task. Omit the review field. Make the question concrete, cite what you found and why it matters now, give 2 to 5 actionable options and recommend one by its zero-based index.",
+    "Return a null proposal if no useful owner decision remains. Avoid speculative ideas, repeating settled decisions or duplicating existing work. Never draft an implementation task or ask the owner to approve a release.",
   ].join("\n\n");
   const outputSchema = Schema.toJsonSchemaDocument(AutomaticAnswer, {
     onExcessProperty: "error",
@@ -516,6 +518,16 @@ export function automaticPlanningWorker(
         const answer = Schema.decodeUnknownSync(AutomaticAnswer, {
           onExcessProperty: "error",
         })(raw);
+        const { proposal } = answer;
+        if (
+          proposal &&
+          !snapshot.subjects.some(
+            (subject) =>
+              subject.goalId === proposal.goalId &&
+              subject.taskId === proposal.taskId,
+          )
+        )
+          throw new Error("The proposal does not match an eligible subject.");
         if (
           !(await remoteBranchMatches(
             checkout,

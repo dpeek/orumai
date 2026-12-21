@@ -67,6 +67,33 @@ const linkedTask = (project: string) => `EXISTS (
 const linkedTaskIds = `(SELECT json_group_array(selected.value)
   FROM json_each(g.fields, '$.taskIds') selected WHERE ${linkedTask("g.project_id")})`;
 
+// Compare with the complete project at both review and approval. A sampled
+// planning context can omit prerequisites or older answers.
+export const draftIssue = (repository: string, branch: string) => `CASE
+  WHEN d.commit_sha IS NULL THEN 'source'
+  WHEN json_extract(d.implementation, '$.repositoryUrl') IS NOT ${repository}
+    OR json_extract(d.implementation, '$.baseBranch') IS NOT ${branch} THEN 'target'
+  WHEN json_array_length(${linkedTaskIds}) >= ${goalTaskLimit} THEN 'limit'
+  WHEN json_extract(d.implementation, '$.goalRevision') IS NOT g.revision THEN 'goal'
+  WHEN json_array_length(d.implementation, '$.directions') IS NOT (
+    SELECT count(*) FROM decisions a WHERE a.goal_id = g.id
+      AND a.status = 'answered' AND a.implementation IS NULL)
+    OR NOT (${currentDirections}) THEN 'directions'
+  WHEN EXISTS (
+    SELECT 1 FROM json_each(d.implementation, '$.prerequisites') ref
+    WHERE NOT EXISTS (
+      SELECT 1 FROM tasks t JOIN items i ON i.account_id = t.account_id AND i.id = t.item_id
+      JOIN workspace_tasks w ON w.workspace_id = (${initialWorkspace}) AND w.item_id = t.item_id
+      JOIN workspace_items m ON m.workspace_id = w.workspace_id AND m.id = w.item_id
+      WHERE t.account_id = ?1 AND i.kind = 'task' AND m.kind = 'task'
+        AND t.project_id = ?2 AND w.project_id = ?2 AND w.status = t.status
+        AND t.item_id = json_extract(ref.value, '$.id')
+        AND i.revision = json_extract(ref.value, '$.revision') AND m.revision = i.revision
+        AND i.title = json_extract(ref.value, '$.title') AND m.title = i.title
+    )
+  ) THEN 'prerequisites'
+END`;
+
 type TaskRow = Omit<
   DecisionsSnapshot["tasks"][number],
   "latestRun" | "hold" | "claimFailure"
@@ -182,9 +209,13 @@ export async function readDecisions(
                 (p.repositoryUrl <> j.repository_url OR p.baseBranch <> j.base_branch) AS changed
              FROM planning_jobs j JOIN projects p ON p.id = j.project_id
              WHERE j.status IN ('queued','active','failed') ORDER BY j.created_at, j.request_id`),
-            query(`SELECT t.project_id AS projectId, i.id, i.title, t.status, i.revision,
-                CASE WHEN approval.task_id IS NOT NULL AND t.status = 'not-started' THEN
-                  CASE WHEN approval.task_revision <> i.revision OR NOT (${taskApprovalMatches}) THEN 'approval'
+            query(`, linked_tasks AS MATERIALIZED (
+                SELECT g.project_id, linked.value AS id FROM goals g, json_each(g.fields, '$.taskIds') linked
+                GROUP BY g.project_id, linked.value
+              )
+              SELECT t.project_id AS projectId, i.id, i.title, t.status, i.revision,
+                CASE WHEN (approval.task_id IS NOT NULL OR linked.id IS NOT NULL) AND t.status = 'not-started' THEN
+                  CASE WHEN approval.task_id IS NOT NULL AND (approval.task_revision <> i.revision OR NOT (${taskApprovalMatches})) THEN 'approval'
                     WHEN NOT (${runnerTaskIsUnblocked}) THEN 'prerequisites'
                   END
                 END AS hold,
@@ -194,12 +225,13 @@ export async function readDecisions(
                 ${latestRunExpression} AS latestRun
              FROM workspace_tasks t JOIN projects p ON p.id = t.project_id
              JOIN workspace_items i ON i.workspace_id = t.workspace_id AND i.id = t.item_id AND i.kind = 'task'
+             LEFT JOIN linked_tasks linked ON linked.id = t.item_id AND linked.project_id = p.id
              LEFT JOIN task_approvals approval ON approval.task_id = t.item_id AND approval.project_id = p.id
              LEFT JOIN task_claim_failures f ON f.task_id = approval.task_id AND f.account_id = ?1
                AND f.revision = i.revision AND t.status = 'not-started'
                AND (f.kind = 'depth' OR f.attempts >= 3)
              LEFT JOIN workspace_task_runs r ON r.workspace_id = t.workspace_id AND r.task_id = t.item_id
-               AND approval.task_id IS NOT NULL
+               AND (approval.task_id IS NOT NULL OR linked.id IS NOT NULL)
              WHERE t.workspace_id = (${initialWorkspace}) AND ${validItemId("i.id")}
              ORDER BY i.updated_at DESC, i.id`),
             query(`SELECT p.id AS projectId, coalesce(s.enabled, 0) AS enabled, s.revision
@@ -428,28 +460,7 @@ async function approveTask(
         SELECT 1 FROM decisions d JOIN planning_goals g ON d.goal_id = g.id
         WHERE d.id = ?6 AND g.project_id = ?2 AND d.revision = ?
           AND (d.status = 'open' OR (d.status = 'deferred' AND d.deferred_until <= ?9))
-          AND d.implementation = ? AND d.commit_sha IS NOT NULL
-          AND json_extract(d.implementation, '$.repositoryUrl') = ?3
-          AND json_extract(d.implementation, '$.baseBranch') = ?4
-          AND json_extract(d.implementation, '$.goalRevision') = g.revision
-          AND json_array_length(${linkedTaskIds}) < ${goalTaskLimit}
-          AND json_array_length(d.implementation, '$.directions') = (
-            SELECT count(*) FROM decisions a WHERE a.goal_id = g.id
-              AND a.status = 'answered' AND a.implementation IS NULL)
-          AND ${currentDirections}
-          AND NOT EXISTS (
-            SELECT 1 FROM json_each(d.implementation, '$.prerequisites') ref
-            WHERE NOT EXISTS (
-              SELECT 1 FROM tasks t JOIN items i ON i.account_id = t.account_id AND i.id = t.item_id
-              JOIN workspace_tasks w ON w.workspace_id = (${initialWorkspace}) AND w.item_id = t.item_id
-              JOIN workspace_items m ON m.workspace_id = w.workspace_id AND m.id = w.item_id
-              WHERE t.account_id = ?1 AND i.kind = 'task' AND m.kind = 'task'
-                AND t.project_id = ?2 AND w.project_id = ?2 AND w.status = t.status
-                AND t.item_id = json_extract(ref.value, '$.id')
-                AND i.revision = json_extract(ref.value, '$.revision') AND m.revision = i.revision
-                AND i.title = json_extract(ref.value, '$.title') AND m.title = i.title
-            )
-          )
+          AND d.implementation = ? AND (${draftIssue("?3", "?4")}) IS NULL
       ) AND ${privateWorkspace.sql}`,
       cmd.revision,
       row.implementation,

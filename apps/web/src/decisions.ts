@@ -15,6 +15,13 @@ import {
 import { DecisionTab, DecisionsRoute } from "./decisions-route.ts";
 import { itemsAccountHeader } from "./item-sync-contract.ts";
 import { ItemId } from "./items-contract.ts";
+import {
+  approvalIssue,
+  effectiveStatus,
+  proposalLimit,
+} from "./backlog-review.ts";
+
+export { approvalIssue, effectiveStatus, proposalLimit };
 
 const GoalDraft = Schema.Struct({
   id: Schema.NullOr(ItemId),
@@ -145,10 +152,6 @@ export const Message = UiSchema.TaggedEnum({
 export type Message = typeof Message.Type;
 type Result = ReturnWithOutMessage<Model, Message, "SessionExpired">;
 
-export const effectiveStatus = (d: Decision, now: number) =>
-  d.status === "deferred" && d.deferredUntil !== null && d.deferredUntil <= now
-    ? "open"
-    : d.status;
 const included = (model: Model, id: string) =>
   !model.projectIds.length || model.projectIds.includes(id);
 const conflictNotice =
@@ -245,11 +248,6 @@ export const selectedGoal = (m: Model) => {
   return m.data?.goals.find((g) => g.id === goalId);
 };
 
-export const proposalLimit = (goal: Goal) =>
-  goal.taskIds.length >= goalTaskLimit
-    ? "Unlink a task in Edit goal, then ask Oru for a new proposal."
-    : null;
-
 export const canDraftTaskAfterAnswer = (model: Model) => {
   const { data } = model;
   const decision = selectedDecision(model);
@@ -277,52 +275,6 @@ export const canDraftTaskAfterAnswer = (model: Model) => {
 };
 export const draftTaskAfterAnswer = (model: Model) =>
   model.draftTask !== false && canDraftTaskAfterAnswer(model);
-
-// Explain drift before the owner clicks. The Worker checks again when it
-// accepts the approval. Labels and the selected filters confer no authority.
-export function approvalIssue(data: DecisionsSnapshot, d: Decision) {
-  const proposal = d.implementation;
-  if (!proposal || !d.commit) return "The proposal has no verified source.";
-  const project = data.projects.find((p) => p.id === d.projectId);
-  if (
-    proposal.repositoryUrl !== project?.repositoryUrl ||
-    proposal.baseBranch !== project.baseBranch
-  )
-    return "The repository or base branch changed.";
-  const goal = data.goals.find(
-    (g) => g.id === d.goalId && g.projectId === d.projectId,
-  );
-  const limit = goal && proposalLimit(goal);
-  if (limit) return limit;
-  if (goal?.revision !== proposal.goalRevision) return "The goal changed.";
-  const answers = data.decisions.filter(
-    (item) =>
-      item.goalId === goal.id &&
-      !item.implementation &&
-      item.status === "answered",
-  );
-  if (
-    answers.length !== proposal.directions.length ||
-    proposal.directions.some(
-      ({ id, revision }) =>
-        !answers.some((item) => item.id === id && item.revision === revision),
-    )
-  )
-    return "A saved direction changed.";
-  if (
-    proposal.prerequisites.some(
-      ({ id, revision }) =>
-        !data.tasks.some(
-          (task) =>
-            task.projectId === d.projectId &&
-            task.id === id &&
-            task.revision === revision,
-        ),
-    )
-  )
-    return "A prerequisite changed or left the project.";
-  return null;
-}
 
 const selection = (m: Model, id: string | null, detailOpen: boolean): Model => {
   const rows = m.tab === "plan" ? visibleGoals(m) : visibleDecisions(m);
