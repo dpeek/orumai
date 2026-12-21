@@ -2171,6 +2171,45 @@ it("composes from current assigned senders and files copies for the selected mai
       })
     ).status,
   ).toBe(200);
+  const scoped = (
+    cookie: string,
+    box: string,
+    from: string,
+    sourceId = original,
+    threaded = true,
+  ) =>
+    api(cookie, mailboxUrl(inboxSendPath, box), "POST", {
+      ...draft,
+      from,
+      sourceId,
+      ...(threaded && { replyToId: sourceId }),
+    });
+  const sends = send.mock.calls.length;
+  expect((await scoped(first.cookie, mainBox, alias)).status).toBe(404);
+  expect((await scoped(first.cookie, aliasBox, main)).status).toBe(409);
+  expect((await scoped(reader.cookie, aliasBox, alias)).status).toBe(409);
+  expect(
+    (await scoped(first.cookie, aliasBox, alias, original, false)).status,
+  ).toBe(403);
+  expect((await scoped(owner, aliasBox, alias, hidden, false)).status).toBe(
+    404,
+  );
+  duringLimit = () => setDeleted.run(1, aliasBox, original);
+  expect((await scoped(first.cookie, aliasBox, alias)).status).toBe(404);
+  duringLimit = undefined;
+  setDeleted.run(0, aliasBox, original);
+  expect(send).toHaveBeenCalledTimes(sends);
+  expect((await scoped(first.cookie, aliasBox, alias)).status).toBe(204);
+  expect(send).toHaveBeenLastCalledWith({
+    ...draft,
+    from: alias,
+    headers: { "In-Reply-To": messageId, References: messageId },
+  });
+  const forward = await scoped(owner, aliasBox, alias, original, false);
+  expect(forward.status).toBe(204);
+  expect(forward.headers.get(sentMailboxHeader)).toBe(aliasBox);
+  expect(send).toHaveBeenLastCalledWith({ ...draft, from: alias });
+
   const ownerReply = await api(owner, inboxSendPath, "POST", {
     ...draft,
     replyToId: original,

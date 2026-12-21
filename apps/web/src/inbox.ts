@@ -1,5 +1,5 @@
 import { matchMessage } from "@orumai/ui/match-message";
-import { mailboxUrl } from "./mail-settings-contract.ts";
+import { defaultMailboxId, mailboxUrl } from "./mail-settings-contract.ts";
 import { MailboxId } from "@orumai/core/mail-import";
 import { mailFetch, selectedMailbox } from "./mailbox-client.ts";
 import {
@@ -40,7 +40,6 @@ import {
   type ConversationSummary,
   type ConversationMessage,
   conversationsApiPath,
-  inboxComposeLimits,
   inboxInvitationApi,
   InboxEntry,
   InboxMessageId,
@@ -64,7 +63,6 @@ import {
   noiseApiPath,
   trashApiPath,
   TrashedConversation,
-  replySubject,
   SentEntry,
   sentApiPath,
   SentMessageId,
@@ -74,7 +72,6 @@ import {
   senderRuleApiPath,
   supportsMailFilters,
 } from "./inbox-contract.ts";
-import { normalizePersonEmail } from "./people-contract.ts";
 import {
   isWorkspaceSplit,
   readWorkspaceLayout,
@@ -350,9 +347,6 @@ export const Message = MessageSchema.TaggedEnum({
     suggestedDomain: Schema.optionalKey(Schema.String),
     canLinkSender: Schema.optionalKey(Schema.Boolean),
   },
-  RequestedReply: {},
-  RequestedReplyAll: {},
-  RequestedForward: {},
   RequestedMessageDelete: { id: MailMessageId },
   DeletedEntry: {
     id: MailMessageId,
@@ -519,37 +513,6 @@ const foldCompose = Update.foldChild({
 
 export const composeSender = (model: Model) =>
   model.readOnly ? model.senders[0] : (model.sender ?? model.list?.sender);
-
-export const ownerComposeSender = (model: Model) =>
-  !model.readOnly && composeSender(model);
-
-export const replyTarget = (model: Model) => {
-  const { active, entry } = model;
-  if (
-    model.folder === "trash" ||
-    !entry ||
-    entry.id !== active?.id ||
-    !("receivedAt" in entry) ||
-    !entry.reply
-  )
-    return null;
-  const delivery = normalizePersonEmail(entry.reply.deliveryAddress ?? "");
-  if (!model.readOnly)
-    return ownerComposeSender(model)
-      ? { entry, reply: entry.reply, from: delivery || null }
-      : null;
-  const mailboxId = entry.mailboxId;
-  if (!mailboxId) return null;
-  const senders = Compose.replySenders(model.senderIdentities, mailboxId);
-  return senders.length
-    ? {
-        entry,
-        reply: entry.reply,
-        from: senders.includes(delivery) ? delivery : null,
-        mailboxId,
-      }
-    : null;
-};
 
 export const toQuickReplyMessage = (message: typeof QuickReply.Message.Type) =>
   message._tag === "SessionExpired"
@@ -1139,6 +1102,13 @@ export const messageToolOptions = (
   const trash = model.folder === "trash";
   return {
     target: { ...active, mailboxId, trash },
+    ...(!trash &&
+      Compose.messageAuthoring(
+        entry,
+        mailboxId ?? defaultMailboxId,
+        model.readOnly,
+        model.senderIdentities,
+      )),
     unread: !trash && "receivedAt" in entry ? entryUnread(model) : undefined,
     readPending: Boolean(model.readRequests[active.id]),
     canDelete: canDeleteMessage(model, mailboxId),
@@ -1169,6 +1139,20 @@ const updateMessageTools = (
   };
   const { id, mailboxId } = options.target;
   switch (result.action) {
+    case "reply":
+    case "reply-all":
+    case "forward": {
+      const opened = Compose.openMessage(result.action, model.entry, {
+        mailboxId: mailboxId ?? defaultMailboxId,
+        readOnly: model.readOnly,
+        triggerId: Tools.composeTrigger(
+          model.messageTools,
+          options.target,
+          result.action,
+        ),
+      });
+      return opened ? foldCompose(next, opened) : { model: next };
+    }
     case "delete":
       return transition(next, Message.RequestedMessageDelete({ id }));
     case "toggleUnread":
@@ -1618,49 +1602,6 @@ const restartOverlappingReads = (result: Update.Return<Model, Message>) => {
   return result;
 };
 
-const quoteMessage = (entry: typeof MailEntry.Type) => {
-  const body = entry.text.trimEnd();
-  if (!body) return "";
-  const quote = body.replace(/\r\n?/gu, "\n").replace(/^/gmu, "> ");
-  const limit = Math.floor(inboxComposeLimits.text / 2);
-  const clipped = quote.slice(0, limit).replace(/[\uD800-\uDBFF]$/u, "");
-  const from =
-    (entry.people?.sender?.address || entry.from)
-      .replace(/\s+/gu, " ")
-      .trim()
-      .slice(0, 300)
-      .replace(/[\uD800-\uDBFF]$/u, "") || "The sender";
-  const truncated = quote.length > limit || entry.preview === "truncated";
-  return `\n\n${from} wrote:\n${clipped}${truncated ? "\n> [Original message truncated]" : ""}`;
-};
-
-const openReply = (model: Model, all: boolean) => {
-  const target = replyTarget(model);
-  if (!target) return { model };
-  const { entry, reply, from, mailboxId } = target;
-  return foldCompose(
-    model,
-    Compose.Message.OpenedReply({
-      from,
-      scope: model.mailboxId,
-      reply: {
-        originalId: entry.id,
-        threaded: reply.threaded,
-        subject: replySubject(entry.subject),
-        text: quoteMessage(entry),
-        ...(mailboxId ? { mailboxId } : {}),
-        ...(all
-          ? {
-              mode: "reply-all",
-              to: reply.allTo || reply.cc || "",
-              cc: reply.allTo ? (reply.cc ?? "") : "",
-            }
-          : { to: reply.to }),
-      },
-    }),
-  );
-};
-
 export const toConversationMenuMessage = (
   message: typeof DropdownMenu.Message.Type,
 ) => Message.GotConversationMenuMessage({ message });
@@ -2080,19 +2021,19 @@ const transition = (model: Model, message: Message): Result =>
     },
     GotComposeMessage: ({ message }) => {
       const result = foldCompose(model, message);
-      if (
-        model.readOnly &&
-        ((message._tag === "LoadedSenders" &&
+      const trackedSenders =
+        (message._tag === "LoadedSenders" &&
           message.request === model.compose.loadingSenders) ||
-          (message._tag === "SenderUnavailable" &&
-            message.request === model.compose.request))
-      )
+        (message._tag === "SenderUnavailable" &&
+          message.request === model.compose.request);
+      if (trackedSenders)
         return {
           ...result,
           model: {
             ...result.model,
             senders: message.senders,
-            senderIdentities: message.senderIdentities,
+            senderIdentities:
+              message.senderIdentities ?? model.senderIdentities,
           },
         };
       if (
@@ -2106,17 +2047,24 @@ const transition = (model: Model, message: Message): Result =>
         });
       if (message._tag !== "Sent" || model.compose.request !== message.request)
         return result;
-      const original = model.compose.reply?.originalId;
-      const showReply = Boolean(
-        original &&
-        (original === model.selected ||
-          model.thread?.messages.some(({ id }) => id === original)),
-      );
-      return sent(
-        afterSend(result, message, showReply),
-        "mail-compose",
-        message,
-      );
+      const reply = model.compose.reply;
+      const related =
+        reply &&
+        !reply.searchAnchor &&
+        (reply.originalId === model.selected ||
+          reply.originalId === model.active?.id ||
+          model.thread?.messages.some(({ id }) => id === reply.originalId)) &&
+        (messageMailbox(model, reply.originalId) ?? defaultMailboxId) ===
+          reply.mailboxId;
+      const refreshed = reply?.searchAnchor
+        ? withUnread(result)
+        : Update.combine(result.model, [
+            () => result,
+            refreshList,
+            ...(related ? [refreshThread] : []),
+            refreshUnread,
+          ]);
+      return sent(refreshed, "mail-compose", message);
     },
     GotQuickReplyMessage: ({ message }) => {
       if (model.readOnly) return { model };
@@ -2310,34 +2258,6 @@ const transition = (model: Model, message: Message): Result =>
         : { model };
     },
     RequestedPerson: () => ({ model }),
-    RequestedReply: () => openReply(model, false),
-    RequestedReplyAll: () => openReply(model, true),
-    RequestedForward: () => {
-      const entry = model.entry;
-      if (!ownerComposeSender(model) || !entry) return { model };
-      const subject = /^fwd?:/iu.test(entry.subject)
-        ? entry.subject
-        : `Fwd: ${entry.subject}`;
-      return foldCompose(
-        model,
-        Compose.Message.OpenedReply({
-          from: null,
-          scope: model.mailboxId,
-          reply: {
-            originalId: entry.id,
-            mode: "forward",
-            threaded: false,
-            to: "",
-            subject: subject
-              .replace(/[\p{Cc}\p{Zl}\p{Zp}]+/gu, " ")
-              .slice(0, inboxComposeLimits.subject)
-              .replace(/[\uD800-\uDBFF]$/u, ""),
-            text: `\n\n---------- Forwarded message ----------\nFrom: ${entry.from}\nTo: ${entry.to}\nSubject: ${entry.subject}\nDate: ${new Date("receivedAt" in entry ? entry.receivedAt : entry.sentAt).toISOString()}${quoteMessage(entry)}`,
-            forwarded: entry.attachments ?? [],
-          },
-        }),
-      );
-    },
     RequestedMessageDelete: ({ id }) => {
       const { active, entry } = model;
       const mailboxId = messageMailbox(model, id);

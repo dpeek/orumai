@@ -5,7 +5,6 @@ import {
   messageTools,
   messageToolFeedback,
 } from "./inbox-message-tools-view.ts";
-import * as Compose from "./inbox-compose.ts";
 import {
   type ConversationMessage,
   InboxEntry,
@@ -98,8 +97,6 @@ export const Reader = Schema.Struct({
   composeReplyId: Inbox.Model.fields.selected,
   toolOptions: Schema.NullOr(Tools.ViewOptions),
   indexing: Schema.Boolean,
-  canReply: Schema.Boolean,
-  canForward: Schema.Boolean,
 });
 type Reader = typeof Reader.Type;
 
@@ -123,60 +120,7 @@ export const readerProjection = (model: Inbox.Model): Reader => ({
   senders: model.senders,
   composeReplyId: model.compose.reply?.originalId ?? null,
   indexing: model.list?.indexing ?? false,
-  canReply: Inbox.replyTarget(model) !== null,
-  canForward: Boolean(
-    Inbox.ownerComposeSender(model) &&
-    model.entry &&
-    model.entry.id === model.active?.id,
-  ),
 });
-
-const composeTools = (model: Reader, h: H) => {
-  const compose = (
-    mode: Parameters<typeof Compose.composeTriggerId>[0],
-    label: string,
-    paths: readonly string[],
-    message: Inbox.Message,
-  ) =>
-    button(h, { variant: "ghost", size: "icon-sm", onPress: interact(message) })
-      .attrs({
-        id: Compose.composeTriggerId(mode),
-        title: label,
-        "aria-label": label,
-        "aria-haspopup": "dialog",
-        "aria-controls": Compose.dialogId,
-      })
-      .children(outlineIcon(h, paths));
-
-  return [
-    ...(model.canReply
-      ? [
-          compose(
-            "reply",
-            "Reply",
-            ["m10 7-5 5 5 5", "M5 12h9a5 5 0 0 1 5 5v2"],
-            Message.RequestedReply(),
-          ),
-          compose(
-            "reply-all",
-            "Reply all",
-            ["M7 7l-5 5 5 5", "m12 7-5 5 5 5", "M7 12h9a5 5 0 0 1 5 5v2"],
-            Message.RequestedReplyAll(),
-          ),
-        ]
-      : []),
-    ...(model.folder !== "trash" && model.canForward
-      ? [
-          compose(
-            "forward",
-            "Forward",
-            ["m14 7 5 5-5 5", "M19 12h-9a5 5 0 0 0-5 5v2"],
-            Message.RequestedForward(),
-          ),
-        ]
-      : []),
-  ];
-};
 
 const invitationDateFormat = new Intl.DateTimeFormat(undefined, {
   dateStyle: "medium",
@@ -572,15 +516,7 @@ export const readerView = (model: Reader, h: H) => {
             : []),
           entryContent(model, h),
         ],
-        actions:
-          options &&
-          messageTools(
-            model.messageTools,
-            options,
-            emit,
-            h,
-            composeTools(model, h),
-          ),
+        actions: options && messageTools(model.messageTools, options, emit, h),
       },
       sender: ({ id, folder, people }, address) => {
         const person = profiles.get(normalizePersonEmail(address));

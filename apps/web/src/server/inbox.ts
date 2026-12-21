@@ -171,6 +171,8 @@ type Sending = {
   storeFor: (id: string) => Parameters<typeof sendDraft>[1];
   defaultFrom?: string | undefined;
   sharedReplyStore?: (id: string) => Promise<InboxEnv | null>;
+  sourceStore?: InboxEnv;
+  includeSenderIdentities?: boolean;
 };
 type InboxView = {
   stores: readonly InboxEnv[];
@@ -571,10 +573,13 @@ const isJsonRequest = Effect.map(
     "application/json",
 );
 
-const senderUnavailable = (env: InboxEnv, senders: Sending["senders"]) =>
+const senderUnavailable = (sending: Sending, senders: Sending["senders"]) =>
   HttpServerResponse.schemaJson(SenderUnavailable)(
     {
-      ...webSenderCapabilities(senders, Boolean(env.DB.readerAccount)),
+      ...webSenderCapabilities(
+        senders,
+        Boolean(sending.includeSenderIdentities),
+      ),
       error: "This sender is unavailable. Choose another From address.",
     },
     { status: 409, headers: privateHeaders },
@@ -592,6 +597,15 @@ const visibleSharedOriginal = async (
     : null;
 };
 
+const visibleSource = async (env: InboxEnv, id: string) =>
+  (await canAccessMailbox(env.DB)) &&
+  !(await hiddenMail(env.DB, id)) &&
+  Boolean(
+    await (isSentMessageId(id) ? env.SENT_MESSAGES : env.INBOX_MESSAGES).head(
+      id,
+    ),
+  );
+
 const deliverMail = Effect.fnUntraced(function* (
   env: InboxEnv,
   defer: (work: Promise<unknown>) => void,
@@ -601,40 +615,53 @@ const deliverMail = Effect.fnUntraced(function* (
   reply: SentReply | undefined,
   completeThrough?: string,
   completionStore: InboxEnv & { anchorId?: string } = env,
+  sourceId?: string,
 ) {
   const body = prepareMailBody(message);
   if (!body)
     return yield* jsonError(400, "Enter a message within the form limits.");
   const resolve = (senders: Sending["senders"]) =>
-    senders.find(({ address }) => address === from);
+    senders.find(
+      ({ address, mailboxId }) =>
+        address === from && (!sourceId || mailboxId === env.DB.mailboxId),
+    );
   const eligible = resolve(sending.senders);
   const sender =
     eligible && inboxSender({ ...env, INBOX_EMAIL_FROM: eligible.address });
-  if (!sender) return yield* senderUnavailable(env, sending.senders);
+  if (!sender) return yield* senderUnavailable(sending, sending.senders);
   if (
     !(yield* Effect.tryPromise(() =>
       sender.limit.limit({ key: env.accountId ?? ownerId }),
     )).success
   )
     return yield* sendRateLimit();
-  const sharedReply = reply && sending.sharedReplyStore;
+  const sharedReply = !sourceId && reply && sending.sharedReplyStore;
   const original = sharedReply
     ? yield* Effect.tryPromise(() =>
         visibleSharedOriginal(sharedReply, reply.originalId),
       )
     : undefined;
+  if (
+    sourceId &&
+    !(yield* Effect.tryPromise(() => visibleSource(env, sourceId)))
+  )
+    return yield* notFound();
+  if (
+    !sourceId &&
+    reply &&
+    !(yield* Effect.tryPromise(() => canAccessMailbox(env.DB)))
+  )
+    return yield* notFound();
   const current = yield* Effect.tryPromise(sending.loadSenders);
   const selected = resolve(current);
-  if (!selected) return yield* senderUnavailable(env, current);
-  if (reply && !(yield* Effect.tryPromise(() => canAccessMailbox(env.DB))))
-    return yield* notFound();
+  if (!selected) return yield* senderUnavailable(sending, current);
   if (sharedReply) {
     if (!original) return yield* notFound();
     if (
       selected.mailboxId !== original.DB.mailboxId ||
       selected.mailboxId !== env.DB.mailboxId
     )
-      return yield* senderUnavailable(env, current);
+      return yield* senderUnavailable(sending, current);
   }
   const work = Effect.runPromiseExit(
     sendDraft(
@@ -699,23 +726,34 @@ const sendEmail = (
         400,
         "Enter valid recipients, a subject, and a message within the form limits.",
       );
-    const { from, replyToId, ...message } = draft.value;
+    const { from, replyToId, sourceId, ...message } = draft.value;
     const isOwner = defaultEnv.accountId === ownerId;
     let env = defaultEnv;
     let reply: SentReply | undefined;
     let deliveryAddress: string | undefined;
+    if (sourceId) {
+      const source = sending.sourceStore;
+      if (!source || (replyToId && replyToId !== sourceId))
+        return yield* notFound();
+      if (!replyToId && !isOwner)
+        return yield* jsonError(403, "Request not allowed.");
+      if (!(yield* Effect.tryPromise(() => visibleSource(source, sourceId))))
+        return yield* notFound();
+      env = source;
+    }
     if (replyToId) {
-      if (isOwner) {
+      if (!sourceId && isOwner) {
         if (replyStore)
           env = yield* Effect.tryPromise(() => replyStore(replyToId));
         if (yield* Effect.tryPromise(() => hiddenMail(env.DB, replyToId)))
           return yield* notFound();
-      } else {
+      } else if (!sourceId) {
         const store = sending.sharedReplyStore;
         const selected = sending.senders.find(
           ({ address }) => address === from,
         );
-        if (!selected) return yield* senderUnavailable(env, sending.senders);
+        if (!selected)
+          return yield* senderUnavailable(sending, sending.senders);
         const original =
           store &&
           (yield* Effect.tryPromise(() =>
@@ -723,7 +761,7 @@ const sendEmail = (
           ));
         if (!original) return yield* notFound();
         if (selected.mailboxId !== original.DB.mailboxId)
-          return yield* senderUnavailable(env, sending.senders);
+          return yield* senderUnavailable(sending, sending.senders);
         env = original;
       }
       const original = yield* Effect.tryPromise(() =>
@@ -749,6 +787,8 @@ const sendEmail = (
       message,
       reply,
       isOwner ? replyToId : undefined,
+      env,
+      sourceId,
     );
   });
 
@@ -1022,7 +1062,9 @@ export const inboxRoutes = (
         return message
           ? yield* HttpServerResponse.schemaJson(SentEntry)(
               (yield* Effect.tryPromise(() =>
-                withSenderAppearances(env.DB, [message]),
+                withSenderAppearances(env.DB, [
+                  { ...message, mailboxId: env.DB.mailboxId },
+                ]),
               ))[0]!,
               {
                 headers: privateHeaders,
@@ -1591,7 +1633,10 @@ export const inboxRoutes = (
       "GET",
       inboxSendersPath,
       HttpServerResponse.schemaJson(InboxSenders)(
-        webSenderCapabilities(sending.senders, Boolean(env.DB.readerAccount)),
+        webSenderCapabilities(
+          sending.senders,
+          Boolean(sending.includeSenderIdentities),
+        ),
         { headers: privateHeaders },
       ),
     ),

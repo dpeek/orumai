@@ -9,6 +9,7 @@ import {
   withdrawInvitationPath,
 } from "../account-invitation-contract.ts";
 import {
+  defaultMailboxId,
   inboundRoutesApiPath,
   mailboxAssignmentsApiPath,
   mailboxSendingApiPath,
@@ -691,6 +692,7 @@ it("lets only the owner send plain-text mail from the configured Inbox address",
   ).toBe(404);
   expect(await (await call(detail, undefined, session)).json()).toEqual({
     ...entrySummary,
+    mailboxId: defaultMailboxId,
     people: {
       sender: { address: from, name: "" },
       members: [

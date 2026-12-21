@@ -4758,13 +4758,21 @@ const update = (
             : null;
       if (expired && SearchMail.sessionExpired(detail, expired))
         return update(model, Message.SessionDenied());
-      const result = SearchMail.update(detail, message);
+      const result = SearchMail.update(
+        detail,
+        message,
+        model.inbox.senderIdentities,
+      );
       const { feedback } = result;
       const deleted =
         result.deleted?.ids ??
         (result.removedMessage ? [result.removedMessage] : null);
       return Update.combine(model, [
         () => applySearchMail(model, result),
+        (current) =>
+          result.compose
+            ? foldInbox(current, Inbox.toComposeMessage(result.compose))
+            : { model: current },
         ...(feedback
           ? [(current: Model) => applyNotification(current, feedback)]
           : []),
@@ -5215,6 +5223,21 @@ const update = (
         return update(model, Message.SessionDenied());
       }
       const result = foldInbox(model, message);
+      const compose = model.inbox.compose;
+      const detail = result.model.searchMail;
+      if (
+        message._tag === "GotComposeMessage" &&
+        message.message._tag === "Sent" &&
+        message.message.request === compose.request &&
+        detail &&
+        detail.id === compose.reply?.searchAnchor &&
+        detail.mailboxId === compose.reply.mailboxId
+      )
+        return Update.combine(result.model, [
+          () => result,
+          (current) =>
+            applySearchMail(current, SearchMail.refreshAfterSend(detail)),
+        ]);
       if (
         message._tag === "GotRecoveryMessage" &&
         message.message._tag === "Restored" &&
@@ -5688,7 +5711,12 @@ const workspaceView = (
         )
       : model.searchMail
         ? {
-            ...SearchMail.pane(model.searchMail, toSearchMailMessage, h),
+            ...SearchMail.pane(
+              model.searchMail,
+              toSearchMailMessage,
+              h,
+              model.inbox.senderIdentities,
+            ),
             back: Message.ReturnedFromSearchMail({ href: listHref }),
             actions: SearchMail.actions(model.searchMail),
             archive: toSearchMailMessage(SearchMail.Message.Archive()),

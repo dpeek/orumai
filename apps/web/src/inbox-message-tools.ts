@@ -1,6 +1,7 @@
 import { DropdownMenu, Popover, trashIconPaths } from "@orumai/ui";
 import { Effect, Schema } from "effect";
 import { UiSchema as MessageSchema } from "effect/ui";
+import type * as Compose from "./inbox-compose.ts";
 import * as Attachments from "./inbox-attachments.ts";
 import {
   AttachmentPart,
@@ -28,9 +29,23 @@ export type Target = typeof Target.Type;
 export const targetKey = ({ id, folder, mailboxId, trash }: Target) =>
   JSON.stringify([id, folder, mailboxId, trash]);
 
+export const messageMenuId = (model: Model, target: Target) =>
+  `${model.menu.id}-${target.mailboxId ?? ""}-${target.id}`;
+
+export const composeTrigger = (
+  model: Model,
+  target: Target,
+  action: Compose.Action,
+) =>
+  action === "reply"
+    ? `${messageMenuId(model, target)}-reply`
+    : DropdownMenu.buttonId(messageMenuId(model, target));
+
 export const ViewOptions = Schema.Struct({
   target: Target,
   unread: Schema.UndefinedOr(Schema.Boolean),
+  canReply: Schema.optionalKey(Schema.Boolean),
+  canForward: Schema.optionalKey(Schema.Boolean),
   readPending: Schema.Boolean,
   canDelete: Schema.Boolean,
   deletePending: Schema.Boolean,
@@ -71,6 +86,7 @@ export const reset = (host: "mail" | "search-mail"): Model => ({
 type Mutation = "toggleUnread" | "delete" | "restore";
 type Action =
   | Mutation
+  | Exclude<Compose.Action, "reply">
   | "download"
   | "togglePlainText"
   | "loadImages"
@@ -81,6 +97,18 @@ const menu = DropdownMenu.create<Action>();
 export const items = (model: Model, options: Options) => {
   const { entry, target, unread } = options;
   const result: DropdownMenu.Item<Action>[] = [];
+  if (options.canReply)
+    result.push({
+      action: "reply-all",
+      label: "Reply all",
+      iconPaths: ["M7 7l-5 5 5 5", "m12 7-5 5 5 5", "M7 12h9a5 5 0 0 1 5 5v2"],
+    });
+  if (options.canForward)
+    result.push({
+      action: "forward",
+      label: "Forward",
+      iconPaths: ["m14 7 5 5-5 5", "M19 12h-9a5 5 0 0 0-5 5v2"],
+    });
   if (entry.html) {
     result.push({
       action: "togglePlainText",
@@ -148,6 +176,7 @@ const ImageContent = Schema.Struct({
   remoteImages: MailRemoteImages,
 });
 export const Message = MessageSchema.TaggedEnum({
+  Reply: {},
   Menu: { message: DropdownMenu.Message },
   Popover: { message: Popover.Message },
   Attachment: { message: Attachments.Message },
@@ -237,7 +266,7 @@ export const hasRequest = (model: Model, request: string) =>
 
 type Result = Update.Return<Model, Message> & {
   images?: typeof ImageContent.Type;
-  action?: Mutation;
+  action?: Mutation | Compose.Action;
 };
 
 const download = (
@@ -263,6 +292,8 @@ export const update = (
 ): Result => {
   const { target, entry } = options;
   return Message.match(message, {
+    Reply: (): Result =>
+      options.canReply ? { model, action: "reply" } : { model },
     Menu: ({ message }) => {
       const updated = menu.update(model.menu, message);
       const action = updated.outMessage?.value;

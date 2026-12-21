@@ -9,6 +9,9 @@ import {
   InboxDraft,
   InboxSenders,
   MailMessageId,
+  type MailEntry,
+  inboxComposeLimits,
+  replySubject,
   InboxAttachment,
   inboxAttachmentApi,
   OutgoingAttachments,
@@ -18,7 +21,10 @@ import {
   inboxSendersPath,
   SenderUnavailable,
 } from "./inbox-contract.ts";
+import { normalizePersonEmail } from "./people-contract.ts";
 import { sendInboxRequest, SentConfirmation } from "./inbox-send.ts";
+
+export type Action = "reply" | "reply-all" | "forward";
 
 const ReplyDraft = Schema.Struct({
   ...InboxDraft.fields,
@@ -29,12 +35,12 @@ const ReplyDraft = Schema.Struct({
   forwarded: Schema.optionalKey(Schema.Array(InboxAttachment)),
   threaded: Schema.Boolean,
   mailboxId: Schema.optionalKey(MailboxId),
+  searchAnchor: Schema.optionalKey(MailMessageId),
+  chooseSender: Schema.optionalKey(Schema.Boolean),
 });
 
 export const dialogId = "inbox-compose";
 export const fileInputId = "mail-files";
-export const composeTriggerId = (mode: "reply" | "reply-all" | "forward") =>
-  `${dialogId}-${mode}`;
 const attachmentLimitError =
   "Attachments must total at most 10 MB and 20 files.";
 const Header = Schema.Literals(["to", "cc", "subject"]);
@@ -82,7 +88,7 @@ export const Message = UiSchema.TaggedEnum({
   OpenedReply: {
     from: Schema.NullOr(Schema.String),
     reply: ReplyDraft,
-    scope: Schema.optionalKey(Schema.NullOr(Schema.String)),
+    triggerId: Schema.optionalKey(Schema.String),
   },
   ChangedSender: { from: Schema.String },
   RequestedSenders: {},
@@ -151,12 +157,105 @@ export const replySenders = (
     ?.filter((sender) => sender.mailboxId === mailboxId)
     .map(({ address }) => address) ?? [];
 
+const quoteMessage = (entry: typeof MailEntry.Type) => {
+  const body = entry.text.trimEnd();
+  if (!body) return "";
+  const quote = body.replace(/\r\n?/gu, "\n").replace(/^/gmu, "> ");
+  const limit = Math.floor(inboxComposeLimits.text / 2);
+  const clipped = quote.slice(0, limit).replace(/[\uD800-\uDBFF]$/u, "");
+  const from =
+    (entry.people?.sender?.address || entry.from)
+      .replace(/\s+/gu, " ")
+      .trim()
+      .slice(0, 300)
+      .replace(/[\uD800-\uDBFF]$/u, "") || "The sender";
+  const truncated = quote.length > limit || entry.preview === "truncated";
+  return `\n\n${from} wrote:\n${clipped}${truncated ? "\n> [Original message truncated]" : ""}`;
+};
+
+export const messageAuthoring = (
+  entry: typeof MailEntry.Type,
+  mailboxId: string,
+  readOnly: boolean,
+  identities: typeof InboxSenders.Type.senderIdentities,
+) => {
+  const senders = replySenders(identities, mailboxId);
+  const reply = "receivedAt" in entry ? entry.reply : undefined;
+  return {
+    canReply: Boolean(reply && senders.length),
+    canForward: !readOnly && senders.length > 0,
+  };
+};
+
+export const openMessage = (
+  action: Action,
+  entry: typeof MailEntry.Type,
+  {
+    mailboxId,
+    triggerId,
+    readOnly,
+    searchAnchor,
+  }: {
+    mailboxId: string;
+    triggerId: string;
+    readOnly: boolean;
+    searchAnchor?: string;
+  },
+) => {
+  const original = {
+    originalId: entry.id,
+    mode: action,
+    mailboxId,
+    ...(searchAnchor && { searchAnchor }),
+  };
+  if (action === "forward") {
+    const subject = /^fwd?:/iu.test(entry.subject)
+      ? entry.subject
+      : `Fwd: ${entry.subject}`;
+    return Message.OpenedReply({
+      from: null,
+      triggerId,
+      reply: {
+        ...original,
+        threaded: false,
+        to: "",
+        subject: subject
+          .replace(/[\p{Cc}\p{Zl}\p{Zp}]+/gu, " ")
+          .slice(0, inboxComposeLimits.subject)
+          .replace(/[\uD800-\uDBFF]$/u, ""),
+        text: `\n\n---------- Forwarded message ----------\nFrom: ${entry.from}\nTo: ${entry.to}\nSubject: ${entry.subject}\nDate: ${new Date("receivedAt" in entry ? entry.receivedAt : entry.sentAt).toISOString()}${quoteMessage(entry)}`,
+        forwarded: entry.attachments ?? [],
+      },
+    });
+  }
+  if (!("receivedAt" in entry) || !entry.reply) return null;
+  const { reply } = entry;
+  return Message.OpenedReply({
+    from: normalizePersonEmail(reply.deliveryAddress ?? "") || null,
+    triggerId,
+    reply: {
+      ...original,
+      threaded: reply.threaded,
+      ...(readOnly && { chooseSender: true }),
+      subject: replySubject(entry.subject),
+      text: quoteMessage(entry),
+      ...(action === "reply-all"
+        ? {
+            to: reply.allTo || reply.cc || "",
+            cc: reply.allTo ? (reply.cc ?? "") : "",
+          }
+        : { to: reply.to }),
+    },
+  });
+};
+
 const withSenders = (model: Model, capabilities: typeof InboxSenders.Type) => {
   const mailboxId = model.reply?.mailboxId;
   const senders = mailboxId
     ? replySenders(capabilities.senderIdentities, mailboxId)
     : capabilities.senders;
-  const from = model.from ?? (mailboxId ? null : (senders[0] ?? null));
+  const from =
+    model.from ?? (model.reply?.chooseSender ? null : (senders[0] ?? null));
   return {
     ...model,
     from,
@@ -323,6 +422,7 @@ const Send = Command.define("SendInboxEmail", {
         {
           ...draft.value,
           from,
+          ...(reply?.mailboxId ? { sourceId: reply.originalId } : {}),
           ...(reply && reply.mode !== "forward"
             ? { replyToId: reply.originalId }
             : {}),
@@ -344,7 +444,9 @@ const Send = Command.define("SendInboxEmail", {
             completion: result.completion,
           });
         case "Failed":
-          return Message.SendFailed({ request, error: result.error });
+          return reply
+            ? Message.Failed({ request, error: result.error })
+            : Message.SendFailed({ request, error: result.error });
         case "SenderUnavailable":
           return Message.SenderUnavailable({
             request,
@@ -362,14 +464,8 @@ export const update = (
   Message.match(message, {
     Opened: ({ mailboxId, triggerId }) =>
       openDraft(model, null, null, mailboxId, triggerId),
-    OpenedReply: ({ from, reply, scope }) =>
-      openDraft(
-        model,
-        from,
-        reply,
-        scope,
-        composeTriggerId(reply.mode ?? "reply"),
-      ),
+    OpenedReply: ({ from, reply, triggerId }) =>
+      openDraft(model, from, reply, reply.mailboxId, triggerId),
     ChangedSender: ({ from }) => ({
       model:
         !model.request && (!from || model.senders?.includes(from))

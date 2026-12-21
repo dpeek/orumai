@@ -5,9 +5,9 @@ import {
   PopoverPanel,
 } from "@orumai/ui";
 import type { Html } from "effect/ui/html";
-import type { View } from "effect/ui";
 import { fileSize } from "./file-display.ts";
 import * as Attachments from "./inbox-attachments.ts";
+import { dialogId as composeDialogId } from "./inbox-compose.ts";
 import * as Tools from "./inbox-message-tools.ts";
 import { actionMenu } from "./inbox-view-shared.ts";
 import { renderSection } from "./render-section.ts";
@@ -144,19 +144,33 @@ export const messageTools = <Message>(
   options: Tools.Options,
   emit: (message: Tools.Message) => Message,
   h: Html.H<Message>,
-  extra: readonly View.Content<Message>[] = [],
 ) => {
   const items = Tools.items(model, options);
   const attachments = attachmentActions(model, options, emit, h);
-  if (!items.length && !attachments && !extra.length) return undefined;
+  if (!items.length && !attachments && !options.canReply) return undefined;
   return h.div
     .key(Tools.targetKey(options.target))
     .class("inbox-message-tools")
     .children(
       attachments,
-      ...extra,
+      options.canReply &&
+        button(h, {
+          variant: "ghost",
+          size: "icon-sm",
+          onPress: emit(Tools.Message.Reply()),
+        })
+          .attrs({
+            id: Tools.composeTrigger(model, options.target, "reply"),
+            title: "Reply",
+            "aria-label": "Reply",
+            "aria-haspopup": "dialog",
+            "aria-controls": composeDialogId,
+          })
+          .children(
+            outlineIcon(h, ["m10 7-5 5 5 5", "M5 12h9a5 5 0 0 1 5 5v2"]),
+          ),
       actionMenu(h, {
-        id: model.menu.id,
+        id: Tools.messageMenuId(model, options.target),
         open: model.menu.isOpen,
         label: "Message actions",
         items,

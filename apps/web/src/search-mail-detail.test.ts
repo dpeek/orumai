@@ -1,5 +1,6 @@
 import { expect, it } from "@effect/vitest";
 import { DropdownMenu } from "@orumai/ui";
+import * as Compose from "./inbox-compose.ts";
 import * as Inbox from "./inbox.ts";
 import * as Tools from "./inbox-message-tools.ts";
 import * as Attachments from "./inbox-attachments.ts";
@@ -13,6 +14,7 @@ import {
   setAccess,
   open,
   pane,
+  refreshAfterSend,
   sessionExpired,
   unavailable,
   update,
@@ -339,6 +341,111 @@ const withThread = (
 };
 const complete = async (step: ReturnType<typeof update>) =>
   update(step.model, await Effect.runPromise(step.commands![0]!.effect));
+
+it("opens the shared composer on the older expanded message and checks each action", async () => {
+  const reader = {
+    ...withThread(),
+    id: latest,
+    entry: {
+      ...received,
+      reply: {
+        to: "sender@example.org",
+        allTo: "sender@example.org",
+        cc: "copy@example.org",
+        threaded: true,
+        deliveryAddress: "team@example.org",
+      },
+    },
+  };
+  const identities = [
+    { address: "personal@example.org", mailboxId: "personal" },
+    { address: "team@example.org", mailboxId },
+    { address: "alias@example.org", mailboxId },
+  ];
+  const act = (message: Tools.Message) =>
+    Message.Tools({
+      key: Tools.targetKey({ id, mailboxId, folder: "inbox", trash: false }),
+      message,
+    });
+  const pick = (item: string) =>
+    act(
+      Tools.Message.Menu({
+        message: DropdownMenu.Message.SelectedItem({ item }),
+      }),
+    );
+  const direct = act(Tools.Message.Reply());
+  const reply = update(reader, direct, identities);
+  expect(reply.compose?.reply).toMatchObject({
+    originalId: id,
+    searchAnchor: latest,
+    mailboxId,
+    mode: "reply",
+    to: "sender@example.org",
+  });
+  expect(reply.model.active?.id).toBe(id);
+  expect(reply.model.entry).toMatchObject({ unread: true });
+  expect(reply.commands).toBeUndefined();
+
+  const all = update(reader, pick("reply-all"), identities).compose!;
+  expect(all.reply).toMatchObject({ originalId: id, cc: "copy@example.org" });
+  expect(
+    update(reader, pick("forward"), identities).compose?.reply,
+  ).toMatchObject({
+    mode: "forward",
+    originalId: id,
+    subject: "Fwd: Planning",
+  });
+  const sharedReader = {
+    ...reader,
+    access: { ...reader.access, readOnly: true },
+  };
+  expect(update(sharedReader, direct, identities).compose).toBeDefined();
+  expect(
+    update(sharedReader, pick("forward"), identities).compose,
+  ).toBeUndefined();
+  expect(
+    update(sharedReader, direct, identities.slice(0, 1)).compose,
+  ).toBeUndefined();
+  expect(
+    update(
+      { ...reader, active: { id: latest, folder: "inbox" } },
+      direct,
+      identities,
+    ).compose,
+  ).toBeUndefined();
+
+  const composer = Compose.update(Compose.initial, all).model;
+  const loaded = Compose.update(
+    composer,
+    Compose.Message.LoadedSenders({
+      request: composer.loadingSenders!,
+      senderIdentities: identities,
+      senders: identities.map(({ address }) => address),
+    }),
+  ).model;
+  expect(loaded.senders).toEqual(["team@example.org", "alias@example.org"]);
+  const sending = Compose.update(loaded, Compose.Message.Submitted());
+  expect(
+    Compose.update(sending.model, Compose.Message.Submitted()).commands,
+  ).toBeUndefined();
+  const fetch = vi.fn(async () => new Response(null, { status: 204 }));
+  vi.stubGlobal("fetch", fetch);
+  expect((await Effect.runPromise(sending.commands![0]!.effect))._tag).toBe(
+    "Sent",
+  );
+  expect(fetch).toHaveBeenCalledWith(
+    "/api/inbox/send?mailbox=team",
+    expect.objectContaining({
+      method: "POST",
+      body: expect.stringContaining(`"replyToId":"${id}"`),
+    }),
+  );
+  expect(refreshAfterSend(reader).model).toMatchObject({
+    id: latest,
+    active: { id },
+    entry: reader.entry,
+  });
+});
 
 it("uses the verified mailbox and latest incoming message regardless of the expanded match", async () => {
   const fetch = vi.fn(async () => new Response(null, { status: 204 }));

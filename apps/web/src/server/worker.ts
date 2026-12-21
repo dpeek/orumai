@@ -776,7 +776,7 @@ export default {
             ...(manageableMailboxIds.length > 0
               ? { manageableMailboxIds }
               : {}),
-            ...webSenderCapabilities(senders, !isOwner),
+            ...webSenderCapabilities(senders, true),
           }),
           { headers: privateHeaders },
         );
@@ -845,7 +845,11 @@ export default {
           loadSenders,
           storeFor: (id) => scopeMailStore(env, id),
           defaultFrom: env.INBOX_EMAIL_FROM,
+          includeSenderIdentities: !isOwner || requested !== null,
           ...(!isOwner && composePost ? { sharedReplyStore } : {}),
+          ...(composePost && requested && ids.includes(requested)
+            ? { sourceStore: storeFor(requested) }
+            : {}),
         },
         ids.length > 1 ? { stores: ids.map(storeFor), replyStore } : undefined,
       );

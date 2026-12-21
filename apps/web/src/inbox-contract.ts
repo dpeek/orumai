@@ -416,6 +416,7 @@ export const InboxSend = Schema.Struct({
   ...InboxDraft.fields,
   from: Schema.optionalKey(ComposeRecipient),
   replyToId: Schema.optionalKey(InboxMessageId),
+  sourceId: Schema.optionalKey(MailMessageId),
 });
 
 export const InlineReply = Schema.Struct({
@@ -551,6 +552,7 @@ export const InboxEntry = Schema.Struct({
 export const SentEntry = Schema.Struct({
   html: Schema.optionalKey(Schema.String),
   ...sentSummaryFields,
+  mailboxId: Schema.optionalKey(MailboxId),
   ...previewFields,
   cc: Schema.optionalKey(Schema.String),
   attachments: Schema.optionalKey(Schema.Array(InboxAttachment)),

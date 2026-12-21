@@ -1,4 +1,5 @@
 import { DropdownMenu } from "@orumai/ui";
+import * as Compose from "./inbox-compose.ts";
 import * as Inbox from "./inbox.ts";
 import * as Tools from "./inbox-message-tools.ts";
 import {
@@ -18,6 +19,7 @@ import { workspaceRetryButton } from "./workspace.ts";
 import {
   Conversation,
   InboxEntry,
+  type InboxSenders,
   MailEntry,
   MailFolder,
   MailMessageId,
@@ -63,6 +65,7 @@ const Access = Schema.Struct({
   readOnly: Schema.Boolean,
 });
 type Access = typeof Access.Type;
+type SenderIdentities = typeof InboxSenders.Type.senderIdentities;
 const Action = Schema.Union([
   SenderPriority,
   Schema.Literals([
@@ -359,7 +362,13 @@ export const actions = (model: Model) => {
   };
 };
 
+export const refreshAfterSend = (model: Model) =>
+  available(model.epoch) && model.access.allowed
+    ? loadThread(model)
+    : { model };
+
 type Result = Update.Return<Model, Message> & {
+  compose?: NonNullable<ReturnType<typeof Compose.openMessage>>;
   feedback?: Inbox.OutMessage;
   refreshMail?: true;
   deleted?: typeof TrashedConversation.Type;
@@ -440,7 +449,10 @@ const mutate = (model: Model, action: typeof Action.Type): Result => {
     : { model };
 };
 
-const toolOptions = (model: Model): Tools.Options | null => {
+const toolOptions = (
+  model: Model,
+  identities?: SenderIdentities,
+): Tools.Options | null => {
   const { active, entry, mailboxId, access } = model;
   if (!access.allowed || !active || entry?.id !== active.id) return null;
   const unread = model.thread?.messages.find(
@@ -449,6 +461,7 @@ const toolOptions = (model: Model): Tools.Options | null => {
   return {
     target: { ...active, mailboxId, trash: false },
     entry,
+    ...Compose.messageAuthoring(entry, mailboxId, access.readOnly, identities),
     unread:
       "receivedAt" in entry ? (unread ?? entry.unread ?? false) : undefined,
     readPending: model.mutation !== null,
@@ -461,8 +474,9 @@ const toolOptions = (model: Model): Tools.Options | null => {
 const updateTools = (
   model: Model,
   { key, message }: Extract<Message, { _tag: "Tools" }>,
+  identities: SenderIdentities,
 ): Result => {
-  const options = toolOptions(model);
+  const options = toolOptions(model, identities);
   if (!options || key !== Tools.targetKey(options.target)) return { model };
   const result = Tools.update(model.messageTools, options, message);
   const entry = options.entry;
@@ -475,6 +489,21 @@ const updateTools = (
   const request = crypto.randomUUID();
   const subject = entry.subject || "(no subject)";
   switch (result.action) {
+    case "reply":
+    case "reply-all":
+    case "forward": {
+      const compose = Compose.openMessage(result.action, entry, {
+        mailboxId: model.mailboxId,
+        readOnly: model.access.readOnly,
+        triggerId: Tools.composeTrigger(
+          model.messageTools,
+          target,
+          result.action,
+        ),
+        searchAnchor: model.id,
+      });
+      return { model: next, ...(compose && { compose }) };
+    }
     case "toggleUnread":
       return submitMutation(
         next,
@@ -678,7 +707,11 @@ const completeMutation = (
   );
 };
 
-export const update = (model: Model, message: Message): Result =>
+export const update = (
+  model: Model,
+  message: Message,
+  identities?: SenderIdentities,
+): Result =>
   !available(model.epoch) || !model.access.allowed
     ? { model: unavailable(model) }
     : matchMessage<Result>()(message, {
@@ -743,7 +776,7 @@ export const update = (model: Model, message: Message): Result =>
             ? mutate(next, menu.outMessage.value)
             : { model: next };
         },
-        Tools: (message) => updateTools(model, message),
+        Tools: (message) => updateTools(model, message, identities),
         Mutated: (message) => completeMutation(model, message),
       });
 
@@ -769,9 +802,10 @@ export const pane = <ParentMessage>(
   model: Model,
   toParent: (message: Message) => ParentMessage,
   h: HtmlBuilder<ParentMessage>,
+  identities?: SenderIdentities,
 ) => {
   const { active, entry, thread } = model;
-  const options = toolOptions(model);
+  const options = toolOptions(model, identities);
   const emit = (message: Tools.Message) =>
     toParent(
       Message.Tools({
