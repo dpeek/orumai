@@ -123,7 +123,7 @@ An offline device cannot receive a revocation or immediately erase its on-disk c
 
 ## Task view mirror retirement rehearsal
 
-**Decision: no-go for retirement.** The local drill establishes backup and rollback behavior on SQLite fixtures. Retirement still needs the production evidence and operator checks below. The direct-SQL compatibility baseline comes from `a7371eb`, the parent of the change that introduced `saved_views`. The rehearsal executes that store's SELECT, INSERT with ON CONFLICT and RETURNING, and receipt-guarded UPDATE statements against the current schema. An actual older Worker artifact, its bindings, and a production D1 restore have yet to be rehearsed.
+**Decision: no-go for retirement.** The SQLite and Worker drills establish backup and rollback behavior on synthetic fixtures. The direct-SQL compatibility baseline and local rollback Worker come from `a7371eb`, the parent of the change that introduced `saved_views`. Retirement still requires a compatible approved rollback artifact, a production restore, and the operator checks below.
 
 | Dependency | What to check before retirement |
 | --- | --- |
@@ -147,6 +147,43 @@ The retirement test skips when the archive tools are absent. Check that it ran. 
 - The compatible copy exercises a same-ID view in two accounts, legacy Create and Save, current view API reads and Update, a stale revision rejection, current Delete, reopening SQLite and rebinding the Worker, legacy receipt-guarded Undo and Rename after rollback, and current Undo of a view that had never published. It checks Files and Search views, Related tombstones and reappearance, account isolation, and cursor continuity.
 - The other copy shows that a bare mirror drop breaks legacy reads, writes and account cleanup. Current reads still work, but writes through the dangling triggers fail, including a Files view update. With the dangling trigger references removed in that copy, current writes succeed and the older writer and mirror audits still fail.
 - On that latest copy, the test rebuilds only the mirror from canonical rows using the backup's schema. The older writer sees a view created after the simulated cutover, honors a deletion receipt accepted after cutover, and can write again. The rebuild preserves the existing feed page and creates no new feed entries. Restoring the original snapshot as the live database would lose the intervening writes.
+
+### Reproduce the Worker swap
+
+From the repository root, run the following commands with Bun, `sqlite3`, `age` and `age-keygen` installed.
+
+```sh
+bun install --frozen-lockfile
+bun --no-env-file scripts/rehearse-saved-view-rollback.ts c713f5d96364392d0350f78b6c8e74efb686e6dc
+```
+
+The optional argument selects the current Worker Git revision and defaults to `HEAD`. The checkout must have the same migrations. The command builds both revisions from Git archives and their frozen lockfiles using Alchemy’s Worker bundler. It records the source SHAs and SHA-256 identifiers for the modules loaded by workerd. The rollback build is pinned to `a7371eb7cf24958b72643dbbb38dfa2acb64c7dc`, whose authenticated Tasks endpoint reads and writes the mirror directly.
+
+The rehearsal generates the SQLite drill’s encrypted synthetic archive, restores it with the existing integrity and object-reference checks, and keeps the restored database and keyed parity report read-only. It loads a writable copy and all nine objects into local Miniflare D1 and R2 bindings. It stops each Worker before starting the next against that same storage and uses the original current bundle for the final restart. Both builds sign in the synthetic owner and regular account. Requests use loopback, a local asset stub and disabled outbound fetches. The command records the binding names and compatibility options and removes the temporary archive, database, credentials and objects on exit.
+
+| Check | Current build | Rollback build |
+| --- | --- | --- |
+| Tasks and account isolation | Create the same view ID in both accounts. Edit it as owner, reject an attempted cross-account write, delete it and replay from the existing cursor. On restart, verify the rollback rename and that the regular account's view, revision and cursor are unchanged. | List each account's views, reject stale and cross-account receipts, Undo the current build's Delete and rename the restored view. |
+| Soup and Related | Verify distinct Related results, view and Related tombstones after Delete, and both reappearances by replaying the same pre-swap cursor after Undo. | Probe both accounts' cursor and Related endpoints. This pre-Soup revision returns HTTP 404. |
+| Files and Search | Create and edit account-scoped Files and Search definitions and confirm each accepted edit survives the swap. | Probe both definitions through the saved-view write endpoint. This revision returns HTTP 404. |
+| Restored objects | Verify all nine objects at both ends of the swap and download an attachment through the authenticated Worker. | Download the same attachment through the authenticated Worker. |
+
+Both post-run audits must show zero mirror integrity gaps, and the mirror DDL and parity baseline must match their pre-run state. The combined Soup audit can return 1 for unrelated legacy data already present in the synthetic archive. The rehearsal checks those aggregate sections against the baseline and reports saved-view gaps separately.
+
+For work approved through Decisions, include the aggregate result, source and bundle identifiers, migration, and any failed or unverified gate in the runner’s Publish summary. Decisions History associates that delivery evidence with the approval’s reviewed requirement wording and versions. Record a failed check with the phase that blocked it and the affected coverage. Keep account data, record contents, cookies, receipts, archive credentials and the audit key out of the summary. The local rehearsal leaves retirement blocked while the historical paths and production restore gates remain open.
+
+### Recorded Worker rehearsal
+
+The run at 2026-12-21 12:43 UTC restored through migration `20261221120454_decision_delivery_evidence`. It used Miniflare 5.20261208.1 and workerd 1.20261208.1 with compatibility date `2026-11-01` and flag `global_fetch_strictly_public`. The two builds shared the local `DB` binding (`soup-rehearsal`) and five R2 bindings. All nine objects were in `FILE_UPLOADS`.
+
+| Build | Source revision | Bundle SHA-256 |
+| --- | --- | --- |
+| Current | `c713f5d96364392d0350f78b6c8e74efb686e6dc` | `066cabfd6e57a42c66fa1ec7a9ad54485eba5e50f013b5c76956c8e2380ec4d6` |
+| Rollback | `a7371eb7cf24958b72643dbbb38dfa2acb64c7dc` | `db93aa81c41116a5221ddf8a4c4375c2af191b8477ac0b8a1ec58ccb4adf3973` |
+
+The immutable baseline, SQLite integrity, keyed parity and nine object checks passed. Undo and the rollback rename survived the swap. The resumed current build replayed both accounts’ cursors and verified the returning view and Related link. Files and Search edits survived. The audits reported five saved views, three Task mirrors, one hidden view without a publication key and zero mirror integrity gaps. Workspace audit exited 0. The combined Soup audit exited 1 with the same unrelated legacy findings as the baseline.
+
+The rollback build returned HTTP 404 for Files and Search saved-view writes and for Soup cursor and Related requests from both accounts. Those gates and the production restore gate remain open. Retirement remains blocked.
 
 ### Operator go/no-go checks
 
