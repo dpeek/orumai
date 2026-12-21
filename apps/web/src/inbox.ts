@@ -32,6 +32,7 @@ import * as Compose from "./inbox-compose.ts";
 import * as QuickReply from "./inbox-inline-reply.ts";
 import { Action, Notification } from "./notifications.ts";
 import { sentNotice } from "./inbox-send.ts";
+import { loadMailConversation } from "./inbox-thread.ts";
 import { conversationSubject } from "./inbox-display.ts";
 import {
   allMailApiPath,
@@ -769,27 +770,18 @@ const LoadThread = Command.define("LoadMailConversation", {
   ],
   execute: ({ request, id, folder, filters }) =>
     Effect.tryPromise(async (signal) => {
-      const params = new URLSearchParams();
-      if (supportsMailFilters(folder)) {
-        params.set("view", folder);
-        if (filters.people.length || filters.companies.length)
-          params.set("filters", JSON.stringify({ ...filters, status: "all" }));
-      }
-      const response = await mailFetch(
-        conversationApi(id) + (params.size ? "?" + params : ""),
-        {
-          cache: "no-store",
-          signal,
-        },
+      const { thread, status } = await loadMailConversation(
+        id,
+        selectedMailbox(),
+        signal,
+        { folder, filters },
       );
-      if (response.status === 401) return Message.SessionExpired({ request });
-      if (response.status === 404)
+      if (status === 401) return Message.SessionExpired({ request });
+      if (status === 404)
         return Message.LoadedThread({ request, thread: { messages: [] } });
-      if (!response.ok) return Message.ThreadFailed({ request });
-      const thread = Schema.decodeUnknownSync(Conversation)(
-        await response.json(),
-      );
-      return Message.LoadedThread({ request, thread });
+      return thread
+        ? Message.LoadedThread({ request, thread })
+        : Message.ThreadFailed({ request });
     }).pipe(
       Effect.catch(() => Effect.succeed(Message.ThreadFailed({ request }))),
     ),

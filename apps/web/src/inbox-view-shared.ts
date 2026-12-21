@@ -14,7 +14,6 @@ import { mailAvatarAppearance } from "./mail-avatar.ts";
 import {
   normalizePersonEmail,
   PersonEmail,
-  type PersonMatch,
   type PersonSummary,
 } from "./people-contract.ts";
 import { dialogId as personDialogId } from "./people.ts";
@@ -76,9 +75,6 @@ export const participantTooltip = (
   address: string,
   aliases: readonly string[],
 ) => [name, address, ...aliases].filter(Boolean).join("\n") || "Unknown sender";
-
-export const findProfiles = (matches: readonly PersonMatch[] | undefined) =>
-  new Map(matches?.map(({ email, person }) => [email, person]));
 
 export const groupParticipants = (
   participants: readonly MailPerson[],

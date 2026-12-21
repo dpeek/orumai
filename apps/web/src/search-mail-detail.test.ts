@@ -7,6 +7,7 @@ import {
   Message,
   open,
   pane,
+  sessionExpired,
   unavailable,
   update,
 } from "./search-mail-detail.ts";
@@ -17,6 +18,7 @@ vi.mock("@orumai/ui", () => ({
   ellipsisIcon: vi.fn(),
   itemDisclosure: (props: unknown, h: typeof inertHtml) =>
     h.div.children(JSON.stringify(props)),
+  marker: ({ label }: { label: string }) => label,
   timestamp: (value: number) => String(value),
 }));
 vi.mock("./mail-avatar.ts", () => ({ mailAvatar: vi.fn() }));
@@ -31,118 +33,228 @@ const content = {
   text: "Agenda",
   preview: "complete",
 };
-const received = { ...content, id, mailboxId, receivedAt: 1 };
+const received = { ...content, id, mailboxId, receivedAt: 1, unread: true };
+const sent = { ...content, id: sentId, sentAt: 2, text: "Sent agenda" };
+const thread = {
+  messages: [
+    {
+      ...received,
+      folder: "inbox",
+      timestamp: 1,
+      bodyPreview: "Received preview",
+    },
+    {
+      ...sent,
+      mailboxId,
+      folder: "sent",
+      timestamp: 2,
+      bodyPreview: "Sent preview",
+    },
+  ],
+};
 const send = vi.fn<(message: Message) => never>();
-const run = (step: ReturnType<typeof open>) =>
-  Effect.runPromise(step.commands![0]!.effect);
+type Step = ReturnType<typeof open>;
+const run = (step: Step, name = "LoadSearchMailDetail") =>
+  Effect.runPromise(
+    step.commands!.find((command) => command.name === name)!.effect,
+  );
+const runThread = (step: Step) => run(step, "LoadSearchMailConversation");
+const render = (model: Step["model"]) =>
+  JSON.stringify(pane(model, send, inertHtml).detail);
+const fixture = (messages = thread.messages) =>
+  vi.fn(async (url: string, _options?: RequestInit) =>
+    Response.json(
+      url.includes("/conversations/")
+        ? { messages }
+        : url.includes("/sent/")
+          ? sent
+          : received,
+    ),
+  );
 
 afterEach(() => {
   vi.unstubAllGlobals();
   vi.clearAllMocks();
 });
 
-it("previews the selected mailbox without marking the message as read", async () => {
-  const fetch = vi.fn(async () => Response.json(received));
+it("expands the older matching message and opens another message without writing read state", async () => {
+  const fetch = fixture();
   vi.stubGlobal("fetch", fetch);
   const step = open({ id, mailboxId });
-  expect(JSON.stringify(pane(step.model, send, inertHtml))).toContain(
-    "Opening message",
-  );
-  const loaded = update(step.model, await run(step));
+  expect(render(step.model)).toContain("Opening message");
+
+  const threadFirst = update(step.model, await runThread(step));
+  const loaded = update(threadFirst.model, await run(step));
+  expect(loaded.model.active?.id).toBe(id);
   expect(loaded.commands).toBeUndefined();
-  expect(fetch).toHaveBeenCalledExactlyOnceWith(
-    `/api/inbox/${id}?mailbox=team`,
-    { cache: "no-store", signal: expect.any(AbortSignal) },
-  );
-  const { title, detail } = pane(loaded.model, send, inertHtml);
-  expect(title).toBe(content.subject);
-  const html = JSON.stringify(detail);
-  expect(html).toContain("inbox-reader");
+  const html = render(loaded.model);
   expect(html).toContain("Conversation messages");
-  expect(html).toContain(content.from);
   expect(html).toContain(content.to);
   expect(html).toContain(content.text);
-  expect(html).toContain(
-    `/app/mail/all/received/${sentId}?mailbox=team#message`,
+  expect(html).toContain("Unread");
+  expect(html).not.toContain("Received preview");
+  expect(html.indexOf(id)).toBeLessThan(html.indexOf("Sent preview"));
+  const handoff = `/app/mail/all/received/${sentId}?mailbox=team#message`;
+  expect(html).toContain(handoff);
+
+  const openingSent = update(
+    loaded.model,
+    Message.ToggledMessage({ id: sentId }),
   );
+  const showingSent = update(openingSent.model, await run(openingSent));
+  expect(showingSent.model.active?.id).toBe(sentId);
+  expect(render(showingSent.model)).toContain("Sent agenda");
+  expect(render(showingSent.model)).toContain(handoff);
+  expect(showingSent.commands).toBeUndefined();
+  expect(fetch.mock.calls.map(([url]) => url)).toEqual([
+    `/api/inbox/conversations/${id}?mailbox=team`,
+    `/api/inbox/${id}?mailbox=team`,
+    `/api/inbox/sent/${sentId}?mailbox=team`,
+  ]);
+  for (const call of fetch.mock.calls)
+    expect(call[1]).toEqual({
+      cache: "no-store",
+      signal: expect.any(AbortSignal),
+    });
 });
 
-it("uses the conversation reader for quoted text without offering inbox actions", async () => {
+it("shows a single sent match using the Mail sandbox without message actions", async () => {
+  const fetch = vi.fn(async (url: string) =>
+    Response.json(
+      url.includes("/conversations/")
+        ? { messages: [thread.messages[1]] }
+        : { ...sent, html: "<p>HTML agenda</p>" },
+    ),
+  );
+  vi.stubGlobal("fetch", fetch);
+  const step = open({ id: sentId, mailboxId });
+  const { model } = update(
+    update(step.model, await run(step)).model,
+    await runThread(step),
+  );
+  const html = render(model);
+  expect(html).toContain("HTML agenda");
+  expect(html).toContain(mailHtmlSandbox);
+  expect(html).toContain("no-referrer");
+  expect(html).not.toMatch(
+    /Delete message|Message actions|Reply|data-thread-message-id/,
+  );
+  expect(html).toContain(`/app/mail/all/${sentId}?mailbox=team#message`);
+});
+
+it("keeps the match usable after a thread failure and retries only the conversation", async () => {
+  const fetch = fixture();
+  vi.stubGlobal("fetch", fetch);
+  const step = open({ id, mailboxId });
+  const entry = await run(step);
+  fetch.mockResolvedValueOnce(new Response(null, { status: 503 }));
+  const { model } = update(
+    update(step.model, entry).model,
+    await runThread(step),
+  );
+  expect(render(model)).toContain(content.text);
+  expect(render(model)).toContain("Retry conversation");
+  const retry = update(model, Message.RetryThread());
+  expect(retry.commands).toHaveLength(1);
+  const retried = update(retry.model, await runThread(retry));
+  expect(render(retried.model)).toContain("Sent preview");
+  expect(render(retried.model)).not.toContain("Retry conversation");
+  expect(retried.model.entry).toEqual(received);
+});
+
+it("renders quoted text with the shared message body", async () => {
   vi.stubGlobal("fetch", async () =>
     Response.json({
       ...received,
-      unread: true,
       text: "Agenda\n\n> Previous meeting",
       preview: "truncated",
     }),
   );
   const step = open({ id, mailboxId });
-  const { model, commands } = update(step.model, await run(step));
-  expect(commands).toBeUndefined();
-  const html = JSON.stringify(pane(model, send, inertHtml).detail);
-  expect(html).toContain("Unread");
+  const loaded = update(step.model, await run(step));
+  const html = render(loaded.model);
   expect(html).toContain("Quoted text");
   expect(html).toContain("Previous meeting");
   expect(html).toContain("This preview is shortened.");
-  expect(html).not.toMatch(/Delete message|Message actions|Reply/);
 });
 
-it("uses the sent endpoint and the Mail sandbox for HTML", async () => {
-  const fetch = vi.fn(async () =>
-    Response.json({
-      ...content,
-      id: sentId,
-      sentAt: 1,
-      html: "<p>HTML agenda</p>",
-    }),
-  );
-  vi.stubGlobal("fetch", fetch);
-  const step = open({ id: sentId, mailboxId });
-  const { model } = update(step.model, await run(step));
-  expect(fetch).toHaveBeenCalledWith(
-    `/api/inbox/sent/${sentId}?mailbox=team`,
-    expect.anything(),
-  );
-  const html = JSON.stringify(pane(model, send, inertHtml).detail);
-  expect(html).toContain("HTML agenda");
-  expect(html).toContain(mailHtmlSandbox);
-  expect(html).toContain("no-referrer");
-});
-
-it("rejects responses for another mailbox and ignores stale completions after retry", async () => {
-  vi.stubGlobal("fetch", async () => Response.json(received));
-  const step = open({ id, mailboxId: "other" });
-  const stale = await run(step);
-  const { model } = update(step.model, stale);
-  expect(model.entry).toBeNull();
-  expect(JSON.stringify(pane(model, send, inertHtml))).toContain("unavailable");
-  const retry = update(model, Message.Retry());
-  expect(update(retry.model, stale).model).toBe(retry.model);
+it("recognizes session expiry from either current request", async () => {
   vi.stubGlobal("fetch", async () => new Response(null, { status: 401 }));
-  expect(await run(retry)).toEqual(
-    Message.SessionExpired({ request: retry.model.request! }),
-  );
-});
-
-it("drops a loaded message when the browser session changes", async () => {
-  vi.stubGlobal("fetch", async () => Response.json(received));
   const step = open({ id, mailboxId });
-  const response = await run(step);
-  const other = open({ id, mailboxId: "other" });
-  expect(update(other.model, response).model).toBe(other.model);
-  vi.stubGlobal("localStorage", { getItem: () => "changed" });
-  expect(update(step.model, response).model.entry).toBeNull();
+  for (const completion of [await run(step), await runThread(step)]) {
+    expect(completion._tag).toBe("SessionExpired");
+    if (completion._tag === "SessionExpired")
+      expect(sessionExpired(step.model, completion.request)).toBe(true);
+  }
 });
 
-it("drops late Mail detail after going offline and reopens the same match on reconnect", async () => {
-  vi.stubGlobal("fetch", async () => Response.json(received));
+it("rejects a mixed-mailbox conversation or an entry from a different mailbox", async () => {
+  vi.stubGlobal(
+    "fetch",
+    fixture([
+      thread.messages[0]!,
+      { ...thread.messages[1]!, mailboxId: "other" },
+    ]),
+  );
+  const step = open({ id, mailboxId });
+  expect(update(step.model, await runThread(step)).model.thread).toBeNull();
+  const other = open({ id, mailboxId: "other" });
+  expect(update(other.model, await run(other)).model.entry).toBeNull();
+});
+
+it("ignores stale completions after a result, active message or session changes", async () => {
+  vi.stubGlobal("fetch", fixture());
+  const step = open({ id, mailboxId });
+  const entry = await run(step);
+  const conversation = await runThread(step);
+  const other = open({ id, mailboxId: "other" });
+  const nextMatch = open({ id: sentId, mailboxId });
+  for (const next of [other, nextMatch]) {
+    expect(update(next.model, conversation).model).toBe(next.model);
+    expect(update(next.model, entry).model).toBe(next.model);
+    expect(sessionExpired(next.model, step.model.threadRequest!)).toBe(false);
+  }
+  const loaded = update(step.model, conversation);
+  const next = update(loaded.model, Message.ToggledMessage({ id: sentId }));
+  expect(update(next.model, entry).model).toBe(next.model);
+  vi.stubGlobal("localStorage", { getItem: () => "changed" });
+  expect(update(step.model, conversation).model.thread).toBeNull();
+  expect(update(step.model, entry).model.entry).toBeNull();
+  expect(sessionExpired(step.model, step.model.threadRequest!)).toBe(false);
+});
+
+it("reveals the collapsed middle and keeps an older match visible in a long thread", async () => {
+  const messages = Array.from({ length: 6 }, (_, index) => ({
+    ...thread.messages[0]!,
+    id: index === 0 ? id : id.replace("000001.eml", `00000${index + 1}.eml`),
+    timestamp: index,
+    bodyPreview: `Preview ${index}`,
+    unread: false,
+  }));
+  vi.stubGlobal("fetch", fixture(messages));
+  const step = open({ id, mailboxId });
+  const { model } = update(step.model, await runThread(step));
+  expect(render(model)).toContain("Show 3 hidden messages");
+  expect(render(model)).not.toContain("Preview 1");
+  const revealed = update(model, Message.RevealedMiddle());
+  expect(render(revealed.model)).toContain("Preview 1");
+
+  const middleId = messages[2]!.id;
+  const middle = open({ id: middleId, mailboxId });
+  const loaded = update(middle.model, await runThread(middle));
+  expect(loaded.model.active?.id).toBe(middleId);
+  expect(render(loaded.model)).toContain("Preview 1");
+  expect(render(loaded.model)).not.toContain("Preview 2");
+  expect(render(loaded.model)).not.toContain("hidden messages");
+});
+
+it("drops late results offline and reopens the same match on reconnect", async () => {
+  vi.stubGlobal("fetch", fixture());
   const pending = open({ id, mailboxId });
   const completed = await run(pending);
   const offline = unavailable(pending.model);
   expect(update(offline, completed).model.entry).toBeNull();
-  expect(JSON.stringify(pane(offline, send, inertHtml))).not.toContain(
-    "Open in Mail",
-  );
+  expect(render(offline)).not.toContain("Open in Mail");
   const reconnected = open(offline);
   expect(update(reconnected.model, completed).model.entry).toBeNull();
   expect(update(reconnected.model, await run(reconnected)).model.entry).toEqual(

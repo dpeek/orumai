@@ -49,6 +49,7 @@ import {
 } from "./search-contract.ts";
 import { searchResultSubtitle } from "./search-result-subtitle.ts";
 import * as Search from "./search.ts";
+import { RestoreSearchScroll } from "./search-scroll.ts";
 import { clearTagChoice } from "./tag-picker.ts";
 import {
   isWorkspaceSplit,
@@ -730,6 +731,7 @@ const resultsView = (screen: Results, h: Builder) => {
   return h.div
     .class("workspace-results")
     .key(query)
+    .onMount(RestoreSearchScroll({ pane: "results" }))
     .children(
       h.div.class("search-feedback").children(
         privateRelation &&

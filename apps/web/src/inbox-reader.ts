@@ -1,5 +1,5 @@
 import { Html as BrowserHtml } from "effect/ui/html";
-import type { View } from "effect/ui";
+import type { Component, Mount, View } from "effect/ui";
 import {
   type Attribute,
   attribute,
@@ -15,6 +15,7 @@ import {
 } from "@orumai/ui";
 import type { ConversationMessage, MailEntry } from "./inbox-contract.ts";
 import { formatMailTimestamp, splitMailQuote } from "./inbox-display.ts";
+import type { PersonMatch } from "./people-contract.ts";
 import { mailHtmlDocument, mailHtmlSandbox } from "./inbox-html.ts";
 
 type Html = View.Content<any> | string | false | null | undefined;
@@ -35,6 +36,9 @@ type Entry = typeof MailEntry.Type;
 
 export const messageFromEntry = (entry: Entry): ConversationMessage => ({
   id: entry.id,
+  ...("mailboxId" in entry && entry.mailboxId
+    ? { mailboxId: entry.mailboxId }
+    : {}),
   folder: "sentAt" in entry ? "sent" : "inbox",
   from: entry.from,
   to: entry.to,
@@ -45,6 +49,25 @@ export const messageFromEntry = (entry: Entry): ConversationMessage => ({
     : {}),
   ...(entry.people ? { people: entry.people } : {}),
 });
+
+export const findProfiles = (matches: readonly PersonMatch[] | undefined) =>
+  new Map(matches?.map(({ email, person }) => [email, person]));
+
+export const readerMessages = (
+  messages: readonly ConversationMessage[] = [],
+  entry: Entry | null,
+): readonly ConversationMessage[] => {
+  if (!entry) return messages;
+  if (messages.some(({ id }) => id === entry.id))
+    return messages.map((message) =>
+      message.id === entry.id && entry.people
+        ? { ...message, people: entry.people }
+        : message,
+    );
+  return [...messages, messageFromEntry(entry)].sort(
+    (a, b) => a.timestamp - b.timestamp,
+  );
+};
 
 export const messageBody = <Message>(
   entry: Entry,
@@ -133,6 +156,7 @@ export const mailReader = <Message>(
     key,
     label,
     attributes = [],
+    mount,
     messages,
     active,
     before = [],
@@ -144,6 +168,7 @@ export const mailReader = <Message>(
     key: string;
     label: string;
     attributes?: readonly Attribute<Message>[];
+    mount?: Mount.Issued<Component.Noop, never, HTMLElement, never>;
     messages: readonly ConversationMessage[];
     active: { id: string; content: readonly Html[]; actions?: Html } | null;
     before?: readonly Html[];
@@ -243,7 +268,8 @@ export const mailReader = <Message>(
       : []),
     ...after,
   ]);
-  return applyAttributes(h.article, [
+  const article = mount ? h.article.onMount(mount) : h.article;
+  return applyAttributes(article, [
     elementKey(key),
     attribute("class", "workspace-detail inbox-reader"),
     attribute("aria-label", label),

@@ -20,10 +20,10 @@ import {
   supportsMailFilters,
 } from "./inbox-contract.ts";
 import { conversationSubject, formatMailTimestamp } from "./inbox-display.ts";
+import { findProfiles } from "./inbox-reader.ts";
 import * as Inbox from "./inbox.ts";
 import {
   actionMenu,
-  findProfiles,
   groupParticipants,
   interact,
   participantAvatars,

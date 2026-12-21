@@ -1,15 +1,12 @@
 import {
   DropdownMenu,
-  ellipsisIconPaths,
   Popover,
   trashIconPaths,
   buttonElement as button,
   buttonClassName,
-  itemDisclosure,
   nativeSelect,
   outlineIcon,
   PopoverPanel,
-  timestamp,
 } from "@orumai/ui";
 import { Effect, Schema, Struct } from "effect";
 import { Component, Mount } from "effect/ui";
@@ -29,17 +26,18 @@ import {
   collapsibleMiddleCount,
   conversationPeople,
   conversationSubject,
-  formatMailTimestamp,
-  splitMailQuote,
 } from "./inbox-display.ts";
-import { mailHtmlDocument, mailHtmlSandbox } from "./inbox-html.ts";
 import * as QuickReply from "./inbox-inline-reply.ts";
-import { messageFromEntry } from "./inbox-reader.ts";
+import {
+  findProfiles,
+  mailReader,
+  messageBody,
+  readerMessages,
+} from "./inbox-reader.ts";
 import { senderOptions } from "./inbox-send.ts";
 import * as Inbox from "./inbox.ts";
 import {
   actionMenu,
-  findProfiles,
   groupParticipants,
   interact,
   participantAvatars,
@@ -185,74 +183,6 @@ const FocusReader = Mount.make("FocusMailReader", {}, (element: HTMLElement) =>
     return Component.noop;
   }),
 );
-
-const messageDateFormat = new Intl.DateTimeFormat(undefined, {
-  dateStyle: "medium",
-  timeStyle: "short",
-});
-const previewNotice = {
-  truncated: "This preview is shortened.",
-  tooLarge: "This message is too large to preview.",
-  unreadable: "This message could not be previewed.",
-};
-
-const messageBody = (entry: typeof MailEntry.Type, model: Reader, h: H) => {
-  const html = model.showPlainText ? undefined : entry.html;
-  return [
-    html &&
-      h.iframe
-        .key(entry.id)
-        .class("inbox-html")
-        .attrs({
-          title: "Email message",
-          sandbox: mailHtmlSandbox,
-          referrerpolicy: "no-referrer",
-          srcdoc: mailHtmlDocument(html),
-        }),
-    html &&
-      (model.imageRequest
-        ? h.p
-            .class("inbox-preview")
-            .attr("role", "status")
-            .children("Loading images…")
-        : Boolean(model.imageError || entry.remoteImages?.unavailable) &&
-          h.p
-            .class("inbox-preview")
-            .children("Some images could not be loaded.")),
-    !html &&
-      entry.text &&
-      h.div.class("inbox-body").children(
-        splitMailQuote(entry.text).map(({ text, quoted }, index) =>
-          quoted
-            ? h.details
-                .key(String(index))
-                .class("inbox-quote")
-                .children(
-                  h.summary
-                    .class(
-                      buttonClassName({ variant: "ghost", size: "icon-sm" }),
-                    )
-                    .attrs({
-                      "data-slot": "button",
-                      "aria-label": "Quoted text",
-                      title: "Quoted text",
-                    })
-                    .children(outlineIcon(h, ellipsisIconPaths)),
-                  h.blockquote.children(text),
-                )
-            : h.div.key(String(index)).class("inbox-body-part").children(text),
-        ),
-      ),
-    (entry.preview !== "complete" || (!entry.text && !html)) &&
-      h.p
-        .class("inbox-preview")
-        .children(
-          entry.preview === "complete"
-            ? "This message has no text body."
-            : previewNotice[entry.preview],
-        ),
-  ];
-};
 
 const downloadAttachment = (
   attachment: InboxAttachment,
@@ -699,7 +629,9 @@ const invitationCard = (
                   label: name,
                 })),
                 onChange: (calendarId) =>
-                  interact(Message.ChoseInvitationCalendar({ part, calendarId })),
+                  interact(
+                    Message.ChoseInvitationCalendar({ part, calendarId }),
+                  ),
               },
               h,
             ),
@@ -726,7 +658,7 @@ const entryContent = (model: Reader, h: H) => {
         .on("click", () => interact(Message.RetriedEntry()))
         .children("Retry"),
     ],
-    entry && messageBody(entry, model, h),
+    entry && messageBody(entry, h, model),
     entry && "receivedAt" in entry && entry.invitationCalendars
       ? (entry.invitations ?? []).map((invitation) =>
           invitationCard(invitation, entry.invitationCalendars!, model, h),
@@ -781,7 +713,8 @@ const quickReply = (
             value: senderReady ? from : "",
             options: senderOptions(model.senders, draft.from),
             disabled: sending || !model.senders.length,
-            onChange: (from) => emit(QuickReply.Message.ChangedSender({ from })),
+            onChange: (from) =>
+              emit(QuickReply.Message.ChangedSender({ from })),
           },
           h,
         ),
@@ -826,25 +759,10 @@ const quickReply = (
     );
 };
 
-const readerMessages = (model: Reader): readonly ConversationMessage[] => {
-  const messages = model.thread?.messages ?? [];
-  const { entry, active } = model;
-  if (!entry || !active) return messages;
-  if (messages.some(({ id }) => id === entry.id))
-    return messages.map((message) =>
-      message.id === entry.id && entry.people
-        ? { ...message, people: entry.people }
-        : message,
-    );
-  return [...messages, messageFromEntry(entry)].sort(
-    (a, b) => a.timestamp - b.timestamp,
-  );
-};
-
 export const readerView = (model: Reader, h: H) => {
   const { active, selected } = model;
   if (!selected) return undefined;
-  const messages = readerMessages(model);
+  const messages = readerMessages(model.thread?.messages, model.entry);
   const profiles = findProfiles(model.thread?.profiles);
   const participants = groupParticipants(
     conversationPeople(messages),
@@ -861,29 +779,30 @@ export const readerView = (model: Reader, h: H) => {
         model.composeReplyId,
       ]);
   const firstHidden = middle > 0 ? messages[1]?.id : undefined;
-  const now = Date.now();
-  return h.article
-    .key(selected)
-    .class("workspace-detail inbox-reader")
-    .attrs({ "aria-label": "Message", tabindex: "-1" })
-    .onMount(FocusReader())
-    .children(
-      h.div.class("inbox-reader-content").children(
+  return mailReader(
+    {
+      key: selected,
+      label: "Message",
+      mount: FocusReader(),
+      messages,
+      before: [
         !model.thread &&
-          model.threadRequest &&
+          Boolean(model.threadRequest) &&
           !model.entryRequest &&
           !model.entry &&
           h.p.attr("role", "status").children("Opening conversation…"),
-        model.threadFailed && [
-          h.p
-            .attr("role", "alert")
-            .children("Could not load the conversation."),
-          h.button
-            .attr("type", "button")
-            .on("click", () => interact(Message.RetriedThread()))
-            .children("Retry conversation"),
-        ],
-        messages.length > 0 && [
+        ...(model.threadFailed
+          ? [
+              h.p
+                .attr("role", "alert")
+                .children("Could not load the conversation."),
+              h.button
+                .attr("type", "button")
+                .on("click", () => interact(Message.RetriedThread()))
+                .children("Retry conversation"),
+            ]
+          : []),
+        messages.length > 0 &&
           h.header
             .class("inbox-conversation-heading")
             .children(
@@ -902,93 +821,42 @@ export const readerView = (model: Reader, h: H) => {
                   noiseSender,
                 ),
             ),
-          h.ol
-            .class("inbox-thread")
-            .attr("aria-label", "Conversation messages")
-            .children(
-              messages.flatMap((message, index) => {
-                if (firstHidden && index > 0 && index <= middle) return [];
-                const { id, folder, from, timestamp: time, unread } = message;
-                const address = message.people?.sender?.address || from;
-                const person = profiles.get(normalizePersonEmail(address));
-                const name = person?.name || message.people?.sender?.name || "";
-                const expanded = active?.id === id;
-                const preview = expanded ? undefined : message.bodyPreview;
-                const previewId = `mail-preview-${id}`;
-                const row = itemDisclosure(
-                  {
-                    key: id,
-                    variant: "outline",
-                    media: profileAvatar(h, {
-                      key: `sender/${id}`,
-                      address,
-                      person,
-                      name,
-                      appearance: message.people?.sender?.appearance,
-                      editLabel: model.readOnly
-                        ? undefined
-                        : `Edit profile for ${address}`,
-                      canLinkSender:
-                        model.folder === "noise" && folder === "inbox",
-                    }),
-                    summary: [
-                      preview
-                        ? h.span
-                            .class("inbox-message-preview")
-                            .attr("id", previewId)
-                            .children(preview)
-                        : h.span
-                            .class("inbox-message-sender")
-                            .children(name || address || "Unknown sender"),
-                      unread &&
-                        h.span.class("inbox-thread-unread").children("Unread"),
-                    ],
-                    trailing: [
-                      expanded && messageTools(model, h),
-                      timestamp(time, now, h, formatMailTimestamp),
-                    ],
-                    toggle:
-                      messages.length > 1
-                        ? {
-                            label: `Message from ${address || "unknown sender"}, ${messageDateFormat.format(time)}${unread ? ", unread" : ""}`,
-                            onClick: interact(Message.ToggledMessage({ id, folder })),
-                            attributes: {
-                              "data-thread-message-id": id,
-                              "aria-describedby": preview
-                                ? previewId
-                                : undefined,
-                            },
-                          }
-                        : undefined,
-                    panel: expanded ? entryContent(model, h) : undefined,
-                  },
-                  h,
-                );
-                return index === 0 && firstHidden
-                  ? [
-                      row,
-                      h.li.key("thread-middle").children(
-                        button(h, {
-                          variant: "ghost",
-                          size: "sm",
-                          onPress: interact(
-                            Message.RevealedMiddle({
-                              firstMessageId: firstHidden,
-                            }),
-                          ),
-                        }).children(
-                          `Show ${middle} hidden ${middle === 1 ? "message" : "messages"}`,
-                        ),
-                      ),
-                    ]
-                  : [row];
-              }),
+      ],
+      active: active && {
+        id: active.id,
+        content: [entryContent(model, h)],
+        actions: messageTools(model, h),
+      },
+      sender: ({ id, folder, people }, address) => {
+        const person = profiles.get(normalizePersonEmail(address));
+        const name = person?.name || people?.sender?.name || "";
+        return {
+          name,
+          picture: profileAvatar(h, {
+            key: `sender/${id}`,
+            address,
+            person,
+            name,
+            appearance: people?.sender?.appearance,
+            editLabel: model.readOnly
+              ? undefined
+              : `Edit profile for ${address}`,
+            canLinkSender: model.folder === "noise" && folder === "inbox",
+          }),
+        };
+      },
+      onToggle: ({ id, folder }) =>
+        interact(Message.ToggledMessage({ id, folder })),
+      hidden: firstHidden
+        ? {
+            count: middle,
+            reveal: interact(
+              Message.RevealedMiddle({ firstMessageId: firstHidden }),
             ),
-        ],
-        active &&
-          !messages.some(({ id }) => id === active.id) &&
-          entryContent(model, h),
-        quickReply(model, selected, messages, h),
-      ),
-    );
+          }
+        : undefined,
+      after: [quickReply(model, selected, messages, h)],
+    },
+    h,
+  );
 };

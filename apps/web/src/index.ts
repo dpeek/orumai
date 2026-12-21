@@ -130,6 +130,7 @@ import {
 import * as PasswordRecovery from "./password-recovery.ts";
 import * as Search from "./search.ts";
 import * as SearchView from "./search-view.ts";
+import { rememberSearchScroll } from "./search-scroll.ts";
 import * as SearchMail from "./search-mail-detail.ts";
 import * as WorkspaceItem from "./workspace-item-detail.ts";
 import {
@@ -3053,6 +3054,7 @@ const update = (
         !confirmLeaveEditor()
       )
         return { model };
+      if (model.searchMail && route?.page === "mail") rememberSearchScroll();
       if (
         route &&
         mailboxFromSearch(url.search.slice(1)) === selectedMailbox()
@@ -4566,7 +4568,7 @@ const update = (
       if (!model.searchMail) return { model };
       if (
         message._tag === "SessionExpired" &&
-        model.searchMail.request === message.request
+        SearchMail.sessionExpired(model.searchMail, message.request)
       )
         return update(model, Message.SessionDenied());
       const result = SearchMail.update(model.searchMail, message);
