@@ -1,6 +1,7 @@
 import { taskRunnerScopes } from "@orumai/core/cli-auth";
 import { expect, it, vi } from "@effect/vitest";
 import { Database } from "bun:sqlite";
+import { TaskQueue } from "../../../../scripts/task-runner/queue.ts";
 import { Schema } from "effect";
 import {
   DecisionsSnapshot,
@@ -326,6 +327,103 @@ it("distinguishes an incomplete prerequisite from a changed approval in History"
   expect((await f.snapshot()).tasks.find((t) => t.id === taskId)?.hold).toBe(
     "approval",
   );
+});
+
+it("surfaces a sanitized claim blocker, keeps other work moving and clears it on recovery", async () => {
+  using sqlite = new Database(":memory:");
+  const f = await fixture(sqlite);
+  const g = (await f.snapshot(f.create)).goals[0]!;
+  const { approve } = await proposeImplementation(f, g);
+  const snapshot = await f.snapshot(approve);
+  const project = snapshot.projects.find((p) => p.id === f.projectId)!;
+  const task = snapshot.tasks[0]!;
+  using server = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    fetch: async (request) =>
+      f.request(new URL(request.url).pathname, {
+        method: request.method,
+        headers: request.headers,
+        body: request.body ? await request.arrayBuffer() : undefined,
+      }),
+  });
+  const queue = new TaskQueue(
+    server.url.origin,
+    f.issue(),
+    AbortSignal.timeout(15_000),
+    project,
+  );
+  const logs = vi.spyOn(console, "error").mockImplementation(() => {});
+  const fail = async (message: string, runId = id()) => {
+    // Simulate the D1 failure at claim time. Only the claim batch fails.
+    const batch = vi
+      .spyOn(f.env.DB, "batch")
+      .mockRejectedValueOnce(
+        new Error("D1_ERROR: private SQL", { cause: new Error(message) }),
+      );
+    try {
+      await expect(
+        queue.claimRun(task.id, task.revision!, runId, "assignment"),
+      ).rejects.toThrow(runId);
+    } finally {
+      batch.mockRestore();
+    }
+    return runId;
+  };
+  const failure = async () =>
+    (await f.snapshot()).tasks.find((t) => t.id === task.id)?.claimFailure;
+  try {
+    await queue.connect();
+    expect(await queue.next()).toMatchObject({ id: task.id });
+    const first = await fail("SQLITE_BUSY");
+    await fail("SQLITE_BUSY", first);
+    await fail("unclassified internal error");
+    expect(await failure()).toBeUndefined();
+    const third = await fail("database is locked");
+    expect(await failure()).toMatchObject({
+      kind: "temporary",
+      attempts: 3,
+      reference: third,
+    });
+    expect(await queue.next()).toBeUndefined();
+    const manual = id();
+    await createTask(
+      f.env.DB,
+      { accountId: "owner", kind: "owner" },
+      {
+        id: manual,
+        projectId: f.projectId,
+        title: "Other work",
+        assignee: "oru",
+      },
+      Date.now(),
+    );
+    expect(await queue.next()).toMatchObject({ id: manual });
+    sqlite.run("DELETE FROM task_claim_failures");
+    const depth = await fail(
+      "Expression tree is too large (maximum depth 100)",
+    );
+    expect(await failure()).toMatchObject({
+      kind: "depth",
+      attempts: 1,
+      reference: depth,
+    });
+    expect(logs).toHaveBeenCalledWith({
+      operation: "claim_task_run",
+      kind: "depth",
+      reference: depth,
+    });
+    expect(JSON.stringify(logs.mock.calls)).not.toContain("private SQL");
+    sqlite.run("UPDATE task_claim_failures SET retry_at = 0");
+    expect(
+      await queue.claimRun(task.id, task.revision!, id(), "assignment"),
+    ).toMatchObject({ approvedRelease: "review" });
+    expect(await failure()).toBeUndefined();
+    expect(sqlite.query("SELECT * FROM task_claim_failures").all()).toEqual([]);
+  } finally {
+    logs.mockRestore();
+    await queue.close();
+  }
 });
 
 it("retains the approval after task deletion and rejects another proposal on the original goal revision", async () => {

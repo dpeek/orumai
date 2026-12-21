@@ -199,6 +199,62 @@ const proposal: Decision = {
 };
 
 it.effect(
+  "shows a blocked claim with a log reference and no duplicate approval or retry action",
+  () =>
+    Effect.gen(function* () {
+      const taskId = crypto.randomUUID();
+      const reference = crypto.randomUUID();
+      for (const tab of ["needs", "history"] as const) {
+        const scene = yield* routeScene(route, {
+          ...selected,
+          tab,
+          data: {
+            ...data,
+            decisions: [
+              {
+                ...proposal,
+                approvedTaskId: taskId,
+                status: "answered",
+                events: [{ kind: "approve", text: "", at: 2, choice: null }],
+              },
+            ],
+            tasks: [
+              {
+                id: taskId,
+                projectId,
+                title: draft.title,
+                status: "not-started",
+                claimFailure: { kind: "depth", at: 3, attempts: 2, reference },
+              },
+            ],
+          },
+        });
+        const detail = HtmlLocator.role("region", { name: "Approved task" });
+        scene
+          .expect(
+            HtmlLocator.role("button", {
+              name: /Approved · blocked before start/,
+            }),
+          )
+          .toHaveAttribute("aria-current", "page");
+        scene.expect(detail).toHaveText(/D1’s expression depth limit/);
+        scene.expect(detail).toHaveText(/2 failed attempts/);
+        scene.expect(detail).toHaveText(new RegExp(reference));
+        scene
+          .expect(HtmlLocator.role("link", { name: draft.title }))
+          .toHaveAttribute("href", taskProjectPath(projectId, taskId));
+        for (const name of [
+          "Queue for branch review",
+          "Reconsider",
+          "Try again",
+          "Ask Oru for a task proposal",
+        ])
+          scene.expect(button(name)).toBeAbsent();
+      }
+    }),
+);
+
+it.effect(
   "requests one draft from Plan or an answered direction without approving work",
   () =>
     Effect.gen(function* () {

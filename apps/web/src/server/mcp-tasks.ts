@@ -75,6 +75,7 @@ import { listTaskProjects } from "./task-projects-store.ts";
 import {
   checkTaskApproval,
   claimTaskRunWithApproval,
+  recordClaimFailure,
   updateTaskRun,
 } from "./task-runs-store.ts";
 
@@ -187,16 +188,25 @@ export const registerTaskRunnerTools = (
       outputSchema: standardSchema(TaskRunClaimReceipt),
     },
     (input) =>
-      runTool("Could not claim the task.", async () => {
-        const claim = await claimTaskRunWithApproval(
-          db,
-          actor,
-          input,
-          Date.now(),
-        );
-        if (claim.revision) notifyItemChange(actor.accountId, tasksChanged);
-        return result(claim);
-      }),
+      runTool(
+        "Could not claim the task.",
+        async () => {
+          const claim = await claimTaskRunWithApproval(
+            db,
+            actor,
+            input,
+            Date.now(),
+          );
+          if (claim.revision) notifyItemChange(actor.accountId, tasksChanged);
+          return result(claim);
+        },
+        {
+          operation: "claim_task_run",
+          reference: input.runId,
+          report: (failure) =>
+            recordClaimFailure(db, actor, input, failure, Date.now()),
+        },
+      ),
   );
   server.registerTool(
     "check_task_approval",

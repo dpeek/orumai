@@ -156,23 +156,50 @@ export const visibleGoals = (model: Model) =>
       (a, b) =>
         order[a.horizon] - order[b.horizon] || b.updatedAt - a.updatedAt,
     );
-export const needsCount = (model: Model) =>
-  model.data?.decisions.filter(
+export const approvedTask = (data: DecisionsSnapshot, decision: Decision) =>
+  decision.approvedTaskId
+    ? data.tasks.find(
+        (task) =>
+          task.id === decision.approvedTaskId &&
+          task.projectId === decision.projectId,
+      )
+    : undefined;
+
+// A blocked claim needs attention, but the approval stays answered. Reuse
+// the History record so retries can never create new inbox rows.
+const inbox = (model: Model) => {
+  const { data } = model;
+  if (!data) return [];
+  const blocked = new Map<string, string>();
+  for (const task of data.tasks) {
+    if (task.claimFailure) blocked.set(task.id, task.projectId);
+  }
+  return data.decisions.filter(
     (d) =>
-      included(model, d.projectId) && effectiveStatus(d, model.now) === "open",
-  ).length ?? 0;
+      included(model, d.projectId) &&
+      (d.approvedTaskId
+        ? blocked.get(d.approvedTaskId) === d.projectId
+        : effectiveStatus(d, model.now) === "open"),
+  );
+};
+export const needsCount = (model: Model) => inbox(model).length;
 
 export const visibleDecisions = (model: Model) => {
-  const history = model.tab === "history";
+  if (model.tab === "needs")
+    return inbox(model).sort(
+      (a, b) =>
+        Number(!!b.approvedTaskId) - Number(!!a.approvedTaskId) ||
+        a.createdAt - b.createdAt,
+    );
   const words = model.query.toLowerCase().trim().split(/\s+/u);
   const data = model.data;
   if (!data || model.tab === "plan") return [];
   return data.decisions
     .filter((d) => {
       if (!included(model, d.projectId)) return false;
-      if (!history) return effectiveStatus(d, model.now) === "open";
       if (!d.events.length && !d.approvedTaskId) return false;
       if (!model.query.trim()) return true;
+      const failure = approvedTask(data, d)?.claimFailure;
       const haystack = [
         data.projects.find((p) => p.id === d.projectId)?.name,
         data.goals.find((g) => g.id === d.goalId)?.title,
@@ -180,6 +207,7 @@ export const visibleDecisions = (model: Model) => {
         d.rationale,
         d.implementation && implementationDescription(d.implementation),
         d.approvedTaskId && "approved",
+        failure && `blocked ${failure.kind} ${failure.reference}`,
         ...d.options,
         ...d.events.map((e) => e.text),
       ]
@@ -187,9 +215,7 @@ export const visibleDecisions = (model: Model) => {
         .toLowerCase();
       return words.every((w) => haystack.includes(w));
     })
-    .sort((a, b) =>
-      history ? b.updatedAt - a.updatedAt : a.createdAt - b.createdAt,
-    );
+    .sort((a, b) => b.updatedAt - a.updatedAt);
 };
 
 export const selectedDecision = (m: Model) =>
@@ -372,11 +398,19 @@ function received(m: Model, data: DecisionsSnapshot): Model {
     // If another tab resolves the question mid-edit, keep both drafts with
     // their original question. Never transfer them to the next inbox row.
     const decision = selectedDecision(next);
-    if (m.tab === "needs" && decision?.approvedTaskId && !m.note.trim())
+    const blocked = decision && approvedTask(data, decision)?.claimFailure;
+    if (
+      m.tab === "needs" &&
+      decision?.approvedTaskId &&
+      !selectedDecision(m)?.approvedTaskId &&
+      !m.note.trim()
+    ) {
+      if (blocked) return selection(next, decision.id, m.detailOpen);
       return {
         ...selection({ ...next, tab: "history", query: "" }, decision.id, true),
         notice: "This proposal was already approved.",
       };
+    }
     if (
       m.tab === "needs" &&
       decision &&
@@ -420,7 +454,7 @@ function received(m: Model, data: DecisionsSnapshot): Model {
         error: staleGoal ? outdatedGoal : m.attempt ? m.error : null,
         notice: tasksMoved
           ? "Removed links to tasks that are no longer in this project."
-          : jobEnded && m.notice !== conflictNotice
+          : (jobEnded || blocked) && m.notice !== conflictNotice
             ? null
             : m.notice,
       };
@@ -671,10 +705,13 @@ export function update(m: Model, msg: Message): Result {
       return jump(m, "plan", msg.id);
     case "OpenDecision": {
       const row = m.data?.decisions.find((r) => r.id === msg.id);
-      return row
+      return row && m.data
         ? jump(
             m,
-            effectiveStatus(row, m.now) === "open" ? "needs" : "history",
+            effectiveStatus(row, m.now) === "open" ||
+              approvedTask(m.data, row)?.claimFailure
+              ? "needs"
+              : "history",
             row.id,
           )
         : { model: m };

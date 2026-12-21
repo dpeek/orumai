@@ -371,7 +371,7 @@ export const listTasks = async (
 ) => {
   const filters: string[] = [];
   const parameters: Array<string | number | null> = [account];
-  const filter = (sql: string, parameter: string | null) => {
+  const filter = (sql: string, parameter: string | number | null) => {
     filters.push(sql);
     parameters.push(parameter);
   };
@@ -395,7 +395,12 @@ export const listTasks = async (
     );
   if (dueOnOrAfter) filter("t.due_on >= ?", dueOnOrAfter);
   if (dueOnOrBefore) filter("t.due_on <= ?", dueOnOrBefore);
-  if (runnerQueue)
+  if (runnerQueue) {
+    filter(
+      `NOT EXISTS (SELECT 1 FROM task_claim_failures f
+       WHERE f.account_id = ?1 AND f.task_id = i.id AND f.revision = i.revision AND f.retry_at > ?)`,
+      Date.now(),
+    );
     filters.push(
       `EXISTS (SELECT 1 FROM main.tasks original
       JOIN main.items original_item ON original_item.account_id = original.account_id
@@ -409,7 +414,7 @@ export const listTasks = async (
       runnerTaskIsUnblocked,
       runnerApprovalEligible(approvalProtocol === 1),
     );
-  else if (unblockedOnly) filters.push(taskIsUnblocked);
+  } else if (unblockedOnly) filters.push(taskIsUnblocked);
   const conditions = filters.map((clause) => `AND ${clause}`).join("\n");
   const { results } = await db
     .prepare(

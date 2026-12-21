@@ -15,6 +15,7 @@ import {
   dirty,
   discardsDraft,
   location,
+  needsCount,
   selectedDecision,
   visibleDecisions,
   visibleGoals,
@@ -422,4 +423,85 @@ it("blocks stale proposals even when the decision revision itself has not change
     expect(rejected.commands).toBeUndefined();
     expect(rejected.model.error).toBeTruthy();
   }
+});
+
+it("surfaces a blocked task once under its existing approval and clears it on recovery", () => {
+  const approved: Decision = {
+    ...offer,
+    createdAt: other.createdAt + 1,
+    status: "answered",
+    approvedTaskId: uuid(),
+    events: [{ kind: "approve", text: "", at: 3, choice: null }],
+  };
+  const task = {
+    id: approved.approvedTaskId!,
+    projectId: first.id,
+    title: approved.question,
+    status: "not-started",
+  };
+  const claimFailure = {
+    kind: "depth" as const,
+    reference: uuid(),
+    at: 100,
+    attempts: 3,
+  };
+  const blocked = {
+    ...data,
+    decisions: [other, approved],
+    tasks: [{ ...task, claimFailure }],
+  };
+  const showing = receive(
+    step(
+      initial,
+      M.Opened({
+        accountId: "owner",
+        route: { tab: "needs", projectIds: [], id: approved.id },
+      }),
+    ),
+    blocked,
+  );
+  expect(visibleDecisions(showing)).toEqual([approved, other]);
+  expect(needsCount(showing)).toBe(2);
+  expect(needsCount(step(showing, M.ToggledProject({ id: second.id })))).toBe(
+    1,
+  );
+  const refreshed = receive(step(showing, M.Poll()), {
+    ...blocked,
+    tasks: [{ ...task, claimFailure: { ...claimFailure, attempts: 4 } }],
+  });
+  expect(refreshed).toMatchObject({
+    tab: "needs",
+    selectedId: approved.id,
+    notice: null,
+  });
+  expect(needsCount(refreshed)).toBe(2);
+  expect(
+    step(
+      refreshed,
+      approve,
+      M.Answer(),
+      M.Reconsider(),
+      M.Defer(),
+      M.Decline(),
+    ),
+  ).toBe(refreshed);
+  const history = step(
+    refreshed,
+    M.Switched({ tab: "history" }),
+    M.Queried({ query: "blocked " + claimFailure.reference }),
+  );
+  expect(visibleDecisions(history)).toEqual([approved]);
+  const recovered = receive(step(refreshed, M.Poll()), {
+    ...blocked,
+    tasks: [{ ...task, status: "in-progress" }],
+  });
+  expect(recovered).toMatchObject({
+    tab: "needs",
+    selectedId: other.id,
+    notice: null,
+  });
+  expect(visibleDecisions(recovered)).toEqual([other]);
+  expect(
+    visibleDecisions(step(recovered, M.Switched({ tab: "history" }))),
+  ).toEqual([approved]);
 });

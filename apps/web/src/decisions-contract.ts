@@ -1,5 +1,6 @@
 import { Schema } from "effect";
 import { ItemId } from "./items-contract.ts";
+import { McpDiagnostic } from "./mcp-diagnostic.ts";
 import { Project } from "./task-projects-contract.ts";
 import { TaskReleaseMode, TaskRun } from "./task-run-contract.ts";
 import { TaskTitle } from "./tasks-contract.ts";
@@ -163,6 +164,13 @@ export const DecisionsSnapshot = Schema.Struct({
       projectId: ItemId,
       revision: Schema.optionalKey(ItemId),
       hold: Schema.optionalKey(Schema.Literals(["approval", "prerequisites"])),
+      claimFailure: Schema.optionalKey(
+        Schema.Struct({
+          ...McpDiagnostic.fields,
+          at: Schema.Int,
+          attempts: Schema.Int,
+        }),
+      ),
       latestRun: Schema.optionalKey(TaskRun),
     }),
   ),

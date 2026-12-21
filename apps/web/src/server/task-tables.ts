@@ -104,6 +104,29 @@ export const tasks = sqliteTable(
   ],
 );
 
+// A failed claim has no run or lease. Keep its diagnostic private and scoped
+// to one revision so an old failure never blocks edited or recreated work.
+export const taskClaimFailures = sqliteTable(
+  "task_claim_failures",
+  {
+    accountId: text("account_id").notNull(),
+    taskId: text("task_id").notNull(),
+    revision: text().notNull(),
+    reference: text().notNull(),
+    kind: text().notNull(),
+    attempts: integer().notNull(),
+    at: integer().notNull(),
+    retryAt: integer("retry_at").notNull(),
+  },
+  (table) => [
+    primaryKey({ columns: [table.accountId, table.taskId] }),
+    foreignKey({
+      columns: [table.accountId, table.taskId],
+      foreignColumns: [tasks.accountId, tasks.itemId],
+    }).onDelete("cascade"),
+  ],
+);
+
 export const taskRuns = sqliteTable(
   "task_runs",
   {

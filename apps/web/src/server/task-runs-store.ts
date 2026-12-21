@@ -11,6 +11,7 @@ import {
   type TaskRunUpdateReceipt,
 } from "../task-run-contract.ts";
 import type { WorkspaceActor } from "../tasks-contract.ts";
+import type { McpDiagnostic } from "../mcp-diagnostic.ts";
 import { ownerId } from "./auth.ts";
 import { initialWorkspace } from "./soup-scope.ts";
 import { runnerProject } from "./task-projects-store.ts";
@@ -53,6 +54,47 @@ export const activeTaskRunLeases = async (
     .all<TaskRunLease>();
   return results;
 };
+
+// Record only exceptions for a still-unclaimed revision. A lost race returns
+// a null receipt and never creates a blocker. The next scan can skip this
+// candidate while other tasks proceed, without granting any new authority.
+export async function recordClaimFailure(
+  db: D1Database,
+  { accountId, kind }: WorkspaceActor,
+  input: typeof TaskRunClaim.Type,
+  failure: McpDiagnostic,
+  now: number,
+) {
+  if (kind !== "oru" || accountId !== ownerId || !input.projectId) return;
+  const delay = { depth: 300_000, temporary: 30_000, unknown: 60_000 }[
+    failure.kind
+  ];
+  await db
+    .prepare(
+      `INSERT INTO task_claim_failures (account_id, task_id, revision, reference, kind, attempts, at, retry_at)
+     SELECT ?1, ?2, ?3, ?4, ?5, 1, ?6, ?7
+     FROM tasks t JOIN items i ON i.account_id = t.account_id AND i.id = t.item_id
+     WHERE t.account_id = ?1 AND t.item_id = ?2 AND i.revision = ?3
+       AND t.project_id = ?8 AND t.status = 'not-started'
+       AND (t.assignee = 'oru' OR ${runnerReadyTag("?2")})
+     ON CONFLICT (account_id, task_id) DO UPDATE SET
+       revision = excluded.revision, reference = excluded.reference, kind = excluded.kind,
+       attempts = CASE WHEN revision = excluded.revision THEN attempts + 1 ELSE 1 END,
+       at = excluded.at, retry_at = excluded.retry_at
+     WHERE reference <> excluded.reference AND at <= excluded.at`,
+    )
+    .bind(
+      accountId,
+      input.taskId,
+      input.revision,
+      failure.reference,
+      failure.kind,
+      now,
+      now + delay,
+      input.projectId,
+    )
+    .run();
+}
 
 export const claimTaskRunWithApproval = async (
   db: D1Database,
@@ -170,6 +212,13 @@ export const claimTaskRunWithApproval = async (
         repository?.baseBranch ?? null,
         ...(supportsApprovals ? [revision, now] : []),
       ),
+    db
+      .prepare(
+        `DELETE FROM task_claim_failures WHERE account_id = ?1 AND task_id = ?2
+        AND revision = ?3 AND EXISTS (SELECT 1 FROM task_runs r
+          WHERE r.account_id = ?1 AND r.task_id = ?2 AND r.id = ?4 AND r.claim_revision = ?5)`,
+      )
+      .bind(account, taskId, revision, runId, claimRevision),
   ]);
   const receipt = run!.results[0];
   return {

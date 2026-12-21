@@ -40,6 +40,7 @@ import {
   Message,
   type Model,
   approvalIssue,
+  approvedTask,
   effectiveStatus,
   needsCount,
   proposalLimit,
@@ -86,6 +87,7 @@ const eventLabels: Record<DecisionEvent["kind"], string> = {
 
 type Task = Data["tasks"][number];
 const taskProgress = (task: Task, now: number) => {
+  if (task.claimFailure) return "blocked before start";
   if (task.hold === "prerequisites") return "waiting for prerequisites";
   if (task.hold === "approval") return "approval needs review";
   return (
@@ -100,12 +102,39 @@ const taskLink = (h: H, task: Task, now: number) =>
       .children(task.title),
     h.span.class("decision-muted").children(" · ", taskProgress(task, now)),
   );
-const approvedTask = (data: Data, decision: Decision) =>
-  data.tasks.find(
-    (task) =>
-      task.id === decision.approvedTaskId &&
-      task.projectId === decision.projectId,
+const claimFailureDetail = (
+  failure: NonNullable<Task["claimFailure"]>,
+  now: number,
+  h: H,
+) => {
+  const { kind, reference, at, attempts } = failure;
+  const reason = {
+    depth:
+      "The Worker needs a fix. Its task query exceeds D1’s expression depth limit.",
+    temporary:
+      "A temporary service error prevented Oru from starting this task.",
+    unknown:
+      "Oru could not start this task. Check the runner logs using the reference below.",
+  }[kind];
+  return alert(
+    {
+      severity: "warning",
+      announcement: "status",
+      message: reason + " Keep this approval. Oru will retry automatically.",
+      action: h.div
+        .class("decision-meta")
+        .children(
+          h.span.children(
+            attempts === 1 ? "1 failed attempt" : `${attempts} failed attempts`,
+            " · Last tried ",
+            timestamp(at, now, h),
+          ),
+          h.span.children("Log reference ", h.code.children(reference)),
+        ),
+    },
+    h,
   );
+};
 
 const decisionLabel = (data: Data, decision: Decision, now: number) => {
   if (decision.approvedTaskId) {
@@ -914,7 +943,13 @@ const implementationReview = (
             {
               title: "Approved task",
               content: task
-                ? taskLink(h, task, model.now)
+                ? h.div
+                    .class("decision-approval")
+                    .children(
+                      taskLink(h, task, model.now),
+                      task.claimFailure &&
+                        claimFailureDetail(task.claimFailure, model.now, h),
+                    )
                 : h.p.children(
                     "This task is no longer available in the project.",
                   ),

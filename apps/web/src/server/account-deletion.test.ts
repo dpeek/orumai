@@ -260,6 +260,9 @@ it("revokes access atomically, preserves shared data and resumes an interrupted 
       "INSERT INTO task_runs (account_id, task_id, id, claim_revision, phase, started_at, updated_at) VALUES ($member, 'task', 'run', 'v', 'running', 1, 1)",
     );
     seed(
+      "INSERT INTO task_claim_failures (account_id, task_id, revision, reference, kind, attempts, at, retry_at) VALUES ($member, 'prerequisite', 'r', 'attempt', 'unknown', 1, 1, 2)",
+    );
+    seed(
       "INSERT INTO items (account_id, id, kind, title, revision, created_at, updated_at) VALUES ($member, 'view', 'view', 'View', 'v', 1, 1)",
     );
     seed(
@@ -566,6 +569,7 @@ it("revokes access atomically, preserves shared data and resumes an interrupted 
     "task_projects",
     "saved_views",
     "task_runs",
+    "task_claim_failures",
     "task_attachments",
     "task_attachment_drafts",
     "deleted_task_attachments",

@@ -119,6 +119,16 @@ goal, recent decisions for that goal, up to 50 task summaries and excerpts
 from up to four documents linked directly to that project. Filtering the
 inbox never combines project contexts. Review the proposed question or reply
 here. Failed or expired requests can be retried from the goal or decision.
+If Oru repeatedly fails to start an approved task, the original approval
+returns to **Needs you**. A D1 expression depth error appears on the first
+failure. Other errors appear after three attempts on the same revision.
+Use the log reference to find the attempt in Worker logs or `oru runner logs`.
+Keep the existing approval. Queue scans skip the failed revision for five
+minutes after a depth error, 30 seconds after a temporary error or one minute
+after an unknown error, so other tasks can start. The warning clears when
+the claim succeeds or the task changes. If the database is unavailable the
+Worker can log the failure even when it cannot store an inbox warning.
+
 Roll out the D1 migration and Worker before updating the runner. Older
 runners can still claim manual work but skip approved tasks. See the
 [work model](doc/work-model.md) and [Decisions roadmap](doc/decisions.md).

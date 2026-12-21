@@ -5,6 +5,7 @@ import {
 import { taskRunnerMcpPath } from "@orumai/core/cli-auth";
 import { Schema, Struct } from "effect";
 import { Tag, tagNameKey } from "../../apps/web/src/items-contract.ts";
+import { McpDiagnostic } from "../../apps/web/src/mcp-diagnostic.ts";
 import {
   McpProjectPage,
   McpTask,
@@ -109,7 +110,19 @@ export class TaskQueue {
     args: Record<string, unknown>,
   ) {
     const result = await this.call(name, args);
-    if (result.isError) throw new Error(`MCP ${name} failed.`);
+    if (result.isError) {
+      const diagnostic = result._meta?.orumai;
+      if (!Schema.is(McpDiagnostic)(diagnostic))
+        throw new Error(`MCP ${name} failed.`);
+      const reason = {
+        depth: "D1 expression depth exceeded. The query needs a fix.",
+        temporary: "Temporary service failure.",
+        unknown: "Unexpected service failure.",
+      }[diagnostic.kind];
+      throw new Error(
+        `MCP ${name} failed. ${reason} Reference ${diagnostic.reference}.`,
+      );
+    }
     return Schema.decodeUnknownSync(schema)(result.structuredContent);
   }
 

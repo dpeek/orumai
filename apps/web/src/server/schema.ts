@@ -105,6 +105,7 @@ export {
   taskAttachments,
   taskChanges,
   taskRuns,
+  taskClaimFailures,
   taskViews,
   taskProjects,
   workspaceDeletedTaskAttachments,

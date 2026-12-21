@@ -57,8 +57,9 @@ const linkedTaskIds = `(SELECT json_group_array(selected.value)
 
 type TaskRow = Omit<
   DecisionsSnapshot["tasks"][number],
-  "latestRun" | "hold"
+  "latestRun" | "hold" | "claimFailure"
 > & {
+  claimFailure: string | null;
   hold: "approval" | "prerequisites" | null;
   latestRun: string | null;
 };
@@ -139,10 +140,16 @@ export async function readDecisions(
                     WHEN NOT (${runnerTaskIsUnblocked}) THEN 'prerequisites'
                   END
                 END AS hold,
+                CASE WHEN f.task_id IS NOT NULL THEN json_object(
+                  'kind', f.kind, 'reference', f.reference, 'attempts', f.attempts, 'at', f.at)
+                END AS claimFailure,
                 ${latestRunExpression} AS latestRun
              FROM workspace_tasks t JOIN projects p ON p.id = t.project_id
              JOIN workspace_items i ON i.workspace_id = t.workspace_id AND i.id = t.item_id AND i.kind = 'task'
              LEFT JOIN task_approvals approval ON approval.task_id = t.item_id AND approval.project_id = p.id
+             LEFT JOIN task_claim_failures f ON f.task_id = approval.task_id AND f.account_id = ?1
+               AND f.revision = i.revision AND t.status = 'not-started'
+               AND (f.kind = 'depth' OR f.attempts >= 3)
              LEFT JOIN workspace_task_runs r ON r.workspace_id = t.workspace_id AND r.task_id = t.item_id
                AND approval.task_id IS NOT NULL
              WHERE t.workspace_id = (${initialWorkspace}) AND ${validItemId("i.id")}
@@ -190,9 +197,12 @@ export async function readDecisions(
       })),
     tasks: ((tasks?.results ?? []) as TaskRow[])
       .filter((t) => projectIds.has(t.projectId))
-      .map(({ latestRun, hold, ...task }) => ({
+      .map(({ latestRun, hold, claimFailure, ...task }) => ({
         ...task,
         ...(hold ? { hold } : {}),
+        ...(claimFailure && !hold
+          ? { claimFailure: JSON.parse(claimFailure) }
+          : {}),
         ...(latestRun ? { latestRun: JSON.parse(latestRun) } : {}),
       })),
     planning: ((jobs?.results ?? []) as JobRow[])
