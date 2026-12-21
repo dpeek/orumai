@@ -386,8 +386,8 @@ export const view = function tasksView(
   const { selectedId, folderSheet, list, savedViews } = model;
   const drawerTriggerId = `${folderSheet.id}-button`;
   const split = isWorkspaceSplit(model.layout);
-  const hasSelection = selectedId !== null || !!scopedSelection;
-  const listVisible = !hasSelection || split;
+  const taskSelected = selectedId !== null || !!scopedSelection;
+  const listVisible = !taskSelected || split;
   const hasInitial = scope.workspaces.some(({ initial }) => initial);
   const project = selectedProject(model);
   const embedded = project && !split;
@@ -545,7 +545,7 @@ export const view = function tasksView(
         ),
       },
       list: taskList(model, viewInputs, controls ?? [], h),
-      hasSelection,
+      hasSelection: taskSelected || (split && !!project),
       detail,
       sheet: navigationDrawer(
         {

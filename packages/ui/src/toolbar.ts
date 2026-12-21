@@ -48,22 +48,14 @@ const styles = stylex.create({
     flexShrink: 0,
     paddingBlock: "0.25rem",
     paddingInline: "0.5rem",
-    borderBlockEndWidth: 1,
-    borderBlockEndStyle: "solid",
-    borderBlockEndColor: controls.border,
     backgroundColor: controls.surface,
   },
   action: {
-    gap: "0.375rem",
-    paddingInline: "0.75rem",
-    minInlineSize: "2.75rem",
-    fontSize: "0.875rem",
     textDecoration: "none",
     whiteSpace: "nowrap",
   },
-  iconOnly: { inlineSize: "2.75rem", paddingInline: 0 },
   responsiveAction: {
-    inlineSize: { "@container detail-toolbar (width <= 28rem)": "2.75rem" },
+    inlineSize: { "@container detail-toolbar (width <= 28rem)": "2rem" },
     paddingInline: { "@container detail-toolbar (width <= 28rem)": 0 },
   },
   actionLabel: {
@@ -169,10 +161,12 @@ export const ToolbarAction = <Message>(
   const { label, iconPaths, iconOnly, pending, href, onPress } = props;
   const disabled = Boolean(props.disabled || pending);
   const className = [
-    buttonClassName({ variant: props.variant ?? "ghost" }),
+    buttonClassName({
+      variant: props.variant ?? "ghost",
+      size: iconOnly ? "icon-sm" : "sm",
+    }),
     stylex.props(
       styles.action,
-      iconOnly && styles.iconOnly,
       !iconOnly && !props.keepLabel && styles.responsiveAction,
     ).className,
   ].join(" ");

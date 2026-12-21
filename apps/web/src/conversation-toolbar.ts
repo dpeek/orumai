@@ -85,7 +85,7 @@ export const conversationDetailToolbar = <Message>(
         id: actions.menu.id,
         open: actions.menu.isOpen,
         label: "More conversation actions",
-        fullSize: true,
+        title: "More conversation actions",
         disabled: actions.busy || actions.disabled,
         items: actions.items,
         emit,

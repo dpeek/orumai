@@ -30,6 +30,7 @@ const Section = Html.component({
   update: ($, message) => $.emit(message),
   view: (h) =>
     h.div
+      .class("route-section")
       .style({ display: "contents" })
       .children(h.props.render(withViewDispatch(h, h.props.dispatch), h.slots)),
 });

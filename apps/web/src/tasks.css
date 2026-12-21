@@ -284,7 +284,10 @@
   color: var(--text);
 }
 
-.workspace-split > .item-detail:has(> [data-slot="detail-toolbar"]) {
+.workspace-split > .item-detail:has(> [data-slot="detail-toolbar"]),
+.workspace-split
+  > .route-section
+  > .item-detail:has(> [data-slot="detail-toolbar"]) {
   grid-row: 1 / -1;
 }
 

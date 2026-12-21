@@ -67,3 +67,11 @@
   border-color: var(--border);
   box-shadow: none;
 }
+
+@media (pointer: coarse) {
+  [data-slot="detail-toolbar"]
+    :is([data-slot="button"], a[data-slot="tooltip-trigger"]) {
+    min-inline-size: 2.75rem;
+    min-block-size: 2.75rem;
+  }
+}

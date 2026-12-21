@@ -292,7 +292,7 @@ const detailActions = (h: Builder, { canEdit, canDelete }: ActionsView) =>
     canEdit &&
       button(h, {
         variant: "ghost",
-        size: "icon",
+        size: "icon-sm",
         onPress: interact(People.Message.EditedRecord()),
       })
         .ref(editButton)

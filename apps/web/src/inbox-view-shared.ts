@@ -34,7 +34,7 @@ export const actionMenu = <ParentMessage>(
     items,
     disabled,
     rowLinkId,
-    fullSize,
+    title,
     emit,
   }: {
     id: string;
@@ -43,7 +43,7 @@ export const actionMenu = <ParentMessage>(
     items: readonly Menu.Item<string>[];
     disabled?: boolean;
     rowLinkId?: string;
-    fullSize?: boolean;
+    title?: string;
     emit: (message: typeof Menu.Message.Type) => ParentMessage;
   },
 ) =>
@@ -57,12 +57,12 @@ export const actionMenu = <ParentMessage>(
           contextLabel: null,
           rowLinkId: rowLinkId ?? null,
           hideRowTrigger: rowLinkId !== undefined,
-          triggerSize: rowLinkId || fullSize ? "icon" : "icon-sm",
+          triggerSize: rowLinkId ? "icon" : "icon-sm",
           triggers: [
             {
               label,
               iconPaths: ellipsisIconPaths,
-              ...(fullSize ? { title: label } : {}),
+              title,
             },
           ],
           content: {

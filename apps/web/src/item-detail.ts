@@ -265,7 +265,7 @@ export const detailMore = <Message>(
           contextLabel: null,
           rowLinkId: null,
           hideRowTrigger: false,
-          triggerSize: "icon",
+          triggerSize: "icon-sm",
           triggers: [
             {
               label: "More actions",
