@@ -41,6 +41,22 @@ The runner opens Tasks in its signed-in browser. Automation that needs to sign i
 
 The runner closes the managed browser and dev server when the task ends. For a dev server you launched locally, stop it with Ctrl+C. An automation that starts its own dev server should keep its supervisor alive, send `SIGINT` to the process group, and wait for Alchemy to stop its children.
 
+### Checking D1 queries
+
+Run `bun run orumai:verify` with the `sqlite3` CLI on your path. The shared
+[D1 test adapter](apps/web/src/server/d1-test-adapter.ts) captures distinct
+statements for each fixture schema. After the tests it prepares the reads
+and writes with `EXPLAIN QUERY PLAN` at SQLite expression depth 100, including
+statements whose errors the application handles. The check never replays
+the writes. Only query variants exercised by tests are covered.
+
+For an early warning at depth 90, run a focused suite with
+`ORUMAI_D1_DEPTH_REPORT=1 bun run test apps/web/src/server/search.test.ts`.
+If a query exceeds the limit, resolve the relevant rows once by key and
+join them to the operation. Keep authority checks and mutations in the
+same statement. Check the query plan and test both allowed and rejected
+cases. A CTE on its own does not guarantee a shallower expression.
+
 ## Project details
 
 Select a project in Tasks to see its description, repository, base branch,

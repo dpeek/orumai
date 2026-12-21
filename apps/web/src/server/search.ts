@@ -92,6 +92,14 @@ const searchItems = async (
   format: string | null | undefined,
 ) => {
   const visible = readableItemReference(format);
+  // Resolve the relationship source once by ID before searching candidates.
+  // Nesting a second visibility check in the page filter exceeds D1's limit.
+  const source = relation
+    ? `(SELECT 1 FROM items i
+        WHERE i.account_id = ?1 AND i.id = ?6 AND ${visible}
+          ${relation.linked ? "" : "AND i.kind <> 'contact'"}
+        LIMIT 1) CROSS JOIN`
+    : "";
   const order =
     sort === "title"
       ? "title COLLATE NOCASE, id"
@@ -101,7 +109,7 @@ const searchItems = async (
       `WITH ${initialSoup("items", "item_tags", "item_relations", "links")},
        page AS MATERIALIZED (
        SELECT i.id, i.title, i.kind, i.updated_at AS timestamp
-       FROM items i
+       FROM ${source} items i
        WHERE i.account_id = ?1 AND i.kind IN (SELECT value FROM json_each(?2)) AND ${visible}
          AND ${titleWordsSql("i.title", "?3")}
          AND (?5 IS NULL OR EXISTS (
@@ -111,12 +119,7 @@ const searchItems = async (
          ))
          ${
            relation
-             ? `AND EXISTS (
-                  SELECT 1 FROM items i
-                  WHERE i.account_id = ?1 AND i.id = ?6 AND ${visible}
-                    ${relation.linked ? "" : "AND i.kind <> 'contact'"}
-                )
-                AND i.id <> ?6 AND i.id ${relation.linked ? "IN" : "NOT IN"} (
+             ? `AND i.id <> ?6 AND i.id ${relation.linked ? "IN" : "NOT IN"} (
                   SELECT second_id FROM item_relations WHERE account_id = ?1 AND first_id = ?6
                   UNION ALL
                   SELECT first_id FROM item_relations WHERE account_id = ?1 AND second_id = ?6
@@ -484,8 +487,9 @@ const aggregateSearch = async (
           ? "SELECT 1 WHERE false"
           : `${withRelation}, coverage AS (SELECT ? AS kinds)
        SELECT 1 FROM readable w CROSS JOIN args a
+       LEFT JOIN relation_sources source ON source.id = w.id
        WHERE (a.selected IS NULL OR w.id IN (SELECT value FROM json_each(a.selected)))
-       AND (a.relatedId IS NULL OR w.id IN (SELECT id FROM relation_sources))
+       AND (a.relatedId IS NULL OR source.id IS NOT NULL)
        AND ${authorizedFilters}
        AND (
          (a.tags IS NULL AND a.legacyTags IS NULL) OR

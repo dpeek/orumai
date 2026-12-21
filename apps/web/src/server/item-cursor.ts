@@ -54,10 +54,13 @@ export const itemCursorCondition = (
 
 // Batch this statement with account reads and writes so a concurrent edit
 // cannot make an older response appear newer than its contents.
-const cursor = (format: string, workspace?: string) => `SELECT coalesce((
-  SELECT version FROM item_changes WHERE account_id = ?1 AND ${itemCursorCondition(format, workspace)}
-  ORDER BY version DESC LIMIT 1
-), 0) AS itemVersion`;
+// MAX can seek the version index directly, without nesting the visibility
+// and access checks inside another scalar subquery.
+const cursor = (
+  format: string,
+  workspace?: string,
+) => `SELECT coalesce(max(version), 0) AS itemVersion
+  FROM item_changes WHERE account_id = ?1 AND ${itemCursorCondition(format, workspace)}`;
 
 export const itemCursorStatement = (db: D1Database, account: string) =>
   db

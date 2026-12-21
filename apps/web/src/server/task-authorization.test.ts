@@ -1,4 +1,4 @@
-import { expect, it, vi } from "@effect/vitest";
+import { expect, it } from "@effect/vitest";
 import { Database } from "bun:sqlite";
 import { taskRunnerScopes } from "@orumai/core/cli-auth";
 import { TaskQueue } from "../../../../scripts/task-runner/queue.ts";
@@ -7,7 +7,7 @@ import { createTask, listTasks, updateTask } from "./tasks-store.ts";
 import { createTag } from "./items-store.ts";
 import { setTaskDependency } from "./item-relations-store.ts";
 import { claimTaskRun, checkTaskApproval } from "./task-runs-store.ts";
-import { expectD1ReadDepth, setupWorker } from "./worker-test-fixture.ts";
+import { setupWorker } from "./worker-test-fixture.ts";
 
 const id = () => crypto.randomUUID();
 const owner = { accountId: "owner", kind: "owner" } as const;
@@ -126,10 +126,9 @@ async function fixture(sqlite: Database) {
   };
 }
 
-it("prepares the atomic assignment claim and its receipt within D1's depth limit", async () => {
+it("returns the claimed revision for an authorized assignment", async () => {
   using sqlite = new Database(":memory:");
   const { db, claim } = await fixture(sqlite);
-  const prepare = vi.spyOn(db, "prepare");
   const revision = await claimTaskRun(
     db,
     runner,
@@ -137,7 +136,6 @@ it("prepares the atomic assignment claim and its receipt within D1's depth limit
     10,
   );
   expect(revision).toBeTruthy();
-  await expectD1ReadDepth(sqlite, prepare.mock.calls);
 });
 
 it("protects both claim paths and filters invalid approvals before paging manual tasks", async () => {

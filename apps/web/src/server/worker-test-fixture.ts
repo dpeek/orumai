@@ -2,9 +2,6 @@ import type { RateLimit, SendEmail } from "@cloudflare/workers-types";
 import { expect, vi } from "@effect/vitest";
 import type { Database } from "bun:sqlite";
 import { ConfigProvider, Effect } from "effect";
-import { mkdtemp, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import type { WorkerEnv } from "../../../../alchemy.run.ts";
 import { invitationsPath } from "../account-invitation-contract.ts";
 import calendarFeedWorker from "./calendar-feed-worker.ts";
@@ -16,31 +13,6 @@ import type { WorkspaceActor } from "./workspace-access.ts";
 
 export const email = "owner@example.net";
 export const password = "p".repeat(43);
-
-export const expectD1ReadDepth = async (
-  sqlite: Database,
-  prepareCalls: readonly [string][],
-) => {
-  const directory = await mkdtemp(join(tmpdir(), "d1-read-depth-"));
-  try {
-    const path = join(directory, "fixture.sqlite");
-    await Bun.write(path, sqlite.serialize());
-    expect(prepareCalls.length).toBeGreaterThan(0);
-    const plans = prepareCalls.map(([sql]) => `EXPLAIN QUERY PLAN ${sql};`);
-    const result = Bun.spawnSync(
-      ["sqlite3", "-batch", "-bail", "-readonly", "-init", "/dev/null", path],
-      {
-        // SQLite applies expression limits when it prepares each statement.
-        stdin: new TextEncoder().encode(
-          `.limit expr_depth 100\n${plans.join("\n")}\n`,
-        ),
-      },
-    );
-    expect(result.exitCode, result.stderr.toString()).toBe(0);
-  } finally {
-    await rm(directory, { recursive: true, force: true });
-  }
-};
 
 export const workspaceActorFixture = (sqlite: Database, accountId: string) => {
   const actor = sqlite

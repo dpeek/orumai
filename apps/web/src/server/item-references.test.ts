@@ -1,4 +1,4 @@
-import { expect, it, vi } from "@effect/vitest";
+import { expect, it } from "@effect/vitest";
 import { Database } from "bun:sqlite";
 import { Schema } from "effect";
 import {
@@ -22,7 +22,6 @@ import {
 } from "../search-contract.ts";
 import { setItemReferenceRelation } from "./item-relations-store.ts";
 import {
-  expectD1ReadDepth,
   password,
   setupWorker,
   workspaceActorFixture,
@@ -36,13 +35,12 @@ const mail: MailConversationReference = {
   messageId: `0-1234567890123-${crypto.randomUUID()}.eml`,
 };
 
-it("prepares scoped item detail and relationship reads at D1's expression-depth limit", async () => {
+it("returns no item or relationships for an unknown workspace and revision", async () => {
   using sqlite = new Database(":memory:");
   const { env, cookies, signIn } = await setupWorker(sqlite);
   cookies(await signIn(password));
   const actor = workspaceActorFixture(sqlite, "owner");
-  const prepare = vi.spyOn(env.DB, "prepare");
-  await resolveItemReference(
+  const item = await resolveItemReference(
     env.DB,
     actor,
     workspaceItemReference({
@@ -53,7 +51,7 @@ it("prepares scoped item detail and relationship reads at D1's expression-depth 
     catalogItemsFormat,
   );
 
-  await expectD1ReadDepth(sqlite, prepare.mock.calls);
+  expect(item).toBeNull();
 });
 
 it("keeps Mail conversation identity independent of the selected message and supports existing links", () => {

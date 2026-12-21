@@ -119,22 +119,26 @@ export const setItemRelation = async (
     scope,
     `${visible} ${scoped ? mirror : "AND i.kind <> 'contact'"}`,
   );
-  const bothVisible = `${access.sql} AND EXISTS (${select} AND id = ?2) AND EXISTS (${select} AND id = ?3)`;
-  // Check both endpoints in the write and distinguish missing items from
-  // an idempotent retry in the same batch.
+  // IDs are distinct and unique within the scope. Project just these two
+  // endpoints once per statement to keep visibility checks out of nested
+  // predicates. Recheck in the batch to distinguish a retry from missing items.
+  const endpoints = `WITH endpoints AS (${select} AND i.id IN (?2, ?3))`;
+  const bothVisible = `${access.sql} AND (SELECT count(*) FROM endpoints) = 2`;
   const [first, second] = id < targetId ? [id, targetId] : [targetId, id];
   const sql = linked
     ? `INSERT INTO ${prefix}item_relations (${column}, first_id, second_id)
        SELECT ?1, ?2, ?3 WHERE ${bothVisible} ON CONFLICT DO NOTHING`
     : `DELETE FROM ${prefix}item_relations
        WHERE ${column} = ?1 AND first_id = ?2 AND second_id = ?3 AND ${bothVisible}`;
-  const [write, endpoints] = await db.batch([
-    db.prepare(sql).bind(scope.id, first, second, ...access.bindings),
+  const [write, check] = await db.batch([
     db
-      .prepare(`SELECT 1 WHERE ${bothVisible}`)
+      .prepare(`${endpoints} ${sql}`)
+      .bind(scope.id, first, second, ...access.bindings),
+    db
+      .prepare(`${endpoints} SELECT 1 WHERE ${bothVisible}`)
       .bind(scope.id, first, second, ...access.bindings),
   ]);
-  return endpoints!.results.length ? write!.meta.changes > 0 : null;
+  return check!.results.length ? write!.meta.changes > 0 : null;
 };
 
 export const getTaskDependencies = async (

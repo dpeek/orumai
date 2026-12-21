@@ -30,11 +30,7 @@ import { readItemPage } from "./item-sync.ts";
 import { setItemRelation } from "./item-relations-store.ts";
 import { createTag } from "./items-store.ts";
 import { createTask } from "./tasks-store.ts";
-import {
-  expectD1ReadDepth,
-  password,
-  setupWorker,
-} from "./worker-test-fixture.ts";
+import { password, setupWorker } from "./worker-test-fixture.ts";
 
 const itemIndex = async (
   db: Parameters<typeof readItemPage>[0],
@@ -615,11 +611,10 @@ it("searches scoped titles and the newest matching message per owned conversatio
   expect(ids(await search(`relatedTo=${id}`))).toEqual([completed]);
 });
 
-it("prepares Mail and workspace searches at D1's expression-depth limit", async () => {
+it("searches Mail, all items and related tasks across workspaces", async () => {
   using sqlite = new Database(":memory:");
-  const { env, cookies, signIn, request } = await setupWorker(sqlite);
+  const { cookies, signIn, request } = await setupWorker(sqlite);
   const cookie = cookies(await signIn(password));
-  const prepare = vi.spyOn(env.DB, "prepare");
   for (const filters of [
     "type=mail",
     "type=all&q=planning",
@@ -630,7 +625,6 @@ it("prepares Mail and workspace searches at D1's expression-depth limit", async 
     });
     expect(response.status).toBe(200);
   }
-  await expectD1ReadDepth(sqlite, prepare.mock.calls);
 });
 
 it("pages an empty search across readable mailboxes in a stable conversation order", async () => {
