@@ -1,6 +1,7 @@
 import { Schema } from "effect";
 import { ItemId } from "./items-contract.ts";
 import { McpDiagnostic } from "./mcp-diagnostic.ts";
+import { runnerRepositoryName } from "./project-chat-contract.ts";
 import { Project } from "./task-projects-contract.ts";
 import { TaskReleaseMode, TaskRun } from "./task-run-contract.ts";
 import { TaskTitle } from "./tasks-contract.ts";
@@ -8,6 +9,7 @@ import { TaskTitle } from "./tasks-contract.ts";
 export const decisionsApi = "/api/decisions";
 export const planningClaimApi = `${decisionsApi}/runner/claim` as const;
 export const planningResultApi = `${decisionsApi}/runner/result` as const;
+export const automaticPlanningApi = `${decisionsApi}/runner/automatic` as const;
 export const planningQueued = "planning-queued";
 export const planningLeaseMs = 8 * 60_000;
 export const planningVersionHeader = "x-orumai-planning-version";
@@ -18,6 +20,9 @@ const text = (limit: number) =>
 const unique = (values: readonly string[]) =>
   new Set(values).size === values.length;
 const commit = Schema.String.check(Schema.isPattern(/^[0-9a-f]{40}$/u));
+export const automaticPlanningPilot = (
+  project: Pick<Project, "repositoryUrl">,
+) => runnerRepositoryName(project.repositoryUrl) === "dpeek/orumai";
 const record = {
   id: ItemId,
   projectId: ItemId,
@@ -155,6 +160,15 @@ export const PlanningJob = Schema.Struct({
 export type PlanningJob = typeof PlanningJob.Type;
 const task = { id: ItemId, title: Schema.String, status: Schema.String };
 export const DecisionsSnapshot = Schema.Struct({
+  automaticPlanning: Schema.optionalKey(
+    Schema.Array(
+      Schema.Struct({
+        projectId: ItemId,
+        enabled: Schema.Boolean,
+        revision: Schema.NullOr(ItemId),
+      }),
+    ),
+  ),
   projects: Schema.Array(Project),
   goals: Schema.Array(Goal),
   decisions: Schema.Array(Decision),
@@ -182,6 +196,13 @@ const request = { requestId: ItemId };
 const goal = { ...request, goalId: ItemId, revision: ItemId };
 const decision = { ...request, decisionId: ItemId, revision: ItemId };
 export const DecisionCommand = Schema.Union([
+  Schema.Struct({
+    ...request,
+    action: Schema.Literal("setAutomaticPlanning"),
+    projectId: ItemId,
+    revision: Schema.NullOr(ItemId),
+    enabled: Schema.Boolean,
+  }),
   Schema.Struct({
     ...request,
     action: Schema.Literal("createGoal"),
@@ -224,6 +245,61 @@ export const DecisionCommand = Schema.Union([
 export type DecisionCommand = typeof DecisionCommand.Type;
 
 const lease = { ...request, leaseId: ItemId };
+const AutomaticSubject = Schema.Struct({
+  goalId: ItemId,
+  taskId: Schema.NullOr(ItemId),
+});
+export const AutomaticProposal = Schema.Struct({
+  ...AutomaticSubject.fields,
+  question: proposal.question,
+  rationale: proposal.rationale,
+  options: proposal.options,
+  recommended: proposal.recommended,
+}).check(validRecommendation);
+export const AutomaticAnswer = Schema.Struct({
+  proposal: Schema.NullOr(AutomaticProposal),
+});
+export const AutomaticPlanningClaim = Schema.Struct({
+  ...lease,
+  project: Project,
+  commit,
+  goals: Schema.Array(Goal),
+  subjects: Schema.Array(AutomaticSubject),
+  directions: Schema.Array(
+    Schema.Struct({
+      ...DirectionReference.fields,
+      goalId: ItemId,
+      question: proposal.question,
+      answer: Schema.NullOr(Schema.String),
+      note: Schema.String,
+    }),
+  ),
+  tasks: Schema.Array(
+    Schema.Struct({
+      ...task,
+      revision: ItemId,
+      description: Schema.String,
+      hold: Schema.NullOr(Schema.Literals(["approval", "prerequisites"])),
+      prerequisites: Schema.Array(
+        Schema.Struct({ ...task, revision: Schema.NullOr(ItemId) }),
+      ),
+      latestRun: Schema.NullOr(TaskRun),
+    }),
+  ),
+});
+export type AutomaticPlanningClaim = typeof AutomaticPlanningClaim.Type;
+export const AutomaticPlanningRequest = Schema.Union([
+  Schema.Struct({ action: Schema.Literal("check"), project: Project }),
+  Schema.Struct({ action: Schema.Literal("start"), project: Project, commit }),
+  Schema.Struct({
+    ...lease,
+    action: Schema.Literal("finish"),
+    commit,
+    ...AutomaticAnswer.fields,
+  }),
+  Schema.Struct({ ...lease, action: Schema.Literal("failed") }),
+]);
+export type AutomaticPlanningRequest = typeof AutomaticPlanningRequest.Type;
 export const PlanningClaim = Schema.Struct({
   ...lease,
   implementation: Schema.optionalKey(Schema.Boolean),

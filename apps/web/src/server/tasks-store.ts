@@ -21,6 +21,7 @@ import {
   tagPageStatement,
   tagsAreAvailable,
   tagsByIdsStatement,
+  validItemId,
 } from "./items-store.ts";
 import {
   defaultTaskStatus,
@@ -334,6 +335,23 @@ export const runnerReadyTag = (taskId: string, tagId?: string) =>
     WHERE it.account_id = ?1 AND it.item_id = ${taskId}
       AND tag.name_key = 'ready'${tagId ? ` AND it.tag_id = ${tagId}` : ""})`;
 
+// Requires the workspace task and item as t and i, in the owner's initial
+// workspace. The queue and automatic planning use the same eligibility test.
+export const runnerQueueEligible = (supportsApprovals: boolean, now: string) =>
+  `t.status = 'not-started' AND i.kind = 'task' AND ${validItemId("i.id")}
+    AND EXISTS (SELECT 1 FROM main.tasks original
+      JOIN main.items original_item ON original_item.account_id = original.account_id
+        AND original_item.id = original.item_id
+      WHERE original.account_id = ?1 AND original.item_id = t.item_id
+        AND original_item.kind = 'task' AND original_item.revision = i.revision AND original_item.title = i.title
+        AND original.status = t.status AND original.assignee IS t.assignee
+        AND original.description = t.description
+        AND original.project_id = t.project_id AND ${runnerProject("t.project_id")}
+        AND (original.assignee = 'oru' OR ${runnerReadyTag("i.id")}))
+    AND ${runnerTaskIsUnblocked} AND ${runnerApprovalEligible(supportsApprovals)}
+    AND NOT EXISTS (SELECT 1 FROM task_claim_failures f
+      WHERE f.account_id = ?1 AND f.task_id = i.id AND f.revision = i.revision AND f.retry_at > ${now})`;
+
 type TaskFilters = {
   query?: string | undefined;
   status?: "active" | "all" | Task["status"] | undefined;
@@ -395,26 +413,9 @@ export const listTasks = async (
     );
   if (dueOnOrAfter) filter("t.due_on >= ?", dueOnOrAfter);
   if (dueOnOrBefore) filter("t.due_on <= ?", dueOnOrBefore);
-  if (runnerQueue) {
-    filter(
-      `NOT EXISTS (SELECT 1 FROM task_claim_failures f
-       WHERE f.account_id = ?1 AND f.task_id = i.id AND f.revision = i.revision AND f.retry_at > ?)`,
-      Date.now(),
-    );
-    filters.push(
-      `EXISTS (SELECT 1 FROM main.tasks original
-      JOIN main.items original_item ON original_item.account_id = original.account_id
-        AND original_item.id = original.item_id
-      WHERE original.account_id = ?1 AND original.item_id = t.item_id
-        AND original_item.revision = i.revision AND original_item.title = i.title
-        AND original.status = 'not-started' AND original.assignee IS t.assignee
-        AND original.description = t.description
-        AND original.project_id = t.project_id AND ${runnerProject("t.project_id")}
-        AND (original.assignee = 'oru' OR ${runnerReadyTag("i.id")}))`,
-      runnerTaskIsUnblocked,
-      runnerApprovalEligible(approvalProtocol === 1),
-    );
-  } else if (unblockedOnly) filters.push(taskIsUnblocked);
+  if (runnerQueue)
+    filter(runnerQueueEligible(approvalProtocol === 1, "?"), Date.now());
+  else if (unblockedOnly) filters.push(taskIsUnblocked);
   const conditions = filters.map((clause) => `AND ${clause}`).join("\n");
   const { results } = await db
     .prepare(

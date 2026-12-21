@@ -123,6 +123,7 @@ export const Message = UiSchema.TaggedEnum({
   SaveGoal: {},
   Cancel: {},
   Plan: {},
+  SetAutomaticPlanning: { projectId: ItemId, enabled: Schema.Boolean },
   Implement: {},
   Approve: { id: ItemId, revision: ItemId },
   Retry: { jobId: ItemId },
@@ -466,6 +467,13 @@ function received(m: Model, data: DecisionsSnapshot): Model {
   }
   const updated = { ...next, attempt: null, notice: null, error: null };
   switch (saved.action) {
+    case "setAutomaticPlanning":
+      return {
+        ...updated,
+        notice: saved.enabled
+          ? "Automatic planning enabled."
+          : "Automatic planning paused.",
+      };
     case "createGoal":
     case "updateGoal": {
       const id = saved.action === "createGoal" ? saved.requestId : saved.goalId;
@@ -887,6 +895,19 @@ export function update(m: Model, msg: Message): Result {
             revision: goal.revision,
           })
         : { model: m };
+    case "SetAutomaticPlanning": {
+      const settings = m.data?.automaticPlanning?.find(
+        (s) => s.projectId === msg.projectId,
+      );
+      if (!settings) return { model: m };
+      return request(m, {
+        requestId: crypto.randomUUID(),
+        action: "setAutomaticPlanning",
+        projectId: msg.projectId,
+        revision: settings.revision,
+        enabled: msg.enabled,
+      });
+    }
     case "Retry":
       return request(m, {
         requestId: crypto.randomUUID(),

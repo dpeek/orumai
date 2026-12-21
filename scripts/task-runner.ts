@@ -16,7 +16,10 @@ import {
   projectChatWorker,
 } from "./task-runner/project-chat.ts";
 import { productionDeployer } from "./task-runner/production.ts";
-import { planningWorker } from "./task-runner/planning.ts";
+import {
+  automaticPlanningWorker,
+  planningWorker,
+} from "./task-runner/planning.ts";
 import { PublishQueue } from "./task-runner/publish-queue.ts";
 import { withTaskQueue } from "./task-runner/queue.ts";
 import { gitOrigin, resolveBunCache } from "./task-runner/run.ts";
@@ -295,6 +298,12 @@ async function run(
         targets,
         join(runnerStateDirectory, "planning"),
         (error) => reportFailure("Planning", error),
+      ),
+      automaticPlanningWorker(
+        connection,
+        targets,
+        join(runnerStateDirectory, "planning"),
+        (error) => reportFailure("Automatic planning", error),
       ),
       projectChatWorker(
         connection,

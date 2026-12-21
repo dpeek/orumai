@@ -4,10 +4,13 @@ import { ByteSize, Effect, Layer, Schema } from "effect";
 import { HttpRouter, HttpServerRequest, HttpServerResponse } from "effect/http";
 import type { WorkerEnv } from "../../../../alchemy.run.ts";
 import {
+  AutomaticPlanningClaim,
+  AutomaticPlanningRequest,
   DecisionCommand,
   DecisionsSnapshot,
   PlanningClaim,
   PlanningResult,
+  automaticPlanningApi,
   decisionsApi,
   planningClaimApi,
   planningQueued,
@@ -18,6 +21,11 @@ import { itemsAccountHeader } from "../item-sync-contract.ts";
 import { tasksChanged } from "../tasks-contract.ts";
 import { jsonError, privateHeaders } from "./api-response.ts";
 import { ownerId, type authHttp } from "./auth.ts";
+import {
+  checkAutomaticPlanning,
+  finishAutomaticPlanning,
+  startAutomaticPlanning,
+} from "./automatic-planning.ts";
 import {
   insufficientCliScopeResponse,
   invalidTokenResponse,
@@ -67,7 +75,17 @@ export function decisionRoutes(
             409,
             "The plan changed or a request is already in progress. Refresh and try again.",
           );
-        if (result === "queued") wake(planningQueued);
+        if (
+          result === "queued" ||
+          [
+            "setAutomaticPlanning",
+            "createGoal",
+            "updateGoal",
+            "answer",
+            "decline",
+          ].includes(input.value.action)
+        )
+          wake(planningQueued);
         if (result === "approved") wake(tasksChanged);
       }
       const data = yield* Effect.tryPromise(() => readDecisions(db, actor));
@@ -111,6 +129,37 @@ export function decisionRoutes(
       ? noContent()
       : yield* jsonError(409, "Planning lease unavailable.");
   });
+  const automatic = Effect.gen(function* () {
+    const token = yield* requireCliScope(taskRunnerScope);
+    const body = yield* readBody(AutomaticPlanningRequest);
+    if (body._tag === "None")
+      return yield* jsonError(400, "Invalid automatic planning request.");
+    const input = body.value;
+    if (input.action === "check") {
+      const available = yield* Effect.tryPromise(() =>
+        checkAutomaticPlanning(db, token.id, input),
+      );
+      return available
+        ? HttpServerResponse.empty({ status: 200, headers: privateHeaders })
+        : noContent();
+    }
+    if (input.action === "start") {
+      const claim = yield* Effect.tryPromise(() =>
+        startAutomaticPlanning(db, token.id, input),
+      );
+      return claim
+        ? yield* HttpServerResponse.schemaJson(AutomaticPlanningClaim)(claim, {
+            headers: privateHeaders,
+          })
+        : noContent();
+    }
+    const saved = yield* Effect.tryPromise(() =>
+      finishAutomaticPlanning(db, token.id, input),
+    );
+    return saved
+      ? noContent()
+      : yield* jsonError(409, "Automatic planning lease unavailable.");
+  });
   const runnerErrors = {
     InvalidCliToken: invalidTokenResponse,
     InsufficientCliScope: insufficientCliScopeResponse,
@@ -141,6 +190,11 @@ export function decisionRoutes(
       "POST",
       planningResultApi,
       handle(complete.pipe(Effect.catchTags(runnerErrors))),
+    ),
+    HttpRouter.add(
+      "POST",
+      automaticPlanningApi,
+      handle(automatic.pipe(Effect.catchTags(runnerErrors))),
     ),
   );
 }

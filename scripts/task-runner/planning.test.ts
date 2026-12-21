@@ -3,14 +3,18 @@ import { mkdir, mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
+  automaticPlanningApi,
   planningClaimApi,
   planningResultApi,
   planningVersionHeader,
   type PlanningClaim,
   type PlanningResult,
+  type AutomaticPlanningRequest,
 } from "../../apps/web/src/decisions-contract.ts";
+import { taskRunnerEventsPath } from "../../apps/web/src/workspace-change-contract.ts";
 import type { openAppServer } from "./codex-server.ts";
-import { planningWorker } from "./planning.ts";
+import { automaticPlanningWorker, planningWorker } from "./planning.ts";
+import { watchTaskQueue } from "./watch-queue.ts";
 
 const project = {
   id: crypto.randomUUID(),
@@ -100,16 +104,50 @@ async function fixture(scripts?: Record<string, string>) {
   const queue: PlanningClaim[] = [];
   const results: PlanningResult[] = [];
   const statuses: number[] = [];
+  const automatic: AutomaticPlanningRequest[] = [];
+  const pilot = {
+    ...project,
+    repositoryUrl: "https://github.com/dpeek/orumai",
+  };
+  const availability = { idle: false };
+  const shutdown = new AbortController();
   const listener = Bun.serve({
     hostname: "127.0.0.1",
     port: 0,
-    async fetch(request) {
+    async fetch(request, server) {
+      const { pathname } = new URL(request.url);
+      if (
+        pathname === taskRunnerEventsPath &&
+        request.headers.get("authorization") === "Bearer " + token
+      ) {
+        if (server.upgrade(request)) return;
+        return new Response(null, { status: 400 });
+      }
       if (
         request.headers.get("authorization") !== "Bearer " + token ||
         request.method !== "POST"
       )
         return new Response(null, { status: 403 });
-      const { pathname } = new URL(request.url);
+      if (pathname === automaticPlanningApi) {
+        const input = (await request.json()) as AutomaticPlanningRequest;
+        automatic.push(input);
+        if (input.action === "check")
+          return new Response(null, { status: availability.idle ? 200 : 204 });
+        if (input.action === "start" && availability.idle) {
+          availability.idle = false;
+          return Response.json({
+            project: pilot,
+            commit,
+            requestId: goal.id,
+            leaseId: goal.revision,
+            goals: [goal],
+            subjects: [{ goalId: goal.id, taskId: null }],
+            tasks: [],
+            directions: [],
+          });
+        }
+        return new Response(null, { status: 204 });
+      }
       if (pathname === planningClaimApi) {
         if (request.headers.get(planningVersionHeader) !== "2")
           return new Response(null, { status: 400 });
@@ -122,11 +160,13 @@ async function fixture(scripts?: Record<string, string>) {
       }
       return new Response(null, { status: 404 });
     },
+    websocket: { message() {} },
   });
   const threads: object[] = [];
   const turns: object[] = [];
   const tools: object[] = [];
   const replies: unknown[] = [];
+  const beforeReply = vi.fn();
   const close = vi.fn(async () => {});
   const open: typeof openAppServer = (_directory, _signal, receive) => ({
     drained: new Promise<never>(() => {}),
@@ -155,6 +195,7 @@ async function fixture(scripts?: Record<string, string>) {
             (result) => tools.push(result),
           );
         }
+        beforeReply();
         await receive(
           {
             method: "item/completed",
@@ -187,6 +228,19 @@ async function fixture(scripts?: Record<string, string>) {
     vi.fn(),
     open,
   );
+  const failed = vi.fn();
+  const connection = {
+    origin: listener.url.origin,
+    token,
+    signal: shutdown.signal,
+  };
+  const automaticWorker = automaticPlanningWorker(
+    connection,
+    [{ project: pilot, remote }],
+    root,
+    failed,
+    open,
+  );
   return {
     worker,
     commit,
@@ -197,8 +251,16 @@ async function fixture(scripts?: Record<string, string>) {
     turns,
     tools,
     replies,
+    beforeReply,
     root,
     close,
+    availability,
+    automatic,
+    automaticWorker,
+    connection,
+    failed,
+    shutdown,
+    advanceBase: () => git("commit", "--allow-empty", "-m", "Advance base"),
     async [Symbol.asyncDispose]() {
       await listener.stop(true);
       await rm(dir, { recursive: true, force: true });
@@ -313,6 +375,57 @@ it("rejects invalid model results and changed repositories without executing a p
   ]);
   expect(JSON.stringify(f.results)).not.toContain("Secret result");
   expect(f.turns.length).toBe(1);
+  expect(await readdir(f.root)).toEqual([]);
+});
+
+it("discovers an idle pilot on periodic reconciliation without a work notification", async () => {
+  await using f = await fixture();
+  const watcher = watchTaskQueue({
+    ...f.connection,
+    workers: [f.automaticWorker],
+    fallbackMs: 40,
+  });
+  try {
+    await vi.waitFor(() =>
+      expect(f.automatic).toContainEqual(
+        expect.objectContaining({ action: "check" }),
+      ),
+    );
+    expect(f.turns).toHaveLength(0);
+    f.replies.push({ proposal: null });
+    f.availability.idle = true;
+    await vi.waitFor(() =>
+      expect(f.automatic).toContainEqual({
+        action: "finish",
+        commit: f.commit,
+        proposal: null,
+        requestId: goal.id,
+        leaseId: goal.revision,
+      }),
+    );
+  } finally {
+    f.shutdown.abort();
+    await watcher;
+  }
+  expect(f.failed).not.toHaveBeenCalled();
+  expect(f.turns).toHaveLength(1);
+  expect(await readdir(f.root)).toEqual([]);
+});
+
+it("discards an automatic result when the published base changes during the turn", async () => {
+  await using f = await fixture();
+  f.availability.idle = true;
+  f.beforeReply.mockImplementationOnce(f.advanceBase);
+  const { sources: _sources, ...draft } = proposal;
+  f.replies.push({ proposal: { ...draft, goalId: goal.id, taskId: null } });
+  await (
+    await f.automaticWorker.start()
+  )?.done;
+  expect(f.automatic.at(-1)).toEqual({
+    action: "failed",
+    requestId: goal.id,
+    leaseId: goal.revision,
+  });
   expect(await readdir(f.root)).toEqual([]);
 });
 

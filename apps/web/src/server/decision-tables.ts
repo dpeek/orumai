@@ -108,6 +108,38 @@ export const planningJobs = sqliteTable(
   ],
 );
 
+export const automaticPlanningSettings = sqliteTable(
+  "automatic_planning_settings",
+  {
+    projectId: project().primaryKey(),
+    enabled: integer({ mode: "boolean" }).notNull(),
+    revision: text().notNull(),
+  },
+);
+
+// The reservation survives failures, expired leases, and restarts. A turn's
+// request ID is also the ID of the direction it produces, if any.
+export const automaticPlanningTurns = sqliteTable(
+  "automatic_planning_turns",
+  {
+    requestId: text("request_id").primaryKey(),
+    projectId: project(),
+    day: integer().notNull(),
+    startedAt: integer("started_at").notNull(),
+    leaseId: text("lease_id").notNull(),
+    tokenId: text("token_id").notNull(),
+    settingsRevision: text("settings_revision").notNull(),
+    repositoryUrl: text("repository_url").notNull(),
+    baseBranch: text("base_branch").notNull(),
+    commit: text("commit_sha").notNull(),
+    evidence: text().notNull(),
+    outcome: text(),
+    subjectId: text("subject_id"),
+    subjectEvidence: text("subject_evidence"),
+  },
+  (t) => [uniqueIndex("automatic_planning_turns_day").on(t.projectId, t.day)],
+);
+
 // The approval is retained when the task is removed. An old offer can never
 // create a second task, and a reused task ID cannot inherit its authority.
 export const taskApprovals = sqliteTable("task_approvals", {

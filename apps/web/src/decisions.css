@@ -185,6 +185,10 @@
   display: none;
 }
 
+.decision-automatic-planning {
+  justify-self: start;
+}
+
 .decisions-workspace [data-slot="item"] {
   padding: 0;
 }

@@ -8,6 +8,7 @@ import {
   GoalFields,
   Implementation,
   Proposal,
+  automaticPlanningPilot,
   goalTaskLimit,
   implementationDescription,
   type Decision,
@@ -44,6 +45,15 @@ import {
 // workspace has no bearing on the owner's private planning records.
 export const ownsPlanningProject = (id: string) =>
   `${runnerProject(id)} AND ${workspaceContentAccess(`(${initialWorkspace})`, "?1", false)}`;
+
+export const outstandingAutomaticDecision = (
+  projectId: string,
+  exclude = "''",
+) => `EXISTS (
+  SELECT 1 FROM automatic_planning_turns turn JOIN decisions pending ON pending.id = turn.request_id
+  WHERE turn.project_id = ${projectId} AND pending.id <> ${exclude}
+    AND pending.status IN ('open', 'deferred')
+)`;
 
 // A task can move after a goal was saved. Use the current project for
 // both rendering the links and validating them on the next edit.
@@ -110,31 +120,32 @@ export async function readDecisions(
     ) ${sql}`,
       )
       .bind(instanceOwnerId, ...(runner ? [source.goalId] : active!.bindings));
-  const [catalog, goals, decisions, history, jobs, tasks] = await db.batch([
-    query("SELECT * FROM projects ORDER BY name COLLATE NOCASE, id"),
-    query(`SELECT id, project_id AS projectId, revision, created_at AS createdAt, updated_at AS updatedAt,
+  const [catalog, goals, decisions, history, jobs, tasks, settings] =
+    await db.batch([
+      query("SELECT * FROM projects ORDER BY name COLLATE NOCASE, id"),
+      query(`SELECT id, project_id AS projectId, revision, created_at AS createdAt, updated_at AS updatedAt,
              json_set(fields, '$.taskIds', ${linkedTaskIds}) AS fields
            FROM goals g ORDER BY updated_at DESC, id`),
-    query(`SELECT d.id, g.project_id AS projectId, d.goal_id AS goalId, d.revision, d.proposal,
+      query(`SELECT d.id, g.project_id AS projectId, d.goal_id AS goalId, d.revision, d.proposal,
              d.created_at AS createdAt, d.updated_at AS updatedAt, d.status, d.deferred_until AS deferredUntil,
              d.commit_sha AS "commit", d.implementation, a.task_id AS approvedTaskId
            FROM decisions d JOIN goals g ON g.id = d.goal_id
            LEFT JOIN task_approvals a ON a.decision_id = d.id AND a.project_id = g.project_id
            ORDER BY d.updated_at DESC, d.id`),
-    query(`SELECT h.decision_id AS decisionId, h.at, h.action AS kind,
+      query(`SELECT h.decision_id AS decisionId, h.at, h.action AS kind,
              json_extract(h.payload, '$.choice') AS choice, coalesce(json_extract(h.payload, '$.text'), '') AS text
            FROM planning_history h JOIN decisions d ON d.id = h.decision_id
            JOIN goals g ON g.id = d.goal_id AND g.project_id = h.project_id
            ORDER BY h.rowid`),
-    ...(runner
-      ? []
-      : [
-          query(`SELECT j.request_id AS requestId, j.goal_id AS goalId, j.decision_id AS decisionId,
+      ...(runner
+        ? []
+        : [
+            query(`SELECT j.request_id AS requestId, j.goal_id AS goalId, j.decision_id AS decisionId,
                 j.status, j.error, j.implementation, j.lease_until AS leaseUntil,
                 (p.repositoryUrl <> j.repository_url OR p.baseBranch <> j.base_branch) AS changed
              FROM planning_jobs j JOIN projects p ON p.id = j.project_id
              WHERE j.status IN ('queued','active','failed') ORDER BY j.created_at, j.request_id`),
-          query(`SELECT t.project_id AS projectId, i.id, i.title, t.status, i.revision,
+            query(`SELECT t.project_id AS projectId, i.id, i.title, t.status, i.revision,
                 CASE WHEN approval.task_id IS NOT NULL AND t.status = 'not-started' THEN
                   CASE WHEN approval.task_revision <> i.revision OR NOT (${taskApprovalMatches}) THEN 'approval'
                     WHEN NOT (${runnerTaskIsUnblocked}) THEN 'prerequisites'
@@ -154,8 +165,10 @@ export async function readDecisions(
                AND approval.task_id IS NOT NULL
              WHERE t.workspace_id = (${initialWorkspace}) AND ${validItemId("i.id")}
              ORDER BY i.updated_at DESC, i.id`),
-        ]),
-  ]);
+            query(`SELECT p.id AS projectId, coalesce(s.enabled, 0) AS enabled, s.revision
+            FROM projects p LEFT JOIN automatic_planning_settings s ON s.project_id = p.id`),
+          ]),
+    ]);
   const projects = catalog!.results
     .filter(Schema.is(Project))
     .filter((p) => runnerRepositoryName(p.repositoryUrl));
@@ -175,8 +188,23 @@ export async function readDecisions(
     leaseUntil: number | null;
     changed: number;
   };
+  const pilotIds = new Set(
+    projects.filter(automaticPlanningPilot).map((p) => p.id),
+  );
+  const automaticPlanning = (
+    settings?.results as
+      | {
+          projectId: string;
+          enabled: number;
+          revision: string | null;
+        }[]
+      | undefined
+  )
+    ?.filter((s) => pilotIds.has(s.projectId))
+    .map(({ enabled, ...s }) => ({ ...s, enabled: !!enabled }));
   return {
     projects,
+    ...(automaticPlanning?.length ? { automaticPlanning } : {}),
     goals: visibleGoals.map(({ fields, ...g }) => ({
       ...g,
       ...decodeGoal(fields),
@@ -235,7 +263,8 @@ export const insertDecision = (
   input: Proposal,
   now: number,
   target:
-    { goalId: string } | { commit: string; implementation?: Implementation },
+    | { goalId: string; commit?: string }
+    | { commit: string; implementation?: Implementation },
 ) =>
   db
     .prepare(
@@ -249,7 +278,7 @@ export const insertDecision = (
       crypto.randomUUID(),
       JSON.stringify(Schema.decodeUnknownSync(Proposal)(input)),
       now,
-      "commit" in target ? target.commit : null,
+      target.commit ?? null,
       "implementation" in target ? JSON.stringify(target.implementation) : null,
     );
 
@@ -499,7 +528,22 @@ export async function applyDecision(
   if (action === "approve")
     return approveTask(db, actor, project, cmd, now, accept);
   const writes: D1PreparedStatement[] = [expirePlanningJobs(db, now)];
-  if (action === "createGoal" || action === "updateGoal") {
+  if (action === "setAutomaticPlanning") {
+    if (!automaticPlanningPilot(project)) return "conflict";
+    writes.push(
+      accept(
+        `(SELECT revision FROM automatic_planning_settings WHERE project_id = ?2) IS ?`,
+        cmd.revision,
+      ),
+      db
+        .prepare(
+          `INSERT INTO automatic_planning_settings (project_id, enabled, revision)
+        SELECT ?, ?, ? WHERE changes() = 1
+        ON CONFLICT(project_id) DO UPDATE SET enabled = excluded.enabled, revision = excluded.revision`,
+        )
+        .bind(project.id, Number(cmd.enabled), revision),
+    );
+  } else if (action === "createGoal" || action === "updateGoal") {
     const fields = JSON.stringify(Schema.decodeUnknownSync(GoalFields)(cmd));
     const taskCheck = `NOT EXISTS (
       SELECT 1 FROM json_each(?) selected WHERE NOT ${linkedTask("?2")})`;
@@ -569,7 +613,9 @@ export async function applyDecision(
       "(d.status = 'open' OR (d.status = 'deferred' AND d.deferred_until <= ?9))";
     const state =
       action === "reconsider"
-        ? `NOT ${open} AND NOT EXISTS (SELECT 1 FROM task_approvals WHERE decision_id = d.id)`
+        ? `NOT ${open} AND NOT EXISTS (SELECT 1 FROM task_approvals WHERE decision_id = d.id)
+          AND (NOT EXISTS (SELECT 1 FROM automatic_planning_turns WHERE request_id = d.id)
+            OR NOT ${outstandingAutomaticDecision("?2", "d.id")})`
         : open;
     const check =
       action === "answer" && cmd.choice !== null

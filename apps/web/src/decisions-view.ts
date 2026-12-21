@@ -345,6 +345,31 @@ const list = (model: Model, data: Data, h: H) => {
   return h.div.class("workspace-results").children(
     h.div.class("decision-filters").children(
       projectFilter(model, data, h),
+      tab === "needs" &&
+        data.automaticPlanning
+          ?.filter(
+            ({ projectId }) =>
+              !model.projectIds.length || model.projectIds.includes(projectId),
+          )
+          .map(({ projectId, enabled }) =>
+            button(h, {
+              variant: "outline",
+              size: "sm",
+              props: { disabled: pending },
+              onPress: Message.SetAutomaticPlanning({
+                projectId,
+                enabled: !enabled,
+              }),
+            })
+              .class("decision-automatic-planning")
+              .attr(
+                "aria-label",
+                `${enabled ? "Pause" : "Enable"} automatic planning for ${names.get(projectId)}`,
+              )
+              .children(
+                `${enabled ? "Pause" : "Enable"} automatic planning for ${names.get(projectId)}`,
+              ),
+          ),
       tab === "history" &&
         data.projects.length > 0 &&
         h.input

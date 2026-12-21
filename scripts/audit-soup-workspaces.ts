@@ -350,6 +350,17 @@ export function auditSoupWorkspaces(db: Database, key: Uint8Array) {
       from: "task_claim_failures s",
       owner: "s.account_id",
     });
+  for (const table of [
+    "automatic_planning_settings",
+    "automatic_planning_turns",
+  ]) {
+    if (
+      db
+        .query("SELECT 1 FROM sqlite_schema WHERE type='table' AND name=?")
+        .get(table)
+    )
+      privatePlanning[table] = retained(projectChild(table));
+  }
   issues.invalidWorkspaceMailKeys = migrated
     ? count(
         db,

@@ -144,6 +144,8 @@ export {
 } from "./project-chat-tables.ts";
 export { workspaceLinks } from "./link-tables.ts";
 export {
+  automaticPlanningSettings,
+  automaticPlanningTurns,
   decisions,
   planningGoals,
   planningHistory,
