@@ -2,6 +2,7 @@ import { sql } from "drizzle-orm";
 import {
   index,
   integer,
+  primaryKey,
   sqliteTable,
   text,
   uniqueIndex,
@@ -157,3 +158,20 @@ export const taskApprovals = sqliteTable("task_approvals", {
     .notNull()
     .references(() => accounts.id, { onDelete: "cascade" }),
 });
+
+// Keep delivery evidence with the decision even if the task is replaced or removed.
+export const decisionDeliveryAttempts = sqliteTable(
+  "decision_delivery_attempts",
+  {
+    decisionId: text("decision_id")
+      .notNull()
+      .references(() => decisions.id, { onDelete: "cascade" }),
+    runId: text("run_id").notNull(),
+    attempt: text().notNull(),
+    startedAt: integer("started_at").notNull(),
+    finishedAt: integer("finished_at"),
+    outcome: text(),
+    evidence: text().notNull(),
+  },
+  (t) => [primaryKey({ columns: [t.decisionId, t.runId, t.attempt] })],
+);

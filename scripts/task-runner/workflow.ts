@@ -11,6 +11,7 @@ import {
 } from "./project-scripts.ts";
 import type { PublishQueue } from "./publish-queue.ts";
 import type { WorkflowResult } from "./workflow-client.ts";
+import type { DeliveryCheck } from "../../apps/web/src/task-run-contract.ts";
 
 const publishTimeoutMs = 15 * 60_000;
 const maxBaseAdvances = 2;
@@ -153,7 +154,11 @@ export function createWorkflow(options: {
   publishing: () => Promise<void>;
   waitForProduction?: (sha: string, signal: AbortSignal) => Promise<void>;
   checking: (sha: string) => Promise<void>;
-  working: (sha: string, result: WorkflowResult) => Promise<void>;
+  working: (
+    sha: string,
+    result: WorkflowResult,
+    checks: readonly DeliveryCheck[],
+  ) => Promise<void>;
   preparePush: (
     sha: string,
     summary: string | undefined,
@@ -181,7 +186,9 @@ export function createWorkflow(options: {
   };
   const logPath = join(run, "verify.log");
   let verified: string | undefined;
-  let pendingActivity: { sha: string; result: WorkflowResult } | undefined;
+  let pendingActivity:
+    | { sha: string; result: WorkflowResult; checks: readonly DeliveryCheck[] }
+    | undefined;
   let ended: string | undefined;
   let active: Promise<WorkflowResult> | undefined;
   let slot: ReturnType<PublishQueue["request"]> | undefined;
@@ -310,7 +317,11 @@ export function createWorkflow(options: {
     );
   };
 
-  const checkSnapshot = async (sha: string, candidate: string) => {
+  const checkSnapshot = async (
+    sha: string,
+    candidate: string,
+    checks: DeliveryCheck[],
+  ) => {
     // A separate checkout keeps edits during verification from affecting the suite.
     const snapshot = await mkdtemp(join(run, "verify-"));
     try {
@@ -356,6 +367,11 @@ export function createWorkflow(options: {
             },
           );
           const exitCode = await waitForProcessGroup(child, signal);
+          checks.push({
+            name: command,
+            result: exitCode === 0 ? "passed" : "failed",
+            candidateCommit: sha,
+          });
           if (exitCode !== 0)
             return failure(
               `${command} failed (exit ${exitCode}).\n${await failureDetails(log, from)}\nFull output: ${logPath}`,
@@ -365,10 +381,16 @@ export function createWorkflow(options: {
       } finally {
         await log.close();
       }
-      if (
+      const clean = !(
         (await sandboxGit(["rev-parse", "HEAD"], snapshot)) !== sha ||
         (await sandboxGit(statusArgs, snapshot))
-      )
+      );
+      checks.push({
+        name: "Clean candidate checkout",
+        result: clean ? "passed" : "failed",
+        candidateCommit: sha,
+      });
+      if (!clean)
         return failure(
           `Verification changed the candidate checkout. Full output: ${logPath}`,
         );
@@ -400,16 +422,22 @@ export function createWorkflow(options: {
         `Verify requires a candidate rebased onto the freshly fetched ${baseBranch}.`,
       );
     if (pendingActivity) {
-      await options.working(pendingActivity.sha, pendingActivity.result);
+      await options.working(
+        pendingActivity.sha,
+        pendingActivity.result,
+        pendingActivity.checks,
+      );
       pendingActivity = undefined;
     }
     if (verified === sha) return success(`Verified ${sha} (cached).`);
     await options.checking(sha);
-    const result = await checkSnapshot(sha, candidate).catch((error: unknown) =>
-      failure(error instanceof Error ? error.message : String(error)),
+    const checks: DeliveryCheck[] = [];
+    const result = await checkSnapshot(sha, candidate, checks).catch(
+      (error: unknown) =>
+        failure(error instanceof Error ? error.message : String(error)),
     );
-    pendingActivity = { sha, result };
-    await options.working(sha, result);
+    pendingActivity = { sha, result, checks };
+    await options.working(sha, result, checks);
     pendingActivity = undefined;
     return result;
   };

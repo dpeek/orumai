@@ -20,6 +20,7 @@ import { workspaceIdHeader } from "../workspaces-contract.ts";
 import { redeemInvitationPath } from "../account-invitation-contract.ts";
 import { createTaskProject } from "./task-projects-store.ts";
 import { claimTaskRunWithApproval, updateTaskRun } from "./task-runs-store.ts";
+import type { TaskRunUpdate } from "../task-run-contract.ts";
 import { createTask, getTask, updateTask } from "./tasks-store.ts";
 import {
   getTaskDependencies,
@@ -308,6 +309,250 @@ it("approves exactly the offered task and prerequisites once across concurrent t
   expect(
     (await f.snapshot()).tasks.find((t) => t.id === taskId)?.latestRun,
   ).toMatchObject({ id: runId, phase: "setup" });
+});
+
+it("retains attempt evidence and requirement versions for History and fresh planning claims", async () => {
+  using db = new Database(":memory:");
+  const f = await fixture(db);
+  const initialRequirements = [
+    "Show each file exactly once.",
+    "Keep saved searches unchanged.",
+  ];
+  const first = (
+    await f.snapshot({ ...f.create, requirements: initialRequirements })
+  ).goals[0]!;
+  const createAttempt = async (
+    goalId: string,
+    releaseMode: "review" | "deploy",
+  ) => {
+    const g = (await f.snapshot()).goals.find((goal) => goal.id === goalId)!;
+    const { offer, approve } = await proposeImplementation(
+      f,
+      g,
+      [],
+      releaseMode,
+    );
+    const data = await f.snapshot(approve);
+    const decision = data.decisions.find((d) => d.id === offer.id)!;
+    const task = data.tasks.find((t) => t.id === decision.approvedTaskId)!;
+    const runId = id();
+    const actor = { kind: "oru", accountId: "owner" } as const;
+    const claim = await claimTaskRunWithApproval(
+      f.env.DB,
+      actor,
+      {
+        taskId: task.id,
+        projectId: task.projectId,
+        revision: task.revision!,
+        runId,
+        source: "assignment",
+        approvalProtocol: 1,
+        repository: {
+          url: offer.implementation!.repositoryUrl,
+          baseBranch: "main",
+        },
+      },
+      Date.now(),
+    );
+    expect(claim.approvedRelease).toBe(releaseMode);
+    const report = (update: TaskRunUpdate) =>
+      updateTaskRun(f.env.DB, actor, task.id, runId, update, Date.now());
+    await report({ phase: "implementation" });
+    return { decision, task, runId, report };
+  };
+  const original = await createAttempt(first.id, "deploy");
+  const failedCommit = "b".repeat(40);
+  const repairedCommit = "c".repeat(40);
+  const previewUrl = `https://fixture--r${original.runId.replaceAll("-", "")}.example.test/`;
+  await original.report({ phase: "deployment" });
+  const failed = {
+    phase: "delivery-evidence",
+    attempt: "implementation",
+    outcome: "failed",
+    evidence: {
+      summary: "Added the search filter.",
+      candidateCommit: failedCommit,
+      checks: [
+        {
+          name: "Smoke check",
+          result: "failed",
+          candidateCommit: failedCommit,
+        },
+      ],
+      unresolvedRisks: ["The filter could omit archived files."],
+      previewUrl,
+    },
+  } satisfies TaskRunUpdate;
+  expect((await original.report(failed)).status).toBe("updated");
+  expect(
+    (
+      await original.report({
+        ...failed,
+        evidence: { summary: "Replay must not rewrite evidence." },
+      })
+    ).status,
+  ).toBe("stale");
+  expect(
+    (
+      await original.report({
+        phase: "delivery-evidence",
+        attempt: "recovery",
+        evidence: {
+          summary: "Fixed filtering for archives.",
+          candidateCommit: repairedCommit,
+          checks: [
+            {
+              name: "Smoke check",
+              result: "passed",
+              candidateCommit: repairedCommit,
+            },
+          ],
+          unresolvedRisks: [],
+        },
+      })
+    ).status,
+  ).toBe("updated");
+  const deployed = {
+    phase: "finished",
+    outcome: "deployed",
+    deploymentUrl: "https://example.test/builds/1",
+    delivery: {
+      attempt: "recovery",
+      resultCommit: repairedCommit,
+      liveUrl: "https://example.test/app",
+    },
+  } satisfies TaskRunUpdate;
+  expect((await original.report(deployed)).status).toBe("updated");
+  expect(
+    (
+      await original.report({
+        ...deployed,
+        delivery: { ...deployed.delivery, resultCommit: commit },
+      })
+    ).status,
+  ).toBe("updated");
+  // Simulate the one-row activity cache moving on while the archive remains.
+  db.run(
+    "UPDATE task_runs SET id = ? WHERE account_id = 'owner' AND task_id = ?",
+    [id(), original.task.id],
+  );
+  expect((await original.report(deployed)).status).toBe("stale");
+
+  const review = await createAttempt(first.id, "review");
+  await review.report({
+    phase: "finished",
+    outcome: "published",
+    reviewUrl: "https://example.test/branch",
+    delivery: { candidateCommit: commit, resultCommit: commit },
+  });
+  const uncertain = await createAttempt(first.id, "review");
+  await uncertain.report({
+    phase: "finished",
+    outcome: "publish-failed",
+    reason: "No release confirmation.",
+    delivery: { candidateCommit: commit },
+  });
+  const other = (
+    await f.snapshot({ ...f.create, requestId: id(), projectId: f.other })
+  ).goals.find((goal) => goal.projectId === f.other)!;
+  const privateRun = await createAttempt(other.id, "review");
+  await privateRun.report({
+    phase: "finished",
+    outcome: "published",
+    reviewUrl: "https://other.example.test/branch",
+    summary: "Other project evidence",
+  });
+
+  const updateGoal = async (fields: {
+    title?: string;
+    requirements?: string[];
+  }) => {
+    const g = (await f.snapshot()).goals.find((goal) => goal.id === first.id)!;
+    return (
+      await f.snapshot({
+        ...g,
+        ...fields,
+        action: "updateGoal",
+        requestId: id(),
+        goalId: g.id,
+      })
+    ).goals.find((goal) => goal.id === first.id)!;
+  };
+  const revised = await updateGoal({
+    requirements: [
+      "Show each archived file exactly once.",
+      initialRequirements[1]!,
+    ],
+  });
+  expect(revised.requirementVersions![0]!.version).not.toBe(
+    first.requirementVersions![0]!.version,
+  );
+  expect(revised.requirementVersions![1]).toEqual(
+    first.requirementVersions![1],
+  );
+  const renamed = await updateGoal({ title: "Search project archives" });
+  expect(renamed.requirementVersions).toEqual(revised.requirementVersions);
+
+  // A fresh owner session can read the archive without visiting any destination.
+  const cookie = f.cookies(await f.signIn(password));
+  const response = await f.request(decisionsApi, {
+    headers: { cookie, [itemsAccountHeader]: "owner" },
+  });
+  const data = Schema.decodeUnknownSync(DecisionsSnapshot)(
+    await response.json(),
+  );
+  const archived = data.decisions.find((d) => d.id === original.decision.id)!;
+  expect(archived.implementation?.reviewedRequirements).toEqual(
+    first.requirementVersions,
+  );
+  expect(archived.implementation?.scope).toBe(
+    original.decision.implementation?.scope,
+  );
+  expect(archived.approvedTaskId).toBe(original.task.id);
+  expect(archived.deliveryAttempts).toMatchObject([
+    { ...failed.evidence, outcome: "failed", attempt: "implementation" },
+    {
+      outcome: "deployed",
+      attempt: "recovery",
+      summary: "Fixed filtering for archives.",
+      candidateCommit: repairedCommit,
+      resultCommit: repairedCommit,
+      checks: [{ result: "passed" }],
+      unresolvedRisks: [],
+      liveUrl: "https://example.test/app",
+      deploymentDetailsUrl: "https://example.test/builds/1",
+    },
+  ]);
+  expect(
+    data.decisions.find((d) => d.id === review.decision.id)?.deliveryAttempts,
+  ).toMatchObject([
+    {
+      outcome: "branch-review",
+      branchUrl: "https://example.test/branch",
+      resultCommit: commit,
+    },
+  ]);
+  expect(
+    data.decisions.find((d) => d.id === uncertain.decision.id)
+      ?.deliveryAttempts,
+  ).toMatchObject([
+    {
+      outcome: "release-unconfirmed",
+      candidateCommit: commit,
+      reason: "No release confirmation.",
+    },
+  ]);
+
+  await f.snapshot({
+    action: "plan",
+    goalId: renamed.id,
+    revision: renamed.revision,
+    requestId: id(),
+  });
+  const claim = await f.claim();
+  expect(claim.goal.requirementVersions).toEqual(revised.requirementVersions);
+  expect(claim.decisions.find((d) => d.id === archived.id)).toEqual(archived);
+  expect(JSON.stringify(claim)).not.toContain("Other project evidence");
 });
 
 it("distinguishes an incomplete prerequisite from a changed approval in History", async () => {

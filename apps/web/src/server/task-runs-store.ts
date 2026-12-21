@@ -1,6 +1,8 @@
 import type { D1Database } from "@cloudflare/workers-types";
 import {
+  DeliveryDetails,
   taskRunLeaseMs,
+  type DeliveryAttempt,
   type TaskDeployment,
   type TaskRunClaim,
   type TaskRunClaimReceipt,
@@ -10,6 +12,8 @@ import {
   type TaskRunUpdate,
   type TaskRunUpdateReceipt,
 } from "../task-run-contract.ts";
+import { previewDetails } from "../task-run-preview.ts";
+import { Schema } from "effect";
 import type { WorkspaceActor } from "../tasks-contract.ts";
 import type { McpDiagnostic } from "../mcp-diagnostic.ts";
 import { ownerId } from "./auth.ts";
@@ -25,6 +29,49 @@ import {
   runnerReadyTag,
   runnerTaskIsUnblocked,
 } from "./tasks-store.ts";
+
+const matchingRun = `account_id = ?1 AND task_id = ?2 AND id = ?3
+  AND EXISTS (SELECT 1 FROM workspace_task_runs r
+    WHERE r.workspace_id = (${initialWorkspace}) AND r.task_id = ?2
+      AND r.id = ?3 AND r.runner_account_id = ?1)`;
+
+// Every write is tied to an approved task's current claim. A finished attempt
+// is immutable, including when the runner retries a report after a lost reply.
+function writeDeliveryEvidence(
+  db: D1Database,
+  target: readonly [account: string, taskId: string, runId: string],
+  attempt: DeliveryAttempt["attempt"],
+  now: number,
+  evidence: DeliveryDetails,
+  outcome: DeliveryAttempt["outcome"],
+  condition: string,
+  ...bindings: (string | number)[]
+) {
+  return db
+    .prepare(
+      `INSERT INTO decision_delivery_attempts
+      (decision_id, run_id, attempt, started_at, finished_at, outcome, evidence)
+    SELECT a.decision_id, r.id, ?4, CASE WHEN ?4 = 'implementation' THEN r.started_at ELSE ?5 END,
+      CASE WHEN ?6 IS NOT NULL THEN ?5 END, ?6, ?7
+    FROM (SELECT * FROM task_runs WHERE ${matchingRun} AND (${condition})) r
+    JOIN task_approvals a ON a.actor_id = r.account_id AND a.task_id = r.task_id
+    JOIN decisions d ON d.id = a.decision_id
+    JOIN planning_goals g ON g.id = d.goal_id AND g.project_id = a.project_id
+    WHERE true
+    ON CONFLICT (decision_id, run_id, attempt) DO UPDATE SET
+      finished_at = excluded.finished_at, outcome = excluded.outcome,
+      evidence = json_patch(decision_delivery_attempts.evidence, excluded.evidence)
+    WHERE decision_delivery_attempts.finished_at IS NULL`,
+    )
+    .bind(
+      ...target,
+      attempt,
+      now,
+      outcome,
+      JSON.stringify(evidence),
+      ...bindings,
+    );
+}
 
 export const latestTaskDeployment = (db: D1Database, account: string) =>
   db
@@ -219,6 +266,24 @@ export const claimTaskRunWithApproval = async (
           WHERE r.account_id = ?1 AND r.task_id = ?2 AND r.id = ?4 AND r.claim_revision = ?5)`,
       )
       .bind(account, taskId, revision, runId, claimRevision),
+    db
+      .prepare(
+        `UPDATE decision_delivery_attempts SET finished_at = ?5, outcome = 'interrupted'
+      WHERE run_id <> ?3 AND finished_at IS NULL AND decision_id = (
+        SELECT decision_id FROM task_approvals WHERE task_id = ?2 AND actor_id = ?1
+      ) AND EXISTS (SELECT 1 FROM task_runs WHERE ${matchingRun} AND claim_revision = ?4)`,
+      )
+      .bind(account, taskId, runId, claimRevision, now),
+    writeDeliveryEvidence(
+      db,
+      [account, taskId, runId],
+      "implementation",
+      now,
+      {},
+      null,
+      "claim_revision = ?8",
+      claimRevision,
+    ),
   ]);
   const receipt = run!.results[0];
   return {
@@ -288,10 +353,20 @@ export const updateTaskRun = async (
   now: number,
 ): Promise<typeof TaskRunUpdateReceipt.Type & { lease?: TaskRunLease }> => {
   if (kind !== "oru" || account !== ownerId) return { status: "stale" };
-  const match = `account_id = ?1 AND task_id = ?2 AND id = ?3
-    AND EXISTS (SELECT 1 FROM workspace_task_runs r
-      WHERE r.workspace_id = (${initialWorkspace}) AND r.task_id = ?2
-        AND r.id = ?3 AND r.runner_account_id = ?1)`;
+  const match = matchingRun;
+  const target = [account, taskId, runId] as const;
+  if (update.phase === "delivery-evidence") {
+    const written = await writeDeliveryEvidence(
+      db,
+      target,
+      update.attempt,
+      now,
+      update.evidence,
+      update.outcome ?? null,
+      "phase <> 'finished'",
+    ).run();
+    return { status: written.meta.changes ? "updated" : "stale" };
+  }
   const taskIsCompleted = `EXISTS (SELECT 1 FROM tasks
     WHERE account_id = ?1 AND item_id = ?2 AND status = 'completed')`;
   if (update.phase !== "finished") {
@@ -348,6 +423,29 @@ export const updateTaskRun = async (
   const deployed =
     update.outcome === "deployed" || update.outcome === "project-deployed";
   const published = update.outcome === "published";
+  const {
+    attempt = "implementation",
+    confirmedFailure,
+    ...evidence
+  } = update.delivery ?? {};
+  const { summary, previewUrl } = previewDetails({
+    id: runId,
+    summary: update.summary ?? null,
+  });
+  const destination = published ? update.reviewUrl : update.deploymentUrl;
+  const safeUrl =
+    destination && Schema.is(DeliveryDetails)({ liveUrl: destination })
+      ? destination
+      : undefined;
+  const deliveryOutcome = published
+    ? "branch-review"
+    : deployed
+      ? "deployed"
+      : !confirmedFailure &&
+          (update.outcome === "publish-failed" ||
+            update.outcome === "deployment-failed")
+        ? "release-unconfirmed"
+        : "failed";
   const otherPhase =
     update.outcome === "publish-failed" ? "implementation" : null;
   const results = await db.batch<{ reason: string | null }>([
@@ -403,6 +501,26 @@ export const updateTaskRun = async (
         otherPhase,
       ),
     incrementTaskVersion(db, "changes() = 1").bind(account),
+    writeDeliveryEvidence(
+      db,
+      target,
+      attempt,
+      now,
+      {
+        ...(summary ? { summary } : {}),
+        ...(previewUrl ? { previewUrl } : {}),
+        ...(safeUrl
+          ? published
+            ? { branchUrl: safeUrl }
+            : { deploymentDetailsUrl: safeUrl }
+          : {}),
+        ...(!published && update.reason ? { reason: update.reason } : {}),
+        ...evidence,
+      },
+      deliveryOutcome,
+      "changes() = 1 AND finished_at = ?5 AND outcome = ?8",
+      update.outcome,
+    ),
     db
       .prepare(`SELECT reason FROM task_runs WHERE ${match} AND outcome = ?4`)
       .bind(account, taskId, runId, update.outcome),

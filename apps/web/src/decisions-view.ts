@@ -28,6 +28,10 @@ import { Effect } from "effect";
 import { Component, Mount } from "effect/ui";
 import type { Html } from "effect/ui/html";
 import {
+  deliveryHistory,
+  reviewedRequirements,
+} from "./decision-delivery-view.ts";
+import {
   type Decision,
   type DecisionEvent,
   type DecisionsSnapshot,
@@ -678,6 +682,15 @@ const goalDetail = (model: Model, data: Data, goal: Goal, h: H) => {
     (t) => t.projectId === goal.projectId && goal.taskIds.includes(t.id),
   );
   const decisions = data.decisions.filter((d) => d.goalId === goal.id);
+  const reviewed = decisions.filter(
+    (d) => d.approvedTaskId && d.implementation?.reviewedRequirements,
+  );
+  const delivered = reviewed.filter((d) =>
+    d.deliveryAttempts?.some(
+      (attempt) =>
+        attempt.outcome === "branch-review" || attempt.outcome === "deployed",
+    ),
+  );
   const limit = proposalLimit(goal);
   const job = data.planning.find((j) => j.goalId === goal.id && !j.decisionId);
   return h.article.class("decision-content").children(
@@ -745,7 +758,43 @@ const goalDetail = (model: Model, data: Data, goal: Goal, h: H) => {
         {
           title: "Requirements",
           content: h.ol.children(
-            goal.requirements.map((text) => h.li.children(text)),
+            goal.requirements.map((text) => {
+              const line = goal.requirementVersions?.find(
+                (line) => line.text === text,
+              );
+              const hasEvidence =
+                line &&
+                delivered.some((d) =>
+                  d.implementation?.reviewedRequirements?.some(
+                    (prior) =>
+                      prior.text === text && prior.version === line.version,
+                  ),
+                );
+              const wasReviewed =
+                line &&
+                reviewed.some((d) =>
+                  d.implementation?.reviewedRequirements?.some(
+                    (prior) =>
+                      prior.text === text && prior.version === line.version,
+                  ),
+                );
+              return h.li
+                .key(text)
+                .children(
+                  text,
+                  reviewed.length > 0 &&
+                    h.small
+                      .class("decision-muted")
+                      .children(
+                        " · ",
+                        hasEvidence
+                          ? "Delivery evidence recorded"
+                          : wasReviewed
+                            ? "Awaiting delivery evidence"
+                            : "Needs fresh evidence",
+                      ),
+                );
+            }),
           ),
         },
         h,
@@ -905,6 +954,7 @@ const implementationReview = (
   model: Model,
   data: Data,
   decision: Decision,
+  goal: Goal,
   h: H,
 ) => {
   const offer = decision.implementation;
@@ -985,13 +1035,21 @@ const implementationReview = (
             h.p.children(
               "The task or its inputs have changed since approval. Oru cannot start it. Request a fresh proposal from the goal.",
             ),
-          task?.latestRun && latestRunDetails(task.latestRun, model.now, h),
+          task?.latestRun &&
+            !decision.deliveryAttempts?.some(
+              (attempt) =>
+                attempt.runId === task.latestRun?.id &&
+                attempt.finishedAt !== null,
+            ) &&
+            latestRunDetails(task.latestRun, model.now, h),
           h.details.children(
             h.summary.children("Approved scope and checks"),
             description,
           ),
+          reviewedRequirements(decision, goal, h),
+          deliveryHistory(decision.deliveryAttempts, model.now, h),
         ]
-      : description,
+      : [description, reviewedRequirements(decision, goal, h)],
   );
 };
 
@@ -1075,7 +1133,7 @@ const decisionDetail = (
     ),
     h.h2.children(decision.implementation?.title ?? decision.question),
     h.p.children(decision.rationale),
-    implementationReview(model, data, decision, h),
+    implementationReview(model, data, decision, goal, h),
     status !== "open" &&
       !!(model.note.trim() || model.answer.trim()) &&
       detailSection(

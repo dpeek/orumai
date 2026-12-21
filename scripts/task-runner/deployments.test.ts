@@ -112,11 +112,13 @@ it.each(["success", "failure"])(
       origin,
       repository,
       direct: true,
+      approvedRelease: "deploy",
     } as const;
     await savePendingDeployment(directory, run, {
       ...candidate,
       sha,
       sessionId,
+      evidence: { summary: "Original change." },
     });
     const observed = Promise.withResolvers<void>();
     const resumed = Promise.withResolvers<void>();
@@ -173,6 +175,7 @@ it.each(["success", "failure"])(
           ...candidate,
           sha: fixed,
           repair: true,
+          evidence: { summary: "Repair change." },
         });
         await push(true);
         return "Repaired the release.";
@@ -210,9 +213,24 @@ it.each(["success", "failure"])(
       await nextPublish;
       expect(resumedCount).toBe(1);
       expect(
+        reports.find((update) => update.phase === "delivery-evidence"),
+      ).toMatchObject({
+        attempt: "implementation",
+        outcome: "failed",
+        evidence: { summary: "Original change.", candidateCommit: sha },
+      });
+      expect(
         reports.findLast(({ phase }) => phase === "finished"),
       ).toMatchObject({
         outcome: conclusion === "success" ? "deployed" : "deployment-failed",
+        delivery: {
+          attempt: "recovery",
+          candidateCommit: fixed,
+          summary: "Repair change.",
+          ...(conclusion === "success"
+            ? { resultCommit: fixed }
+            : { confirmedFailure: true }),
+        },
       });
       expect((await readdir(run)).includes("repo")).toBe(
         conclusion === "failure",

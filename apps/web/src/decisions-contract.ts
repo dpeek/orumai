@@ -3,7 +3,11 @@ import { ItemId } from "./items-contract.ts";
 import { McpDiagnostic } from "./mcp-diagnostic.ts";
 import { runnerRepositoryName } from "./project-chat-contract.ts";
 import { Project } from "./task-projects-contract.ts";
-import { TaskReleaseMode, TaskRun } from "./task-run-contract.ts";
+import {
+  DeliveryAttempt,
+  TaskReleaseMode,
+  TaskRun,
+} from "./task-run-contract.ts";
 import { TaskTitle } from "./tasks-contract.ts";
 
 export const decisionsApi = "/api/decisions";
@@ -45,7 +49,18 @@ export const GoalFields = Schema.Struct({
   ),
 });
 export type GoalFields = typeof GoalFields.Type;
-export const Goal = Schema.Struct({ ...record, ...GoalFields.fields });
+export const ReviewedRequirements = Schema.Array(
+  Schema.Struct({
+    text: text(500),
+    version: ItemId,
+  }),
+).check(Schema.isMaxLength(30));
+export type ReviewedRequirements = typeof ReviewedRequirements.Type;
+export const Goal = Schema.Struct({
+  ...record,
+  ...GoalFields.fields,
+  requirementVersions: Schema.optionalKey(ReviewedRequirements),
+});
 export type Goal = typeof Goal.Type;
 
 const optionIndex = Schema.Int.check(
@@ -105,6 +120,7 @@ export const Implementation = Schema.Struct({
   repositoryUrl: Schema.NonEmptyString,
   baseBranch: Schema.NonEmptyString,
   releaseMode: TaskReleaseMode,
+  reviewedRequirements: Schema.optionalKey(ReviewedRequirements),
 });
 export type Implementation = typeof Implementation.Type;
 
@@ -146,6 +162,7 @@ export const Decision = Schema.Struct({
   commit: Schema.NullOr(commit),
   implementation: Schema.optionalKey(Implementation),
   approvedTaskId: Schema.optionalKey(ItemId),
+  deliveryAttempts: Schema.optionalKey(Schema.Array(DeliveryAttempt)),
 }).check(validRecommendation);
 export type Decision = typeof Decision.Type;
 

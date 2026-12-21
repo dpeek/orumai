@@ -8,6 +8,7 @@ import {
   GoalFields,
   Implementation,
   Proposal,
+  ReviewedRequirements,
   automaticPlanningPilot,
   goalTaskLimit,
   implementationDescription,
@@ -18,6 +19,7 @@ import {
   type Goal,
   type PlanningJob,
 } from "../decisions-contract.ts";
+import { DeliveryAttempt } from "../task-run-contract.ts";
 import { runnerRepositoryName } from "../project-chat-contract.ts";
 import { Project } from "../task-projects-contract.ts";
 import { hasNewForeignTaskImages } from "../task-image-markdown.ts";
@@ -73,16 +75,30 @@ type TaskRow = Omit<
   hold: "approval" | "prerequisites" | null;
   latestRun: string | null;
 };
-type GoalRow = Omit<Goal, keyof GoalFields> & { fields: string };
+type GoalRow = Omit<Goal, keyof GoalFields | "requirementVersions"> & {
+  fields: string;
+  requirementVersions: string | null;
+};
 type QuestionRow = Omit<
   Decision,
-  keyof Proposal | "events" | "implementation" | "approvedTaskId"
+  | keyof Proposal
+  | "events"
+  | "implementation"
+  | "approvedTaskId"
+  | "deliveryAttempts"
 > & {
   proposal: string;
   implementation: string | null;
   approvedTaskId: string | null;
 };
 type EventRow = DecisionEvent & { decisionId: string };
+type AttemptRow = Pick<
+  DeliveryAttempt,
+  "runId" | "attempt" | "startedAt" | "finishedAt" | "outcome"
+> & {
+  decisionId: string;
+  evidence: string;
+};
 
 const decodeGoal = Schema.decodeUnknownSync(Schema.fromJsonString(GoalFields));
 const decodeProposal = Schema.decodeUnknownSync(
@@ -91,6 +107,18 @@ const decodeProposal = Schema.decodeUnknownSync(
 const decodeImplementation = Schema.decodeUnknownSync(
   Schema.fromJsonString(Implementation),
 );
+const decodeRequirements = Schema.decodeUnknownSync(
+  Schema.fromJsonString(ReviewedRequirements),
+);
+
+// Requirements are entered as unique lines. Preserve each continuously present
+// line's version across reorders and unrelated edits. A restored line is new.
+const requirementVersions = `(SELECT json_group_array(json_object('text', line.value, 'version',
+  COALESCE((SELECT json_extract(prior.value, '$.version')
+    FROM json_each(g.fields, '$.requirementVersions') prior
+    WHERE json_extract(prior.value, '$.text') = line.value),
+    CASE WHEN EXISTS (SELECT 1 FROM json_each(g.fields, '$.requirements') old WHERE old.value = line.value)
+      THEN g.id ELSE ?1 END))) FROM json_each(?2, '$.requirements') line)`;
 const deferMs = 24 * 60 * 60 * 1000;
 const expired = "Planning timed out. Try again.";
 const changedProject =
@@ -120,11 +148,12 @@ export async function readDecisions(
     ) ${sql}`,
       )
       .bind(instanceOwnerId, ...(runner ? [source.goalId] : active!.bindings));
-  const [catalog, goals, decisions, history, jobs, tasks, settings] =
+  const [catalog, goals, decisions, history, attempts, jobs, tasks, settings] =
     await db.batch([
       query("SELECT * FROM projects ORDER BY name COLLATE NOCASE, id"),
       query(`SELECT id, project_id AS projectId, revision, created_at AS createdAt, updated_at AS updatedAt,
-             json_set(fields, '$.taskIds', ${linkedTaskIds}) AS fields
+             json_set(fields, '$.taskIds', ${linkedTaskIds}) AS fields,
+             json_extract(fields, '$.requirementVersions') AS requirementVersions
            FROM goals g ORDER BY updated_at DESC, id`),
       query(`SELECT d.id, g.project_id AS projectId, d.goal_id AS goalId, d.revision, d.proposal,
              d.created_at AS createdAt, d.updated_at AS updatedAt, d.status, d.deferred_until AS deferredUntil,
@@ -137,6 +166,10 @@ export async function readDecisions(
            FROM planning_history h JOIN decisions d ON d.id = h.decision_id
            JOIN goals g ON g.id = d.goal_id AND g.project_id = h.project_id
            ORDER BY h.rowid`),
+      query(`SELECT a.decision_id AS decisionId, a.run_id AS runId, a.attempt,
+             a.started_at AS startedAt, a.finished_at AS finishedAt, a.outcome, a.evidence
+           FROM decision_delivery_attempts a JOIN decisions d ON d.id = a.decision_id
+           JOIN goals g ON g.id = d.goal_id ORDER BY a.started_at, a.run_id, a.attempt`),
       ...(runner
         ? []
         : [
@@ -183,6 +216,13 @@ export async function readDecisions(
     thread.push(event);
     events.set(decisionId, thread);
   }
+  const delivery = new Map<string, DeliveryAttempt[]>();
+  for (const { decisionId, evidence, ...attempt } of attempts!
+    .results as AttemptRow[]) {
+    const runs = delivery.get(decisionId) ?? [];
+    runs.push(DeliveryAttempt.make({ ...JSON.parse(evidence), ...attempt }));
+    delivery.set(decisionId, runs);
+  }
   type JobRow = Omit<PlanningJob, "implementation"> & {
     implementation: number;
     leaseUntil: number | null;
@@ -205,10 +245,16 @@ export async function readDecisions(
   return {
     projects,
     ...(automaticPlanning?.length ? { automaticPlanning } : {}),
-    goals: visibleGoals.map(({ fields, ...g }) => ({
-      ...g,
-      ...decodeGoal(fields),
-    })),
+    goals: visibleGoals.map(({ fields, requirementVersions, ...g }) => {
+      const current = decodeGoal(fields);
+      return {
+        ...g,
+        ...current,
+        requirementVersions: requirementVersions
+          ? decodeRequirements(requirementVersions)
+          : current.requirements.map((text) => ({ text, version: g.id })),
+      };
+    }),
     decisions: (decisions!.results as QuestionRow[])
       .filter((d) => goalIds.has(d.goalId))
       .map(({ proposal, implementation, approvedTaskId, ...d }) => ({
@@ -218,6 +264,9 @@ export async function readDecisions(
           ? { implementation: decodeImplementation(implementation) }
           : {}),
         ...(approvedTaskId ? { approvedTaskId } : {}),
+        ...(delivery.has(d.id)
+          ? { deliveryAttempts: delivery.get(d.id)! }
+          : {}),
         events: events.get(d.id) ?? [],
         ...(d.deferredUntil !== null && d.deferredUntil <= now
           ? { status: "open" as const, deferredUntil: null }
@@ -568,8 +617,9 @@ export async function applyDecision(
         ),
         db
           .prepare(
-            `UPDATE planning_goals SET revision = ?, fields = ?, updated_at = ?
-          WHERE id = ? AND changes() = 1`,
+            `UPDATE planning_goals AS g SET revision = ?1,
+             fields = json_set(?2, '$.requirementVersions', json(${requirementVersions})), updated_at = ?3
+          WHERE id = ?4 AND changes() = 1`,
           )
           .bind(revision, fields, now, cmd.goalId),
         db

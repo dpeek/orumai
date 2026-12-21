@@ -39,6 +39,7 @@ const leased = `j.request_id = ?4 AND j.lease_id = ?5 AND j.lease_token_id = ?2
 const ProposalContext = Schema.Struct({
   directions: Implementation.fields.directions,
   tasks: Schema.Array(Implementation.fields.prerequisites.value),
+  reviewedRequirements: Implementation.fields.reviewedRequirements,
 });
 
 export async function claimPlanning(
@@ -113,6 +114,7 @@ export async function claimPlanning(
               tasks: context.tasks
                 .filter((t) => t.status !== "canceled")
                 .map(({ id, title, revision }) => ({ id, title, revision })),
+              reviewedRequirements: goal.requirementVersions,
             }),
           )
           .first()
@@ -200,9 +202,8 @@ export async function finishPlanning(
       }>();
     if (!job?.context) return false;
     const { context, ...source } = job;
-    const { tasks, directions } = Schema.decodeUnknownSync(
-      Schema.fromJsonString(ProposalContext),
-    )(context);
+    const { tasks, directions, reviewedRequirements } =
+      Schema.decodeUnknownSync(Schema.fromJsonString(ProposalContext))(context);
     const { prerequisiteIds, rationale, sources, ...work } =
       input.implementation;
     const prerequisites = prerequisiteIds.flatMap((id) =>
@@ -214,6 +215,7 @@ export async function finishPlanning(
       ...work,
       directions,
       prerequisites,
+      ...(reviewedRequirements ? { reviewedRequirements } : {}),
     });
     const proposal = Proposal.make({
       question: work.title,

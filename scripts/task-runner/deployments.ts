@@ -11,6 +11,7 @@ import { basename, join } from "node:path";
 import { setTimeout } from "node:timers/promises";
 import { ItemId } from "../../apps/web/src/items-contract.ts";
 import {
+  DeliveryDetails,
   TaskRunSummary,
   TaskReleaseMode,
   type TaskApprovalCheck,
@@ -35,6 +36,7 @@ const Deployment = Schema.Struct({
   summary: Schema.optionalKey(TaskRunSummary),
   direct: Schema.optionalKey(Schema.Literal(true)),
   approvedRelease: Schema.optionalKey(TaskReleaseMode),
+  evidence: Schema.optionalKey(DeliveryDetails),
   reviewBranch: Schema.optionalKey(
     Schema.String.check(Schema.isPattern(/^codex\/[a-f0-9-]+$/)),
   ),
@@ -205,6 +207,7 @@ export async function watchDeployments(options: {
   checks?: () => (sha: string) => Promise<ProductionDeployment | undefined>;
   review?: (branch: string, sha: string) => Promise<boolean>;
   projectDeployment?: boolean;
+  liveUrl?: string;
   assertApproval?: (check: TaskApprovalCheck) => Promise<void>;
   release?: (
     sha: string,
@@ -274,6 +277,37 @@ export async function watchDeployments(options: {
       )
         continue;
       const { taskId, runId, revision, sha, createdAt } = deployment;
+      const attempt =
+        deployment.repair || deployment.recovery
+          ? "recovery"
+          : "implementation";
+      const evidence = deployment.recovery
+        ? {}
+        : { ...deployment.evidence, candidateCommit: sha };
+      const updateEvidence = async (
+        update: DeliveryDetails,
+        outcome?: "failed",
+      ) => {
+        if (!runId || !deployment.approvedRelease) return;
+        await options
+          .report(taskId, runId, {
+            phase: "delivery-evidence",
+            attempt: outcome ? "implementation" : attempt,
+            evidence: update,
+            ...(outcome ? { outcome } : {}),
+          })
+          .catch(() => undefined);
+      };
+      const recordFailedDeployment = (reason: string, url: string | null) =>
+        updateEvidence(
+          {
+            ...deployment.evidence,
+            candidateCommit: sha,
+            reason: reason.slice(0, 2_000).toWellFormed(),
+            ...(url ? { deploymentDetailsUrl: url } : {}),
+          },
+          "failed",
+        );
       const run = join(directory, name.slice(0, -5));
       const record = (phase: string, detail: Record<string, unknown>) =>
         recordRunEvent(run, taskId, origin, phase, { sha, ...detail });
@@ -296,11 +330,26 @@ export async function watchDeployments(options: {
                   phase: "finished",
                   outcome: "published",
                   reviewUrl,
+                  ...(deployment.approvedRelease
+                    ? { delivery: { ...evidence, resultCommit: sha } }
+                    : {}),
                   ...(deployment.summary
                     ? { summary: deployment.summary }
                     : {}),
                 }
-              : { phase: "finished", outcome: "publish-failed", reason },
+              : {
+                  phase: "finished",
+                  outcome: "publish-failed",
+                  reason,
+                  ...(deployment.approvedRelease
+                    ? {
+                        delivery: evidence,
+                        ...(deployment.summary
+                          ? { summary: deployment.summary }
+                          : {}),
+                      }
+                    : {}),
+                },
           );
           await record(
             status === "stale"
@@ -319,6 +368,7 @@ export async function watchDeployments(options: {
           if (reported.get(name) !== reason) {
             await record("review-waiting", { reason });
             reported.set(name, reason);
+            await updateEvidence({ ...evidence, releaseUnconfirmed: true });
           }
           if (implementationDone && Date.now() - createdAt >= deploymentTimeout)
             throw new Error(
@@ -344,6 +394,10 @@ export async function watchDeployments(options: {
             waiting = true;
             continue;
           }
+          await recordFailedDeployment(
+            deployment.recovery.reason,
+            deployment.recovery.buildUrl,
+          );
           const repair = deploymentFile(directory, run, true);
           if (await readDeployment(repair)) {
             await rename(repair, file);
@@ -418,6 +472,18 @@ export async function watchDeployments(options: {
                   ? "project-deployed"
                   : "deployed",
                 deploymentUrl,
+                ...(deployment.approvedRelease
+                  ? {
+                      delivery: {
+                        ...evidence,
+                        attempt,
+                        resultCommit: production.sha,
+                        ...(options.liveUrl
+                          ? { liveUrl: options.liveUrl }
+                          : {}),
+                      },
+                    }
+                  : {}),
               })
             : await options.complete(taskId, revision);
           await record(
@@ -473,6 +539,10 @@ export async function watchDeployments(options: {
                 buildUrl: production.buildUrl,
               },
             });
+            await recordFailedDeployment(
+              reason ?? "Deployment failed.",
+              production.buildUrl,
+            );
             const recovery = {
               done: Promise.resolve(),
               reason: undefined as string | undefined,
@@ -506,6 +576,15 @@ export async function watchDeployments(options: {
                 outcome: "deployment-failed",
                 reason: reason?.slice(0, 2_000),
                 deploymentUrl,
+                ...(deployment.approvedRelease
+                  ? {
+                      delivery: {
+                        ...evidence,
+                        attempt,
+                        confirmedFailure: !!production?.conclusion,
+                      },
+                    }
+                  : {}),
               })
             : "updated";
           if (status === "stale") {

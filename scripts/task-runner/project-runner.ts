@@ -1,6 +1,7 @@
 import { mkdir, realpath } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import { defaultServerUrl } from "@orumai/core";
 import { orumaiDeployment, productionEnvFile } from "../production-release.ts";
 import type { Project } from "../../apps/web/src/task-projects-contract.ts";
 import { cloudflareBuilds } from "./cloudflare.ts";
@@ -226,6 +227,7 @@ export async function openProjectRunner(
             ...watcher,
             directory,
             projectDeployment: !orumaiRelease,
+            ...(orumaiRelease ? { liveUrl: defaultServerUrl } : {}),
             checks: orumaiRelease
               ? () => {
                   let check:

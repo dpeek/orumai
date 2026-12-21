@@ -146,6 +146,7 @@ export { workspaceLinks } from "./link-tables.ts";
 export {
   automaticPlanningSettings,
   automaticPlanningTurns,
+  decisionDeliveryAttempts,
   decisions,
   planningGoals,
   planningHistory,

@@ -49,6 +49,63 @@ const DeploymentUrl = Schema.String.check(
   ),
 );
 
+const Commit = Schema.String.check(Schema.isPattern(/^[0-9a-f]{40}$/u));
+export const DeliveryCheck = Schema.Struct({
+  name: Schema.NonEmptyString.check(Schema.isMaxLength(200)),
+  result: Schema.Literals(["passed", "failed"]),
+  candidateCommit: Schema.optionalKey(Commit),
+});
+export type DeliveryCheck = typeof DeliveryCheck.Type;
+export const DeliveryRisks = Schema.Array(TaskRunSummary).check(
+  Schema.isMaxLength(12),
+);
+const EvidenceUrl = DeploymentUrl.check(
+  Schema.makeFilter((value) => {
+    const url = URL.parse(value);
+    return !!url && !url.username && !url.password;
+  }),
+);
+export const DeliveryDetails = Schema.Struct({
+  summary: Schema.optionalKey(TaskRunSummary),
+  candidateCommit: Schema.optionalKey(Commit),
+  resultCommit: Schema.optionalKey(Commit),
+  checks: Schema.optionalKey(
+    Schema.Array(DeliveryCheck).check(Schema.isMaxLength(64)),
+  ),
+  unresolvedRisks: Schema.optionalKey(DeliveryRisks),
+  previewUrl: Schema.optionalKey(EvidenceUrl),
+  branchUrl: Schema.optionalKey(EvidenceUrl),
+  liveUrl: Schema.optionalKey(EvidenceUrl),
+  deploymentDetailsUrl: Schema.optionalKey(EvidenceUrl),
+  reason: Schema.optionalKey(TaskRunSummary),
+  releaseUnconfirmed: Schema.optionalKey(Schema.Boolean),
+});
+export type DeliveryDetails = typeof DeliveryDetails.Type;
+const DeliveryAttemptKind = Schema.Literals(["implementation", "recovery"]);
+const DeliveryOutcome = Schema.Literals([
+  "failed",
+  "branch-review",
+  "deployed",
+  "release-unconfirmed",
+  "interrupted",
+]);
+export const DeliveryAttempt = Schema.Struct({
+  ...DeliveryDetails.fields,
+  runId: ItemId,
+  attempt: DeliveryAttemptKind,
+  startedAt: Schema.Int,
+  finishedAt: Schema.NullOr(Schema.Int),
+  outcome: Schema.NullOr(DeliveryOutcome),
+});
+export type DeliveryAttempt = typeof DeliveryAttempt.Type;
+const delivery = Schema.optionalKey(
+  Schema.Struct({
+    ...DeliveryDetails.fields,
+    attempt: Schema.optionalKey(DeliveryAttemptKind),
+    confirmedFailure: Schema.optionalKey(Schema.Boolean),
+  }),
+);
+
 export const TaskRun = Schema.Struct({
   id: ItemId,
   phase: Schema.Literals(taskRunPhases),
@@ -97,6 +154,12 @@ export type TaskApprovalCheck = typeof TaskApprovalCheck.Type;
 export const TaskApprovalResult = Schema.Struct({ allowed: Schema.Boolean });
 export const TaskRunUpdate = Schema.Union([
   Schema.Struct({
+    phase: Schema.Literal("delivery-evidence"),
+    attempt: DeliveryAttemptKind,
+    evidence: DeliveryDetails,
+    outcome: Schema.optionalKey(Schema.Literal("failed")),
+  }),
+  Schema.Struct({
     phase: Schema.Literal("implementation"),
     summary: Schema.optionalKey(TaskRunSummary),
   }),
@@ -118,6 +181,7 @@ export const TaskRunUpdate = Schema.Union([
   Schema.Struct({
     phase: Schema.Literal("finished"),
     outcome: Schema.Literals(outcomes),
+    delivery,
     summary: Schema.optional(TaskRunSummary),
     reason: Schema.optional(TaskRunSummary),
     deploymentUrl: Schema.optional(DeploymentUrl),
@@ -125,6 +189,7 @@ export const TaskRunUpdate = Schema.Union([
   Schema.Struct({
     phase: Schema.Literal("finished"),
     outcome: Schema.Literal("published"),
+    delivery,
     summary: Schema.optionalKey(TaskRunSummary),
     reviewUrl: DeploymentUrl,
   }),
