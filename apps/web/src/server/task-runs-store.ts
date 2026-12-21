@@ -78,23 +78,28 @@ export const claimTaskRunWithApproval = async (
     revision: string;
     approvedRelease: "review" | "deploy" | null;
   }>([
+    // Resolve eligibility for this one task independently of the outer UPDATE.
+    // Nesting the approval and dependency checks under the write exceeds D1's
+    // expression depth limit. Keep the revision check and mutation atomic.
     db
       .prepare(
-        `UPDATE items SET revision = ?4, updated_at = ?5
-       WHERE account_id = ?1 AND id = ?2 AND revision = ?3 AND kind = 'task'
-         AND EXISTS (SELECT 1 FROM tasks t
-           WHERE account_id = ?1 AND item_id = ?2 AND status = 'not-started'
-             AND project_id = ?8
+        `WITH eligible AS MATERIALIZED (
+           SELECT 1 FROM tasks t
+           JOIN items i ON i.account_id = t.account_id AND i.id = t.item_id
+           JOIN workspace_tasks w ON w.workspace_id = (${initialWorkspace}) AND w.item_id = t.item_id
+           JOIN workspace_items wi ON wi.workspace_id = w.workspace_id AND wi.id = w.item_id
+           WHERE t.account_id = ?1 AND t.item_id = ?2 AND t.status = 'not-started'
+             AND t.project_id = ?8 AND (?7 IS NULL OR t.assignee = 'oru')
+             AND wi.revision = ?3 AND w.status = t.status
+             AND wi.title = i.title AND w.description = t.description
+             AND w.project_id = t.project_id AND w.assignee IS t.assignee
              AND ${runnerProject("?8", "?9 IS NULL OR (authorized.repository_url = ?9 AND authorized.base_branch = ?10)")}
-             AND EXISTS (SELECT 1 FROM workspace_tasks w
-               JOIN workspace_items wi ON wi.workspace_id = w.workspace_id AND wi.id = w.item_id
-               WHERE w.workspace_id = (${initialWorkspace}) AND w.item_id = ?2
-                 AND wi.revision = ?3 AND w.status = t.status
-                 AND wi.title = items.title AND w.description = t.description
-                 AND w.project_id = t.project_id AND w.assignee IS t.assignee)
-             AND (?7 IS NULL OR assignee = 'oru')
              AND ${runnerApprovalEligible(supportsApprovals, "?3")}
-             AND ${runnerTaskIsUnblocked})
+             AND ${runnerTaskIsUnblocked}
+         )
+       UPDATE items SET revision = ?4, updated_at = ?5
+       WHERE account_id = ?1 AND id = ?2 AND revision = ?3 AND kind = 'task'
+         AND EXISTS (SELECT 1 FROM eligible)
          AND (?7 IS NOT NULL OR ${runnerReadyTag("?2")})
          AND NOT EXISTS (SELECT 1 FROM task_runs
            WHERE account_id = ?1 AND task_id = ?2 AND id = ?6)`,
