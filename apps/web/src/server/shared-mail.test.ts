@@ -63,7 +63,13 @@ import {
   workspaceEventsPath,
 } from "../workspace-change-contract.ts";
 import { notifyInbox } from "./mail-delivery.ts";
-import { indexMail, setSenderRule } from "./mail-index.ts";
+import {
+  indexMail,
+  readThread,
+  setInboxUnread,
+  setInboxUnreadStatus,
+  setSenderRule,
+} from "./mail-index.ts";
 import { mailDatabase } from "./mailbox.ts";
 import { setupMcp } from "./mcp-test-fixture.ts";
 import {
@@ -339,6 +345,7 @@ it("reads only currently assigned mail through MCP with each reader's Inbox and 
     indexCoverage: "complete",
   };
   expect(await search(firstToken)).toEqual(emptySearch);
+
   for (const name of ["get_mail_message", "get_mail_thread"])
     await failure(name, { messageId: incoming });
 
@@ -461,6 +468,62 @@ it("reads only currently assigned mail through MCP with each reader's Inbox and 
   expect(get).not.toHaveBeenCalled();
   await changeGrant(first, extra, "DELETE");
   expect(await search(firstToken)).toEqual(emptySearch);
+
+  // A reader can mark the received messages through the anchor read in
+  // their own mailbox state. Leave a newer reply and other views unread.
+  await changeGrant(first, shared);
+  const anchor = await seed(shared, "read through", 70, references);
+  const newer = await seed(shared, "new reply", 80, references);
+  const store = mailDatabase(env.DB, shared);
+  for (const id of [incoming, anchor, newer])
+    await setInboxUnread(store, id, true);
+  expect(
+    (
+      await api(
+        first.cookie,
+        mailboxUrl(inboxReadApi(incoming), shared),
+        "PATCH",
+        {
+          unread: true,
+        },
+      )
+    ).status,
+  ).toBe(200);
+  const markRead = (cookie: string) =>
+    api(cookie, mailboxUrl(inboxReadApi(anchor), shared), "PATCH", {
+      unread: false,
+      conversation: true,
+    });
+  expect(await (await markRead(first.cookie)).json()).toMatchObject({
+    latestIncomingId: newer,
+    unreadIncomingIds: [newer],
+    changed: true,
+  });
+  expect((await thread(firstToken, anchor)).messages).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({ id: incoming, unread: false }),
+      expect.objectContaining({ id: anchor, unread: false }),
+      expect.objectContaining({ id: newer, unread: true }),
+    ]),
+  );
+  expect((await thread(secondToken, anchor)).messages).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({ id: incoming, unread: true }),
+      expect.objectContaining({ id: anchor, unread: true }),
+    ]),
+  );
+  expect((await readThread(store, anchor)).messages).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({ id: incoming, unread: true }),
+    ]),
+  );
+  expect(
+    await setInboxUnreadStatus(store, anchor, false, undefined, true),
+  ).toMatchObject({
+    latestIncomingId: newer,
+    unreadIncomingIds: [newer],
+    changed: true,
+  });
 }, 20_000);
 
 it("scopes shared mail, archive, unread state, and existing connections to each reader's current grant", async () => {

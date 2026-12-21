@@ -603,6 +603,7 @@ const mailEntry = {
 };
 const reader = (): typeof Inbox.Model.Type => ({
   ...Inbox.initial,
+  manageableMailboxIds: ["personal"],
   selected: first,
   active: { id: first, folder: "inbox" },
   entry: mailEntry,
@@ -610,6 +611,7 @@ const reader = (): typeof Inbox.Model.Type => ({
     messages: [
       {
         id: first,
+        mailboxId: "personal",
         from: mailEntry.from,
         to: mailEntry.to,
         subject: mailEntry.subject,

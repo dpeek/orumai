@@ -7,8 +7,6 @@ import {
   nativeSelect,
   outlineIcon,
   PopoverPanel,
-  DetailToolbar,
-  ToolbarAction,
 } from "@orumai/ui";
 import { Schema, Struct } from "effect";
 import * as Attachments from "./inbox-attachments.ts";
@@ -21,7 +19,6 @@ import {
   MailEntry,
   MailInvitation,
   type InvitationEventDetails,
-  SenderRule,
 } from "./inbox-contract.ts";
 import { collapsibleMiddleCount, conversationPeople } from "./inbox-display.ts";
 import * as QuickReply from "./inbox-inline-reply.ts";
@@ -47,17 +44,14 @@ import { normalizePersonEmail } from "./people-contract.ts";
 import { calendarEventPath, defaultCalendarId } from "./calendar-contract.ts";
 import { calendarDays } from "./calendar-time.ts";
 import { fileSize } from "./file-display.ts";
-import { detailNavigation } from "./workspace.ts";
+import {
+  ConversationActions,
+  conversationDetailToolbar,
+} from "./conversation-toolbar.ts";
+
+export { ConversationActions };
 
 const { Message } = Inbox;
-
-export const ConversationActions = Schema.Struct({
-  menu: Inbox.Model.fields.conversationMenu,
-  archived: Schema.NullOr(Schema.Boolean),
-  busy: Schema.Boolean,
-  senderRule: Schema.NullOr(SenderRule),
-  senderRuleBusy: Schema.Boolean,
-});
 
 export const conversationActionsProjection = (
   model: Inbox.Model,
@@ -67,60 +61,28 @@ export const conversationActionsProjection = (
     ? Boolean(model.thread?.archived)
     : null,
   busy: model.archiveRequest !== null,
-  senderRule:
-    model.readOnly || model.folder === "trash"
-      ? null
-      : (model.thread?.senderRule ?? null),
-  senderRuleBusy: model.senderRuleRequest !== null,
+  items: Inbox.conversationActionItems(
+    Inbox.mailConversationCapabilities(model),
+    model,
+  ),
 });
 
 export const conversationToolbar = (
   screen: typeof ConversationActions.Type,
   split: boolean,
   h: H,
-) => {
-  const primary =
-    screen.archived === null
-      ? undefined
-      : Inbox.archiveItem(screen.archived, screen.busy);
-  return DetailToolbar(
+) =>
+  conversationDetailToolbar(
     {
-      label: "Conversation actions",
-      navigation: detailNavigation(
-        split,
-        "Back to messages",
-        interact(Message.RequestedBack()),
-        h,
-      ),
-      primary:
-        primary &&
-        ToolbarAction(
-          {
-            key: "archive",
-            label: primary.label,
-            iconPaths: primary.iconPaths ?? [],
-            variant: "primary",
-            pending: screen.busy,
-            onPress: interact(Message.RequestedConversationArchive()),
-          },
-          h,
-        ),
-      more: actionMenu(h, {
-        id: screen.menu.id,
-        open: screen.menu.isOpen,
-        label: "More conversation actions",
-        fullSize: true,
-        disabled: screen.busy,
-        items: Inbox.senderPriorityItems(
-          screen.senderRule ?? undefined,
-          screen.senderRuleBusy,
-        ),
-        emit: Inbox.toConversationMenuMessage,
-      }),
+      actions: screen,
+      split,
+      backLabel: "Back to messages",
+      back: interact(Message.RequestedBack()),
+      archive: interact(Message.RequestedConversationArchive()),
+      emit: (message) => interact(Inbox.toConversationMenuMessage(message)),
     },
     h,
   );
-};
 
 export const Reader = Schema.Struct({
   ...Inbox.Model.mapFields(
@@ -441,7 +403,7 @@ const messageTools = (model: Reader, h: H) => {
       open: model.messageMenu.isOpen,
       label: "Message actions",
       items,
-      emit: Inbox.toMessageMenuMessage,
+      emit: (message) => interact(Inbox.toMessageMenuMessage(message)),
     }),
   );
 };

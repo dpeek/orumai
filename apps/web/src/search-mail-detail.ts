@@ -1,3 +1,5 @@
+import { DropdownMenu } from "@orumai/ui";
+import * as Inbox from "./inbox.ts";
 import { matchMessage } from "@orumai/ui/match-message";
 import { Html as BrowserHtml } from "effect/ui/html";
 import { attribute } from "@orumai/ui/view-attributes";
@@ -16,10 +18,16 @@ import {
   MailMessageId,
   SentEntry,
   SentMessageId,
+  SenderPriority,
+  TrashedConversation,
   mailMessageApi,
   mailMessageLink,
 } from "./inbox-contract.ts";
-import { collapsibleMiddleCount, conversationPeople } from "./inbox-display.ts";
+import {
+  collapsibleMiddleCount,
+  conversationPeople,
+  conversationSubject,
+} from "./inbox-display.ts";
 import {
   findProfiles,
   mailReader,
@@ -44,6 +52,17 @@ const MessageLocation = Schema.Struct({
   id: MailMessageId,
   folder: MailFolder,
 });
+const Access = Schema.Struct({
+  allowed: Schema.Boolean,
+  manage: Schema.Boolean,
+  readOnly: Schema.Boolean,
+});
+type Access = typeof Access.Type;
+const Action = Schema.Union([
+  SenderPriority,
+  Schema.Literals(["archive", "toggleUnread", "delete"]),
+]);
+
 export const Model = Schema.Struct({
   ...messageRef,
   epoch: Schema.NullOr(Schema.String),
@@ -54,6 +73,15 @@ export const Model = Schema.Struct({
   threadRequest: Schema.NullOr(Schema.String),
   threadFailed: Schema.Boolean,
   middleRevealed: Schema.Boolean,
+  access: Access,
+  menu: DropdownMenu.Model,
+  mutation: Schema.NullOr(
+    Schema.Struct({
+      request: Schema.String,
+      action: Action,
+      subject: Schema.String,
+    }),
+  ),
 });
 export type Model = typeof Model.Type;
 
@@ -69,6 +97,9 @@ export const Message = MessageSchema.TaggedEnum({
   ToggledMessage: { id: MailMessageId },
   RevealedMiddle: {},
   FocusUpdated: {},
+  Archive: {},
+  Menu: { message: DropdownMenu.Message },
+  Mutated: { request: Schema.String, completion: Inbox.Message },
 });
 export type Message = typeof Message.Type;
 
@@ -205,7 +236,7 @@ const loadThread = (model: Model): Update.Return<Model, Message> => {
 
 export const open = (
   { id, mailboxId }: Pick<Model, "id" | "mailboxId">,
-  allowed = true,
+  access: Access = { allowed: true, manage: false, readOnly: true },
 ): Update.Return<Model, Message> => {
   const model: Model = {
     id,
@@ -218,8 +249,13 @@ export const open = (
     threadRequest: null,
     threadFailed: false,
     middleRevealed: false,
+    menu: DropdownMenu.init({ id: "search-mail-conversation-actions" }),
+    mutation: null,
+    access,
   };
-  return allowed ? Update.combine(model, [loadEntry, loadThread]) : { model };
+  return access.allowed
+    ? Update.combine(model, [loadEntry, loadThread])
+    : { model };
 };
 
 export const unavailable = (model: Model): Model => ({
@@ -229,19 +265,250 @@ export const unavailable = (model: Model): Model => ({
   thread: null,
   threadRequest: null,
   threadFailed: false,
+  mutation: null,
+  menu: { ...model.menu, isOpen: false },
 });
 
 export const sessionExpired = (model: Model, request: string) =>
   available(model.epoch) &&
-  (model.request === request || model.threadRequest === request);
+  model.access.allowed &&
+  (model.request === request ||
+    model.threadRequest === request ||
+    model.mutation?.request === request);
 
-export const update = (
-  model: Model,
-  message: Message,
-): Update.Return<Model, Message> =>
-  !available(model.epoch)
+export const refresh = (model: Model): Result =>
+  !available(model.epoch) || !model.access.allowed || !model.access.allowed
     ? { model: unavailable(model) }
-    : matchMessage<Update.Return<Model, Message>>()(message, {
+    : model.mutation || model.threadRequest
+      ? { model }
+      : model.thread || model.threadFailed
+        ? loadThread(model)
+        : Update.combine(model, [loadEntry, loadThread]);
+
+export const setAccess = (
+  model: Model,
+  access: Access,
+): Update.Return<Model, Message> => {
+  const previous = model.access;
+  if (
+    access.allowed === previous.allowed &&
+    access.manage === previous.manage &&
+    access.readOnly === previous.readOnly
+  )
+    return { model };
+  const next = {
+    ...model,
+    access,
+    mutation: null,
+    menu: { ...model.menu, isOpen: false },
+  };
+  if (!access.allowed) return { model: unavailable(next) };
+  return refresh(next);
+};
+
+const targets = (model: Model) =>
+  Inbox.conversationCapabilities(
+    model.access.allowed && !model.threadFailed ? model.thread : null,
+    model.id,
+    model.mailboxId,
+    model.thread?.messages.some(({ folder }) => folder === "inbox")
+      ? "all"
+      : "sent",
+    {
+      readOnly: model.access.readOnly,
+      manageableMailboxIds: model.access.manage ? [model.mailboxId] : [],
+    },
+  );
+
+const menuItems = Inbox.conversationActionItems;
+
+export const actions = (model: Model) => {
+  const capabilities = targets(model);
+  return {
+    menu: model.menu,
+    archived: capabilities.archive ? !capabilities.archive.archived : null,
+    busy: !!model.mutation,
+    disabled: !!model.threadRequest,
+    items: menuItems(capabilities),
+  };
+};
+
+type Result = Update.Return<Model, Message> & {
+  feedback?: Inbox.OutMessage;
+  refreshMail?: true;
+  deleted?: typeof TrashedConversation.Type;
+};
+
+const mutate = (model: Model, action: typeof Action.Type): Result => {
+  if (model.mutation || model.threadRequest || !model.thread) return { model };
+  const capabilities = targets(model);
+  const { archive, read, anchor, sender } = capabilities;
+  if (
+    action !== "archive" &&
+    !menuItems(capabilities).some(
+      (item) => item.action === action && !item.disabled,
+    )
+  )
+    return { model };
+  const request = crypto.randomUUID();
+  const { mailboxId, epoch } = model;
+  const subject = conversationSubject(model.thread.messages);
+  let command: Command.Command<Inbox.Message> | undefined;
+  if (action === "archive" && archive)
+    command = Inbox.SaveArchive({ ...archive, request });
+  if (action === "delete" && anchor)
+    command = Inbox.DeleteEntry({
+      id: anchor.id,
+      folder: anchor.folder,
+      mailboxId,
+      request,
+      conversationView: "all",
+    });
+  if (Schema.is(SenderPriority)(action) && sender)
+    command = Inbox.SaveSenderRule({
+      ...sender,
+      priority: action,
+      mailboxId,
+      request,
+    });
+  if (action === "toggleUnread" && read)
+    command = Inbox.SetUnread({
+      id: read.latestIncomingId,
+      unread: read.unread,
+      request,
+      mailboxId,
+      ...(!read.unread && { conversation: true }),
+    });
+  if (!command) return { model };
+  return {
+    model: {
+      ...model,
+      mutation: { request, action, subject },
+      menu: { ...model.menu, isOpen: false },
+    },
+    commands: [
+      Command.mapMessage(
+        {
+          ...command,
+          effect: Effect.suspend(() =>
+            available(epoch)
+              ? command.effect
+              : Effect.succeed(Inbox.Message.FocusUpdated()),
+          ).pipe(
+            Effect.timeoutOrElse({
+              duration: "15 seconds",
+              orElse: () => Effect.succeed(Inbox.Message.FocusUpdated()),
+            }),
+          ),
+        },
+        (completion) => Message.Mutated({ request, completion }),
+      ),
+    ],
+  };
+};
+
+const completeMutation = (
+  model: Model,
+  { request, completion }: Extract<Message, { _tag: "Mutated" }>,
+): Result => {
+  const mutation = model.mutation;
+  if (mutation?.request !== request || !model.thread) return { model };
+  const { action, subject } = mutation;
+  const { archive, read, sender } = targets(model);
+  const next = { ...model, mutation: null };
+  const refresh = (
+    feedback: Inbox.OutMessage,
+    refreshMail = false,
+  ): Result => ({
+    ...loadThread(next),
+    feedback,
+    ...(refreshMail ? { refreshMail: true } : {}),
+  });
+  const key =
+    action === "archive"
+      ? Inbox.archiveKey(archive?.id ?? model.id)
+      : action === "delete"
+        ? Inbox.deleteKey(model.id, true)
+        : action === "toggleUnread"
+          ? `mail-conversation-read:${model.id}`
+          : Inbox.priorityKey(sender?.address ?? model.id);
+  if (
+    completion._tag === "DeletedEntry" &&
+    completion.conversation?.ids.includes(model.id)
+  )
+    return {
+      model: next,
+      refreshMail: true,
+      deleted: completion.conversation,
+      feedback: Inbox.OutMessage.Notify({
+        notification: Inbox.deletionNotice(
+          model.id,
+          subject,
+          completion.conversation,
+          model.mailboxId,
+        ),
+      }),
+    };
+
+  const dismiss = Inbox.OutMessage.DismissNotification({ key });
+  if (completion._tag === "ArchiveChanged" && archive) {
+    next.thread = { ...model.thread, archived: archive.archived };
+    return refresh(dismiss, true);
+  }
+  if (
+    completion._tag === "SenderRuleSaved" &&
+    sender &&
+    Schema.is(SenderPriority)(action)
+  ) {
+    next.thread = {
+      ...model.thread,
+      senderRule: { ...sender, priority: action },
+    };
+    return refresh(dismiss, true);
+  }
+  if (completion._tag === "UpdatedReadStatus") {
+    const unread = new Set(completion.status.unreadIncomingIds);
+    next.thread = {
+      ...model.thread,
+      messages: model.thread.messages.map((message) =>
+        message.folder === "inbox"
+          ? { ...message, unread: unread.has(message.id) }
+          : message,
+      ),
+    };
+    return refresh(dismiss, true);
+  }
+  const title =
+    action === "archive"
+      ? completion._tag === "ArchiveFailed"
+        ? completion.error
+        : "Could not update Archive. Try again."
+      : action === "delete"
+        ? "Could not confirm the deletion. Check Trash before trying again."
+        : action === "toggleUnread"
+          ? `Could not mark conversation ${read?.unread ? "unread" : "read"}. Try again.`
+          : "Could not update sender priority. Try again.";
+  // A timeout or partial read change can leave the server ahead of the last snapshot.
+  return refresh(
+    Inbox.OutMessage.Notify({
+      notification: {
+        key,
+        variant: "Error",
+        title,
+        description:
+          sender && Schema.is(SenderPriority)(action)
+            ? sender.address
+            : subject,
+      },
+    }),
+    true,
+  );
+};
+
+export const update = (model: Model, message: Message): Result =>
+  !available(model.epoch) || !model.access.allowed
+    ? { model: unavailable(model) }
+    : matchMessage<Result>()(message, {
         Completed: ({ request, entry }) =>
           request === model.request
             ? { model: { ...model, request: null, entry } }
@@ -286,6 +553,16 @@ export const update = (
             : { model };
         },
         FocusUpdated: () => ({ model }),
+        Archive: () => mutate(model, "archive"),
+        Menu: ({ message }) => {
+          if (model.mutation) return { model };
+          const menu = Inbox.conversationMenu.update(model.menu, message);
+          const next = { ...model, menu: menu.model };
+          return menu.outMessage
+            ? mutate(next, menu.outMessage.value)
+            : { model: next };
+        },
+        Mutated: (message) => completeMutation(model, message),
       });
 
 const content = <ParentMessage>(

@@ -14,9 +14,6 @@ import {
   backIconPaths,
   buttonElement as button,
   buttonClassName,
-  DetailToolbar,
-  ToolbarAction,
-  mailIconPaths,
   Checkbox,
   Combobox,
   ComboboxConfig,
@@ -52,10 +49,14 @@ import {
 } from "./search-contract.ts";
 import { searchResultSubtitle } from "./search-result-subtitle.ts";
 import * as Search from "./search.ts";
+import {
+  conversationDetailToolbar,
+  type ConversationActions,
+} from "./conversation-toolbar.ts";
+import type { DropdownMenu as Menu } from "@orumai/ui";
 import { RestoreSearchScroll } from "./search-scroll.ts";
 import { clearTagChoice } from "./tag-picker.ts";
 import {
-  detailNavigation,
   isWorkspaceSplit,
   observeListEnd,
   screenHeader,
@@ -909,6 +910,9 @@ export const view = <Parent>(
           detail: ShellHtml;
           openInMail: string | null;
           back: Parent;
+          actions: typeof ConversationActions.Type;
+          archive: Parent;
+          emitMenu: (message: typeof Menu.Message.Type) => Parent;
         };
     editor?: (navigation: () => readonly ShellHtml[]) => ShellHtml;
     backToDetail?: Parent;
@@ -1068,30 +1072,18 @@ export const view = <Parent>(
       detailToolbar: mail
         ? {
             key: mail.key,
-            view: DetailToolbar(
+            view: conversationDetailToolbar(
               {
-                label: "Conversation actions",
-                navigation: detailNavigation(
-                  split,
+                actions: mail.actions,
+                split,
+                backLabel:
                   options.backToDetail === undefined
                     ? "Back to results"
                     : "Back to previous result",
-                  mail.back,
-                  h,
-                ),
-                secondary: [
-                  mail.openInMail &&
-                    ToolbarAction(
-                      {
-                        key: "open-in-mail",
-                        href: mail.openInMail,
-                        label: "Open in Mail",
-                        iconPaths: mailIconPaths,
-                        variant: "outline",
-                      },
-                      h,
-                    ),
-                ],
+                back: mail.back,
+                openInMail: mail.openInMail,
+                archive: mail.archive,
+                emit: mail.emitMenu,
               },
               h,
             ),

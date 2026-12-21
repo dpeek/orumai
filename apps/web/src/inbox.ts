@@ -43,6 +43,7 @@ import {
   conversationArchiveApi,
   ConversationPage,
   type ConversationSummary,
+  type ConversationMessage,
   conversationsApiPath,
   inboxComposeLimits,
   inboxInvitationApi,
@@ -156,7 +157,9 @@ type MessageAction =
   | "loadBlockedImages"
   | "retryImages"
   | "togglePlainText";
-const conversationMenu = DropdownMenu.create<typeof SenderPriority.Type>();
+type ConversationAction =
+  typeof SenderPriority.Type | "toggleUnread" | "delete";
+export const conversationMenu = DropdownMenu.create<ConversationAction>();
 const messageMenu = DropdownMenu.create<MessageAction>();
 const rowMenu = ItemActionMenu.create<RowAction>();
 const rowActions = ItemActionMenu.init("mail-row-actions");
@@ -251,6 +254,7 @@ export const Model = Schema.Struct({
       request: Schema.String,
       folder: MailFolder,
       conversationView: Schema.optionalKey(MailboxView),
+      mailboxId: Schema.optionalKey(MailboxId),
     }),
   ),
   emptyTrashDialogOpen: Schema.Boolean,
@@ -472,13 +476,32 @@ const dismissNotification = (
   ...result,
   outMessage: OutMessage.DismissNotification({ key }),
 });
-const archiveKey = (id: string) => `mail-archive:${id}`;
-const deleteKey = (id: string, conversation = false) =>
+export const archiveKey = (id: string) => `mail-archive:${id}`;
+export const deleteKey = (id: string, conversation = false) =>
   conversation ? `mail-conversation-delete:${id}` : `mail-delete:${id}`;
 const restoreKey = (id: string, batchId?: string) =>
   batchId ? `mail-trash-batch:${batchId}` : deleteKey(id);
+export const deletionNotice = (
+  id: string,
+  subject: string | undefined,
+  conversation?: typeof TrashedConversation.Type,
+  mailboxId?: string,
+): typeof Notification.Type => ({
+  key: restoreKey(id, conversation?.batchId),
+  variant: "Success",
+  title: conversation ? "Conversation deleted." : "Email deleted.",
+  description: subject,
+  durationMs: 10_000,
+  action: Action.RestoreMail({
+    id,
+    subject,
+    ...(conversation && { batchId: conversation.batchId }),
+    ...(mailboxId && { mailboxId }),
+  }),
+});
 const readKey = (id: string) => `mail-read:${id}`;
-const priorityKey = (address: string) => `mail-sender-priority:${address}`;
+export const priorityKey = (address: string) =>
+  `mail-sender-priority:${address}`;
 const sent = (
   result: Update.Return<Model, Message>,
   key: string,
@@ -740,24 +763,36 @@ const LoadUnread = Command.define("LoadInboxUnread", {
     ),
 });
 
-const SetUnread = Command.define("SetInboxUnread", {
-  args: { request: Schema.String, id: InboxMessageId, unread: Schema.Boolean },
+export const SetUnread = Command.define("SetInboxUnread", {
+  args: {
+    request: Schema.String,
+    id: InboxMessageId,
+    unread: Schema.Boolean,
+    conversation: Schema.optionalKey(Schema.Literal(true)),
+    mailboxId: Schema.optionalKey(MailboxId),
+  },
   messages: [
     Message.UpdatedReadStatus,
     Message.ReadStatusFailed,
     Message.SessionExpired,
   ],
-  execute: ({ request, id, unread }) =>
+  execute: ({ request, id, unread, mailboxId, conversation }) =>
     Effect.tryPromise(async (signal) => {
-      const response = await mailFetch(inboxReadApi(id), {
-        method: "PATCH",
-        headers: {
-          "content-type": "application/json",
-          "x-effect-auth-csrf": "1",
+      const response = await fetch(
+        mailboxUrl(inboxReadApi(id), mailboxId ?? selectedMailbox()),
+        {
+          method: "PATCH",
+          headers: {
+            "content-type": "application/json",
+            "x-effect-auth-csrf": "1",
+          },
+          body: JSON.stringify({
+            unread,
+            ...(conversation && { conversation }),
+          }),
+          signal,
         },
-        body: JSON.stringify({ unread }),
-        signal,
-      });
+      );
       if (response.status === 401) return Message.SessionExpired({ request });
       if (!response.ok) return Message.ReadStatusFailed({ request, id });
       const status = Schema.decodeUnknownSync(InboxReadStatus)(
@@ -933,21 +968,25 @@ const SaveInvitation = Command.define("SaveMailInvitation", {
   },
 });
 
-const DeleteEntry = Command.define("DeleteInboxEntry", {
+export const DeleteEntry = Command.define("DeleteInboxEntry", {
   args: {
     request: Schema.String,
     ...MessageLocation.fields,
     conversationView: Schema.optionalKey(MailboxView),
+    mailboxId: Schema.optionalKey(MailboxId),
   },
   messages: [
     Message.DeletedEntry,
     Message.DeleteFailed,
     Message.SessionExpired,
   ],
-  execute: ({ request, id, folder, conversationView }) =>
+  execute: ({ request, id, folder, conversationView, mailboxId }) =>
     Effect.tryPromise(async (signal) => {
-      const response = await mailFetch(
-        conversationView ? conversationApi(id) : mailMessageApi(folder, id),
+      const response = await fetch(
+        mailboxUrl(
+          conversationView ? conversationApi(id) : mailMessageApi(folder, id),
+          mailboxId ?? selectedMailbox(),
+        ),
         {
           method: "DELETE",
           headers: { "x-effect-auth-csrf": "1" },
@@ -992,7 +1031,7 @@ const EmptyTrash = Command.define("EmptyMailTrash", {
     ),
 });
 
-const SaveArchive = Command.define("SaveConversationArchive", {
+export const SaveArchive = Command.define("SaveConversationArchive", {
   args: { ...ArchiveChange.fields, request: Schema.String },
   messages: [
     Message.ArchiveChanged,
@@ -1034,24 +1073,30 @@ const SaveArchive = Command.define("SaveConversationArchive", {
     ),
 });
 
-const SaveSenderRule = Command.define("SaveMailSenderRule", {
-  args: SenderRuleRequest.fields,
+export const SaveSenderRule = Command.define("SaveMailSenderRule", {
+  args: {
+    ...SenderRuleRequest.fields,
+    mailboxId: Schema.optionalKey(MailboxId),
+  },
   messages: [
     Message.SenderRuleSaved,
     Message.SenderRuleFailed,
     Message.SessionExpired,
   ],
-  execute: ({ request, address, priority }) =>
+  execute: ({ request, address, priority, mailboxId }) =>
     Effect.tryPromise(async (signal) => {
-      const response = await mailFetch(senderRuleApiPath, {
-        method: "PATCH",
-        headers: {
-          "content-type": "application/json",
-          "x-effect-auth-csrf": "1",
+      const response = await fetch(
+        mailboxUrl(senderRuleApiPath, mailboxId ?? selectedMailbox()),
+        {
+          method: "PATCH",
+          headers: {
+            "content-type": "application/json",
+            "x-effect-auth-csrf": "1",
+          },
+          body: JSON.stringify({ address, priority }),
+          signal,
         },
-        body: JSON.stringify({ address, priority }),
-        signal,
-      });
+      );
       if (response.status === 401) return Message.SessionExpired({ request });
       return response.status === 204
         ? Message.SenderRuleSaved({ request })
@@ -1135,8 +1180,10 @@ const changeArchive = (
   };
 };
 
-const canArchiveIn = (model: Model, mailboxId: string | undefined) =>
-  mailboxId !== undefined && model.manageableMailboxIds.includes(mailboxId);
+const canArchiveIn = (
+  model: Pick<Model, "manageableMailboxIds">,
+  mailboxId: string | undefined,
+) => mailboxId !== undefined && model.manageableMailboxIds.includes(mailboxId);
 
 export const conversationArchiveTarget = (model: Model) => {
   if (model.folder === "sent" || model.folder === "trash") return undefined;
@@ -1383,9 +1430,11 @@ const setUnread = (
   unread: boolean,
   userInitiated = false,
   row?: Summary,
+  conversation?: { latestIncomingId: string },
 ): Update.Return<Model, Message> => {
   const readRequests = { ...model.readRequests };
   const latestIncomingId =
+    conversation?.latestIncomingId ??
     row?.latestIncomingId ??
     model.thread?.messages.findLast(({ folder }) => folder === "inbox")?.id ??
     null;
@@ -1408,6 +1457,9 @@ const setUnread = (
       countsInInbox: !archived,
       latestIncomingId,
       subject:
+        (conversation && model.thread
+          ? conversationSubject(model.thread.messages)
+          : undefined) ??
         (row ? conversationSubject([row]) : undefined) ??
         (model.entry?.id === id
           ? model.entry.subject || "(no subject)"
@@ -1675,10 +1727,28 @@ const foldConversationMenu = Update.foldChild({
   toParentMessage: toConversationMenuMessage,
   foldOutMessage:
     ({ value }) =>
-    (model) =>
-      model.readOnly
-        ? { model }
-        : changeSenderPriority(model, model.thread?.senderRule, value),
+    (model) => {
+      const capabilities = mailConversationCapabilities(model);
+      if (
+        !conversationActionItems(capabilities, model).some(
+          ({ action, disabled }) => action === value && !disabled,
+        )
+      )
+        return { model };
+      const { anchor, read, sender, canDelete } = capabilities;
+      if (value === "toggleUnread" && read)
+        return setUnread(model, read.ids, read.unread, true, undefined, read);
+      if (value === "delete" && anchor && canDelete && model.thread)
+        return requestConversationDelete(
+          model,
+          anchor.id,
+          conversationSubject(model.thread.messages),
+          anchor.mailboxId,
+        );
+      return Schema.is(SenderPriority)(value) && sender
+        ? changeSenderPriority(model, sender, value)
+        : { model };
+    },
 });
 
 const foldMessageMenu = Update.foldChild({
@@ -1731,22 +1801,36 @@ const foldMessageMenu = Update.foldChild({
     },
 });
 
-const rowReadTargets = (row: typeof ConversationSummary.Type) =>
-  row.unreadCount > 0
-    ? (row.unreadIncomingIds ?? [])
-    : row.latestIncomingId
-      ? [row.latestIncomingId]
+const conversationReadIds = (
+  latestIncomingId: string | undefined,
+  unreadCount: number,
+  unreadIncomingIds: readonly string[] = [],
+) =>
+  unreadCount > 0
+    ? unreadIncomingIds
+    : latestIncomingId
+      ? [latestIncomingId]
       : [];
+
+const rowReadTargets = (row: Summary) =>
+  conversationReadIds(
+    row.latestIncomingId ?? undefined,
+    row.unreadCount,
+    row.unreadIncomingIds,
+  );
 
 const requestConversationDelete = (
   model: Model,
-  row: typeof ConversationSummary.Type,
+  id: string,
+  subject: string,
+  mailboxId?: string,
 ): Update.Return<Model, Message> => {
   const deletion = {
-    id: row.id,
-    folder: messageFolder(row.id),
+    id,
+    folder: messageFolder(id),
     conversationView: model.folder,
-    subject: conversationSubject([row]),
+    subject,
+    ...(mailboxId && { mailboxId }),
     request: crypto.randomUUID(),
   };
   return {
@@ -1776,7 +1860,12 @@ const foldRowMenu = Update.foldChild({
       const subject = conversationSubject([row]);
       switch (action) {
         case "delete":
-          return requestConversationDelete(model, row);
+          return requestConversationDelete(
+            model,
+            row.id,
+            subject,
+            row.mailboxId,
+          );
         case "restore":
           return foldRecovery(
             model,
@@ -1868,8 +1957,13 @@ const transition = (model: Model, message: Message): Result =>
       !matchMedia(workspaceDrawerMedia).matches
         ? { model }
         : foldFolderSheet(model, message),
-    GotConversationMenuMessage: ({ message }) =>
-      foldConversationMenu(model, message),
+    GotConversationMenuMessage: ({ message }) => {
+      const result = foldConversationMenu(model, message);
+      const deletion = result.model.deleteRequest;
+      return deletion && !model.deleteRequest
+        ? dismissNotification(result, deleteKey(deletion.id, true))
+        : result;
+    },
     GotMessageMenuMessage: ({ message }) => foldMessageMenu(model, message),
     GotRowMenuMessage: ({ message }) => {
       const result = foldRowMenu(model, message);
@@ -2032,6 +2126,9 @@ const transition = (model: Model, message: Message): Result =>
             subject: model.recovery.subject,
             ...(model.recovery.batchId
               ? { batchId: model.recovery.batchId }
+              : {}),
+            ...(model.recovery.mailboxId
+              ? { mailboxId: model.recovery.mailboxId }
               : {}),
           }),
         });
@@ -2214,6 +2311,7 @@ const transition = (model: Model, message: Message): Result =>
           id: action.id,
           subject: action.subject,
           ...(action.batchId ? { batchId: action.batchId } : {}),
+          ...(action.mailboxId ? { mailboxId: action.mailboxId } : {}),
         }),
       );
     },
@@ -2431,18 +2529,7 @@ const transition = (model: Model, message: Message): Result =>
       // Overlapping reads may have received a snapshot from before the deletion.
       return notify(
         withUnread(selectedRemoved ? command : withThread(command)),
-        {
-          key: restoreKey(id, conversation?.batchId),
-          variant: "Success",
-          title: conversation ? "Conversation deleted." : "Email deleted.",
-          description: deletion.subject,
-          durationMs: 10_000,
-          action: Action.RestoreMail({
-            id,
-            subject: deletion.subject,
-            ...(conversation ? { batchId: conversation.batchId } : {}),
-          }),
-        },
+        deletionNotice(id, deletion.subject, conversation, deletion.mailboxId),
       );
     },
     DeleteFailed: ({ request }) =>
@@ -2881,18 +2968,19 @@ export const archiveItem = (
 export const senderPriorityItems = (
   rule: typeof SenderRule.Type | undefined,
   pending: boolean,
+  senderLabel = "Sender",
 ): DropdownMenu.Item<typeof SenderPriority.Type>[] => {
   if (!rule) return [];
   const items: DropdownMenu.Item<typeof SenderPriority.Type>[] = [
     {
       action: "signal",
-      label: "Sender → Signal",
+      label: `${senderLabel} → Signal`,
       disabled: pending || rule.priority === "signal",
       iconPaths: ["M2 12c2-6 4-6 6 0s4 6 6 0 4-6 6 0"],
     },
     {
       action: "noise",
-      label: "Sender → Noise",
+      label: `${senderLabel} → Noise`,
       disabled: pending || rule.priority === "noise",
       iconPaths: [noiseIconPath],
     },
@@ -2900,12 +2988,118 @@ export const senderPriorityItems = (
   if (rule.priority !== "automatic")
     items.push({
       action: "automatic",
-      label: "Sender → Automatic",
+      label: `${senderLabel} → Automatic`,
       disabled: pending,
       iconPaths: ["M3 12a9 9 0 1 1 2.7 6.4M3 12V5m0 7h7"],
     });
   return items;
 };
+
+export const conversationCapabilities = (
+  thread: Model["thread"],
+  id: Model["selected"],
+  mailboxId: string | null,
+  folder: MailboxView,
+  access: Pick<Model, "manageableMailboxIds" | "readOnly">,
+) => {
+  const messages = thread?.messages ?? [];
+  const anchor = messages.find(
+    (message): message is ConversationMessage & { mailboxId: string } =>
+      message.id === id &&
+      message.mailboxId !== undefined &&
+      (mailboxId === null || message.mailboxId === mailboxId),
+  );
+  const incoming =
+    folder === "sent" || folder === "trash" || !anchor
+      ? []
+      : messages.filter(
+          ({ folder, mailboxId }) =>
+            folder === "inbox" && mailboxId === anchor.mailboxId,
+        );
+  const latest = incoming.at(-1);
+  const unreadIds = incoming.filter(({ unread }) => unread).map(({ id }) => id);
+  const read =
+    anchor && latest && incoming.every(({ unread }) => unread !== undefined)
+      ? {
+          mailboxId: anchor.mailboxId,
+          latestIncomingId: latest.id,
+          ids: conversationReadIds(latest.id, unreadIds.length, unreadIds),
+          unread: unreadIds.length === 0,
+        }
+      : undefined;
+  const manageable =
+    !!anchor &&
+    folder !== "sent" &&
+    folder !== "trash" &&
+    canArchiveIn(access, anchor.mailboxId);
+  const rule = thread?.senderRule;
+  const canDelete = manageable && !access.readOnly;
+  const sender =
+    canDelete &&
+    anchor &&
+    rule &&
+    latest &&
+    latest === messages.findLast(({ folder }) => folder === "inbox")
+      ? rule
+      : undefined;
+  return {
+    anchor,
+    read,
+    archive:
+      manageable && latest
+        ? {
+            id: latest.id,
+            mailboxId: anchor.mailboxId,
+            archived: !thread?.archived,
+          }
+        : undefined,
+    sender,
+    canDelete,
+  };
+};
+
+export const mailConversationCapabilities = (model: Model) =>
+  conversationCapabilities(
+    model.thread,
+    model.selected,
+    model.mailboxId,
+    model.folder,
+    model,
+  );
+
+export const conversationActionItems = (
+  { read, sender, canDelete }: ReturnType<typeof conversationCapabilities>,
+  pending?: Pick<Model, "readRequests" | "senderRuleRequest" | "deleteRequest">,
+): DropdownMenu.Item<ConversationAction>[] => [
+  ...(read
+    ? [
+        {
+          action: "toggleUnread" as const,
+          label: read.unread
+            ? "Mark conversation unread"
+            : "Mark conversation read",
+          iconPaths: [readIconPath],
+          disabled: Object.entries(pending?.readRequests ?? {}).some(
+            ([id, change]) =>
+              change.latestIncomingId === read.latestIncomingId ||
+              read.ids.includes(id),
+          ),
+        },
+      ]
+    : []),
+  ...senderPriorityItems(sender, !!pending?.senderRuleRequest, sender?.address),
+  ...(canDelete
+    ? [
+        {
+          action: "delete" as const,
+          label: "Delete conversation",
+          iconPaths: trashIconPaths,
+          disabled: !!pending?.deleteRequest,
+          destructive: true,
+        },
+      ]
+    : []),
+];
 
 export const rowActionItems = (
   model: Model,

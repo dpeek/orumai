@@ -354,12 +354,30 @@ export const inboxMessageUnread = async (db: MailDatabase, id: string) => {
   return row ? row.unread === 1 : null;
 };
 
-const updateInboxUnread = (db: MailDatabase, id: string, unread: boolean) =>
+// Keep the write anchored to the mailbox and to the last incoming message
+// the reader saw. Replies arriving after that message keep their unread state.
+const readTarget = (db: MailDatabase, conversation: boolean) =>
+  conversation
+    ? `(thread_id, timestamp, id) IN (
+         SELECT m.thread_id, m.timestamp, m.id FROM mail_index_messages m
+         JOIN mail_index_messages anchor USING (mailbox_id, thread_id)
+         WHERE anchor.mailbox_id = ${mailboxSql(db)} AND anchor.id = ?1
+           AND anchor.folder = 'inbox' AND anchor.deleted = 0
+           AND (m.timestamp, m.id) <= (anchor.timestamp, anchor.id)
+       )`
+    : "id = ?1";
+
+const updateInboxUnread = (
+  db: MailDatabase,
+  id: string,
+  unread: boolean,
+  conversation = false,
+) =>
   db
     .prepare(
       `
     UPDATE mail_index_messages SET unread = ?2
-    WHERE mailbox_id = ${mailboxSql(db)} AND id = ?1 AND folder = 'inbox' AND deleted = 0 AND ${scopedMailboxAccess(db)} AND unread <> ?2
+    WHERE mailbox_id = ${mailboxSql(db)} AND ${readTarget(db, conversation)} AND folder = 'inbox' AND deleted = 0 AND ${scopedMailboxAccess(db)} AND unread <> ?2
     RETURNING id
   `,
     )
@@ -380,12 +398,13 @@ const updateReaderUnread = (
   accountId: string,
   id: string,
   unread: boolean,
+  conversation = false,
 ) =>
   db
     .prepare(
       `INSERT INTO mail_reader_status (account_id, mailbox_id, message_id, unread, revision)
      SELECT ?3, m.mailbox_id, m.id, ?2, 1 FROM mail_index_messages m
-     WHERE m.mailbox_id = ${mailboxSql(db)} AND m.id = ?1 AND m.folder = 'inbox' AND m.deleted = 0
+     WHERE m.mailbox_id = ${mailboxSql(db)} AND ${readTarget(db, conversation)} AND m.folder = 'inbox' AND m.deleted = 0
        AND ${mailboxAccess("m.mailbox_id", "?3")} AND ${unreadSql(db, "m")} <> ?2
      ON CONFLICT (mailbox_id, message_id, account_id)
      DO UPDATE SET unread = excluded.unread, revision = mail_reader_status.revision + 1
@@ -398,6 +417,7 @@ export const setInboxUnreadStatus = async (
   id: string,
   unread: boolean,
   ids?: readonly string[],
+  conversation = false,
 ) => {
   const scope = mailboxSql(db);
   const view = mailScopeSql(db, ids);
@@ -426,8 +446,8 @@ export const setInboxUnreadStatus = async (
     }
   >([
     db.readerAccount
-      ? updateReaderUnread(db, db.readerAccount, id, unread)
-      : updateInboxUnread(db, id, unread),
+      ? updateReaderUnread(db, db.readerAccount, id, unread, conversation)
+      : updateInboxUnread(db, id, unread, conversation),
     status,
   ]);
   const row = snapshot?.results[0];

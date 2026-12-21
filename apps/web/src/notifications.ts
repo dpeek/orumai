@@ -3,6 +3,7 @@ import {
   type ToastStackEntry,
   ToastVariant,
 } from "@orumai/ui/toast-entry";
+import { MailboxId } from "@orumai/core/mail-import";
 import { Schema } from "effect";
 import type * as Update from "./route-update.ts";
 import { UiSchema as MessageSchema } from "effect/ui";
@@ -24,6 +25,7 @@ export const Action = MessageSchema.TaggedEnum({
     id: MailMessageId,
     subject: Schema.optional(Schema.String),
     batchId: Schema.optionalKey(TrashBatchId),
+    mailboxId: Schema.optionalKey(MailboxId),
   },
   RestoreContact: ContactUndo.fields,
   RestoreTaskView: TaskViewUndo.fields,

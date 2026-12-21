@@ -1261,13 +1261,20 @@ export const inboxRoutes = (
     );
     if (body._tag === "None")
       return yield* jsonError(400, "Invalid read status");
-    const { unread } = body.value;
+    const { unread, conversation } = body.value;
+    const markConversationRead = !unread && conversation === true;
     const result = yield* Effect.tryPromise(async () => {
-      const updated = await setInboxUnreadStatus(env.DB, id, unread, ids);
+      const updated = await setInboxUnreadStatus(
+        env.DB,
+        id,
+        unread,
+        ids,
+        markConversationRead,
+      );
       if (updated) return updated;
       const thread = await loadConversation(env, id);
       return thread.messages.some((message) => message.id === id)
-        ? setInboxUnreadStatus(env.DB, id, unread, ids)
+        ? setInboxUnreadStatus(env.DB, id, unread, ids, markConversationRead)
         : null;
     });
     if (!result) return yield* notFound();

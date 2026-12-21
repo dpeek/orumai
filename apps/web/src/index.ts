@@ -101,6 +101,8 @@ import {
   collectionReturnFor,
   sameCollectionLocation,
   searchSelectionHref,
+  searchSelectionFor,
+  searchSelectionHash,
   taskSelectionHash,
 } from "./collection-location.ts";
 import { ComponentGallery } from "./component-gallery.ts";
@@ -856,6 +858,11 @@ const foldNotifications = Update.foldChild({
           ),
         );
       case "RestoreMail":
+        if (action.mailboxId) {
+          const access = searchMailAccess(model, action.mailboxId);
+          if (!access.allowed || !access.manage || access.readOnly)
+            return { model };
+        }
         return foldInbox(
           model,
           Inbox.Message.ActivatedNotification({ action }),
@@ -2344,6 +2351,89 @@ const isOwner = (model: Model) => model.account?.id === instanceOwnerId;
 const canReadMail = (model: Model) =>
   isOwner(model) || Boolean(model.sharedMailboxes?.length);
 
+const searchMailAccess = (model: Model, mailboxId: string) => ({
+  allowed:
+    model.sharedMailboxes?.some(({ id }) => id === mailboxId) ?? isOwner(model),
+  manage: model.inbox.manageableMailboxIds.includes(mailboxId),
+  readOnly: !isOwner(model),
+});
+
+const applySearchMail = (
+  model: Model,
+  result: ReturnType<typeof SearchMail.update>,
+): Update.Return<Model, Message> => ({
+  model: { ...model, searchMail: result.model },
+  commands: Command.mapMessages(result.commands ?? [], toSearchMailMessage),
+});
+
+const selectSearchMailAccess: Update.Step<Model, Message> = (model) => {
+  const detail = model.searchMail;
+  return detail
+    ? applySearchMail(
+        model,
+        SearchMail.setAccess(detail, searchMailAccess(model, detail.mailboxId)),
+      )
+    : { model };
+};
+
+const refreshSearchMail: Update.Step<Model, Message> = (model) =>
+  model.searchMail
+    ? applySearchMail(model, SearchMail.refresh(model.searchMail))
+    : loadFallbackDetail(model);
+
+const removeDeletedSearchResults = (
+  model: Model,
+  mailboxId: string,
+  ids: readonly string[],
+): Update.Return<Model, Message> => {
+  const removed = new Set(
+    ids.map((id) => searchSelectionHash({ mailboxId, id })),
+  );
+  const selected = model.searchSelection;
+  const rows = Array.from(
+    document.querySelectorAll<HTMLAnchorElement>(
+      ".search-workspace .workspace-results a[href]",
+    ),
+    (row) => row.hash,
+  );
+  const index = selected ? rows.indexOf(searchSelectionHash(selected)) : -1;
+  const neighbor =
+    index === -1
+      ? undefined
+      : (rows.slice(index + 1).find((hash) => hash && !removed.has(hash)) ??
+        rows.slice(0, index).findLast((hash) => hash && !removed.has(hash)));
+  const focus = (neighbor && searchSelectionFor(neighbor.slice(1))) || selected;
+  const { pathname, search } = window.location;
+  const {
+    searchDetailBack: _detail,
+    searchMailListBack: _list,
+    ...state
+  } = history.state ?? {};
+  history.replaceState(state, "", pathname + search);
+  const response = model.search.serverResponse;
+  const next: Model = {
+    ...model,
+    searchMail: null,
+    searchSelection: null,
+    search: {
+      ...model.search,
+      request: null,
+      serverResponse: response && {
+        ...response,
+        results: response.results.filter(
+          (row) =>
+            row.kind !== "mail" ||
+            row.mailboxId !== mailboxId ||
+            !ids.includes(row.id),
+        ),
+      },
+    },
+  };
+  return focus
+    ? foldSearch(next, Search.Message.ReturnedToList({ selection: focus }))
+    : { model: next };
+};
+
 const canCreate = (model: Model, action: string) =>
   AppNavigation.canCreate(
     action,
@@ -2486,17 +2576,10 @@ const loadFallbackDetail: Update.Step<Model, Message> = (model) => {
   const selection = workspaceDetailSelection(model);
   if (!selection) return { model };
   if ("mailboxId" in selection) {
-    const opened = SearchMail.open(
-      selection,
-      navigator.onLine !== false &&
-        (model.sharedMailboxes
-          ? model.sharedMailboxes.some(({ id }) => id === selection.mailboxId)
-          : canReadMail(model)),
+    return applySearchMail(
+      model,
+      SearchMail.open(selection, searchMailAccess(model, selection.mailboxId)),
     );
-    return {
-      model: { ...model, searchMail: opened.model },
-      commands: Command.mapMessages(opened.commands ?? [], toSearchMailMessage),
-    };
   }
   const item = selection;
   const source = model.soup.sources?.find(
@@ -3726,14 +3809,13 @@ const update = (
         model.sharedMailboxes &&
         sameMailboxes(model.sharedMailboxes, mailboxes)
       )
-        return foldInbox(
+        return Update.combine(
           { ...model, inbox: { ...model.inbox, manageableMailboxIds } },
-          refreshed,
+          [(current) => foldInbox(current, refreshed), selectSearchMailAccess],
         );
       const next: Model = {
         ...model,
         sharedMailboxes: mailboxes,
-        searchMail: null,
         inbox: {
           ...Inbox.init(!isOwner(model)),
           compose: model.inbox.compose,
@@ -3746,6 +3828,7 @@ const update = (
       };
       return Update.combine(next, [
         (current) => foldInbox(current, refreshed),
+        selectSearchMailAccess,
         (current) =>
           current.page === "mail" || (current.savedRoute && !current.activeView)
             ? loadPage(current)
@@ -4547,7 +4630,7 @@ const update = (
         : Update.combine(model, [
             (current) =>
               current.searchSelection && "mailboxId" in current.searchSelection
-                ? loadFallbackDetail(current)
+                ? refreshSearchMail(current)
                 : { model: current },
             (current) =>
               !current.search.privateRelation &&
@@ -4649,20 +4732,39 @@ const update = (
       };
     },
     GotSearchMailMessage: ({ message }) => {
-      if (!model.searchMail) return { model };
+      const detail = model.searchMail;
+      if (!detail) return { model };
       if (
-        message._tag === "SessionExpired" &&
-        SearchMail.sessionExpired(model.searchMail, message.request)
+        (message._tag === "SessionExpired" ||
+          (message._tag === "Mutated" &&
+            message.completion._tag === "SessionExpired")) &&
+        SearchMail.sessionExpired(detail, message.request)
       )
         return update(model, Message.SessionDenied());
-      const result = SearchMail.update(model.searchMail, message);
-      return {
-        model: { ...model, searchMail: result.model },
-        commands: Command.mapMessages(
-          result.commands ?? [],
-          toSearchMailMessage,
-        ),
-      };
+      const result = SearchMail.update(detail, message);
+      const { feedback } = result;
+      return Update.combine(model, [
+        () => applySearchMail(model, result),
+        ...(feedback
+          ? [(current: Model) => applyNotification(current, feedback)]
+          : []),
+        (current) =>
+          result.deleted
+            ? removeDeletedSearchResults(
+                current,
+                detail.mailboxId,
+                result.deleted.ids,
+              )
+            : { model: current },
+        (current) =>
+          result.refreshMail
+            ? foldInbox(current, Inbox.Message.RefreshedUnread())
+            : { model: current },
+        (current) =>
+          result.refreshMail
+            ? foldSearch(current, Search.Message.RefreshedResults())
+            : { model: current },
+      ]);
     },
     GotWorkspaceEditor: ({ source, message }) =>
       foldWorkspaceEditor(model, source, message),
@@ -5091,6 +5193,17 @@ const update = (
         return update(model, Message.SessionDenied());
       }
       const result = foldInbox(model, message);
+      if (
+        message._tag === "GotRecoveryMessage" &&
+        message.message._tag === "Restored" &&
+        model.inbox.recovery.request === message.message.request &&
+        model.inbox.recovery.restoring === message.message.id &&
+        showsSearchCollection(result.model)
+      )
+        return Update.combine(model, [
+          () => result,
+          (current) => update(current, Message.RecheckedMailSearch()),
+        ]);
       if (
         message._tag === "ToggledSplitView" &&
         model.inbox.layout.split &&
@@ -5552,6 +5665,11 @@ const workspaceView = (
         ? {
             ...SearchMail.pane(model.searchMail, toSearchMailMessage, h),
             back: Message.ReturnedFromSearchMail({ href: listHref }),
+            actions: SearchMail.actions(model.searchMail),
+            archive: toSearchMailMessage(SearchMail.Message.Archive()),
+            emitMenu: (
+              message: Extract<SearchMail.Message, { _tag: "Menu" }>["message"],
+            ) => toSearchMailMessage(SearchMail.Message.Menu({ message })),
           }
         : undefined;
     return SearchView.view(

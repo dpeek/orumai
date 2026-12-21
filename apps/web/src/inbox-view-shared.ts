@@ -25,8 +25,8 @@ export const Event = UiSchema.TaggedEnum({ Interacted: { message: Message } });
 export const interact = (message: Message) => Event.Interacted({ message });
 export type H = Html.H<typeof Event.Type>;
 
-export const actionMenu = (
-  h: H,
+export const actionMenu = <ParentMessage>(
+  h: Html.H<ParentMessage>,
   {
     id,
     open,
@@ -44,7 +44,7 @@ export const actionMenu = (
     disabled?: boolean;
     rowLinkId?: string;
     fullSize?: boolean;
-    emit: (message: typeof Menu.Message.Type) => Message;
+    emit: (message: typeof Menu.Message.Type) => ParentMessage;
   },
 ) =>
   items.length
@@ -71,11 +71,10 @@ export const actionMenu = (
           },
         },
         onEmit: {
-          Opened: () => interact(emit(Menu.Message.Opened())),
-          Closed: ({ focusLeft }) =>
-            interact(emit(Menu.Message.Closed({ focusLeft }))),
+          Opened: () => emit(Menu.Message.Opened()),
+          Closed: ({ focusLeft }) => emit(Menu.Message.Closed({ focusLeft })),
           Picked: ({ action }) =>
-            interact(emit(Menu.Message.SelectedItem({ item: action }))),
+            emit(Menu.Message.SelectedItem({ item: action })),
           Submenu: () => undefined,
         },
       })

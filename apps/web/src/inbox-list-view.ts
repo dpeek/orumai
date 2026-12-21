@@ -205,9 +205,14 @@ const messageItem = (
               items: actions,
               rowLinkId,
               emit: (message) =>
-                Message.GotRowMenuMessage({
-                  message: ItemActionMenu.Message.GotMenu({ key: id, message }),
-                }),
+                interact(
+                  Message.GotRowMenuMessage({
+                    message: ItemActionMenu.Message.GotMenu({
+                      key: id,
+                      message,
+                    }),
+                  }),
+                ),
             }),
           )
         : date,

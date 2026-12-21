@@ -178,7 +178,10 @@ export const SenderUnavailable = Schema.Struct({
   ...InboxSenders.fields,
   error: Schema.String,
 });
-export const InboxReadUpdate = Schema.Struct({ unread: Schema.Boolean });
+export const InboxReadUpdate = Schema.Struct({
+  unread: Schema.Boolean,
+  conversation: Schema.optionalKey(Schema.Literal(true)),
+});
 export const ConversationArchiveUpdate = Schema.Struct({
   archived: Schema.Boolean,
 });

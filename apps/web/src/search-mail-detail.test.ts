@@ -1,10 +1,14 @@
 import { expect, it } from "@effect/vitest";
+import { DropdownMenu } from "@orumai/ui";
+import * as Inbox from "./inbox.ts";
 import { Effect } from "effect";
 import { html as inertHtml } from "./route-view-test-support.ts";
 import { afterEach, vi } from "vitest";
 import { mailHtmlSandbox } from "./inbox-html.ts";
 import {
+  actions,
   Message,
+  setAccess,
   open,
   pane,
   sessionExpired,
@@ -12,15 +16,37 @@ import {
   update,
 } from "./search-mail-detail.ts";
 
-vi.mock("@orumai/ui", () => ({
-  button: vi.fn(),
-  buttonClassName: () => "",
-  ellipsisIcon: vi.fn(),
-  itemDisclosure: (props: unknown, h: typeof inertHtml) =>
-    h.div.children(JSON.stringify(props)),
-  marker: ({ label }: { label: string }) => label,
-  timestamp: (value: number) => String(value),
-}));
+vi.mock("@orumai/ui", async () => {
+  const { noiseIconPath, trashIconPaths } =
+    await import("../../../packages/ui/src/icons.ts");
+  const Dialog = await import("../../../packages/ui/src/dialog-state.ts");
+  const Popover = await import("../../../packages/ui/src/popover-state.ts");
+  const dropdown =
+    await import("../../../packages/ui/src/dropdown-menu-state.ts");
+  const rowMenu =
+    await import("../../../packages/ui/src/item-action-menu-state.ts");
+  return {
+    noiseIconPath,
+    trashIconPaths,
+    Dialog,
+    Popover,
+    DropdownMenu: {
+      ...dropdown,
+      create: () => ({ update: dropdown.createUpdate() }),
+    },
+    ItemActionMenu: {
+      ...rowMenu,
+      create: () => ({ update: rowMenu.createUpdate() }),
+    },
+    button: vi.fn(),
+    buttonClassName: () => "",
+    ellipsisIcon: vi.fn(),
+    itemDisclosure: (props: unknown, h: typeof inertHtml) =>
+      h.div.children(JSON.stringify(props)),
+    marker: ({ label }: { label: string }) => label,
+    timestamp: (value: number) => String(value),
+  };
+});
 vi.mock("./mail-avatar.ts", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./mail-avatar.ts")>()),
   mailAvatar: vi.fn(),
@@ -43,14 +69,14 @@ const thread = {
   messages: [
     {
       ...received,
-      folder: "inbox",
+      folder: "inbox" as const,
       timestamp: 1,
       bodyPreview: "Received preview",
     },
     {
       ...sent,
       mailboxId,
-      folder: "sent",
+      folder: "sent" as const,
       timestamp: 2,
       bodyPreview: "Sent preview",
     },
@@ -266,5 +292,211 @@ it("drops late results offline and reopens the same match on reconnect", async (
   expect(update(reconnected.model, completed).model.entry).toBeNull();
   expect(update(reconnected.model, await run(reconnected)).model.entry).toEqual(
     received,
+  );
+});
+
+const ownerAccess = { allowed: true, manage: true, readOnly: false };
+const select = (item: string) =>
+  Message.Menu({
+    message: DropdownMenu.Message.SelectedItem({ item }),
+  });
+const latest = "0-0000000000000-00000000-0000-4000-8000-000000000002.eml";
+const latestMessage = { ...thread.messages[0]!, id: latest, timestamp: 3 };
+const seededThread = {
+  messages: [...thread.messages, latestMessage],
+  archived: false,
+  senderRule: { address: "latest@example.org", priority: "automatic" },
+};
+const withThread = (
+  access = ownerAccess,
+  mailbox = mailboxId,
+): Step["model"] => {
+  const { model } = open({ id, mailboxId: mailbox }, access);
+  return {
+    ...model,
+    request: null,
+    threadRequest: null,
+    thread: {
+      ...seededThread,
+      senderRule: { ...seededThread.senderRule, priority: "automatic" },
+      messages: seededThread.messages.map((message) => ({
+        ...message,
+        mailboxId: mailbox,
+      })),
+    },
+  };
+};
+const complete = async (step: ReturnType<typeof update>) =>
+  update(step.model, await Effect.runPromise(step.commands![0]!.effect));
+
+it("uses the verified mailbox and latest incoming message regardless of the expanded match", async () => {
+  const fetch = vi.fn(async () => new Response(null, { status: 204 }));
+  vi.stubGlobal("fetch", fetch);
+  // The same message ID may exist in two mailboxes. The current Mail URL
+  // must never be used to scope a Search mutation.
+  vi.stubGlobal("window", { location: { search: "?mailbox=personal" } });
+  for (const mailboxId of ["team", "personal"]) {
+    const reader = withThread(ownerAccess, mailboxId);
+    const expanded = update(
+      reader,
+      Message.ToggledMessage({ id: sentId }),
+    ).model;
+    expect(actions(expanded).items.map(({ label }) => label)).toEqual([
+      "Mark conversation read",
+      "latest@example.org → Signal",
+      "latest@example.org → Noise",
+      "Delete conversation",
+    ]);
+    const writing = update(expanded, Message.Archive());
+    expect(update(writing.model, Message.Archive()).commands).toBeUndefined();
+    expect(update(writing.model, select("delete")).commands).toBeUndefined();
+    const archived = await complete(writing);
+    expect(archived.model.active?.id).toBe(sentId);
+    expect(actions(archived.model).archived).toBe(true);
+    const restored = await complete(
+      update({ ...archived.model, threadRequest: null }, Message.Archive()),
+    );
+    expect(actions(restored.model).archived).toBe(false);
+    expect(fetch).toHaveBeenNthCalledWith(
+      mailboxId === "team" ? 1 : 3,
+      `/api/inbox/conversations/${latest}/archive?mailbox=${mailboxId}`,
+      expect.objectContaining({ method: "PATCH", body: '{"archived":true}' }),
+    );
+    expect(fetch).toHaveBeenLastCalledWith(
+      `/api/inbox/conversations/${latest}/archive?mailbox=${mailboxId}`,
+      expect.objectContaining({ method: "PATCH", body: '{"archived":false}' }),
+    );
+  }
+});
+
+it("allows a reader to change read state and a mailbox manager to archive, with no owner actions", () => {
+  for (const manage of [false, true]) {
+    const reader = withThread({ allowed: true, manage, readOnly: true });
+    expect(actions(reader).archived).toBe(manage ? false : null);
+    expect(actions(reader).items.map(({ action }) => action)).toEqual([
+      "toggleUnread",
+    ]);
+    expect(update(reader, select("delete")).commands).toBeUndefined();
+    expect(update(reader, select("noise")).commands).toBeUndefined();
+  }
+  const reader = withThread();
+  const sent = {
+    ...reader,
+    id: sentId,
+    thread: { messages: [thread.messages[1]!] },
+  };
+  expect(actions(sent)).toMatchObject({ archived: null, items: [] });
+  const unverified = {
+    ...reader,
+    thread: {
+      messages: thread.messages.map(({ mailboxId, ...message }) => message),
+    },
+  };
+  expect(actions(unverified)).toMatchObject({ archived: null, items: [] });
+});
+
+it("uses Mail's conversation read targets, and applies the confirmed thread status", async () => {
+  let readIds = [id, latest];
+  const fetch = vi.fn(async (url: string, init: RequestInit) => {
+    const target = url.includes(latest) ? latest : id;
+    const { unread, conversation } = JSON.parse(String(init.body));
+    readIds = unread
+      ? [target]
+      : conversation
+        ? []
+        : readIds.filter((id) => id !== target);
+    return Response.json({
+      latestIncomingId: latest,
+      unreadIncomingIds: readIds,
+      unread,
+      unreadCount: readIds.length,
+      version: 2,
+      changed: true,
+    });
+  });
+  vi.stubGlobal("fetch", fetch);
+  const read = await complete(update(withThread(), select("toggleUnread")));
+  expect(actions(read.model).items[0]?.label).toBe("Mark conversation unread");
+  const unread = await complete(
+    update({ ...read.model, threadRequest: null }, select("toggleUnread")),
+  );
+  expect(
+    unread.model.thread?.messages
+      .filter(({ unread }) => unread)
+      .map(({ id }) => id),
+  ).toEqual([latest]);
+  expect(fetch.mock.calls.map(([url, init]) => [url, init.body])).toEqual([
+    [
+      `/api/inbox/${latest}/read?mailbox=team`,
+      '{"unread":false,"conversation":true}',
+    ],
+    [`/api/inbox/${latest}/read?mailbox=team`, '{"unread":true}'],
+  ]);
+});
+
+it("keeps the state on failure, accepts a safe retry, and ignores stale mutation completions", async () => {
+  const fetch = vi.fn(async () => new Response(null, { status: 503 }));
+  vi.stubGlobal("fetch", fetch);
+  const reader = withThread();
+  const saving = update(reader, select("noise"));
+  const completion = await Effect.runPromise(saving.commands![0]!.effect);
+  const failure = update(saving.model, completion);
+  expect(failure.model.thread).toBe(reader.thread);
+  expect(failure.feedback).toMatchObject({
+    _tag: "Notify",
+    notification: { variant: "Error", description: "latest@example.org" },
+  });
+  expect(update(failure.model, completion).feedback).toBeUndefined();
+  const revoked = setAccess(saving.model, {
+    ...ownerAccess,
+    manage: false,
+  }).model;
+  expect(update(revoked, completion).feedback).toBeUndefined();
+  expect(
+    update(withThread(ownerAccess, "personal"), completion).feedback,
+  ).toBeUndefined();
+  vi.stubGlobal("localStorage", { getItem: () => "new-session" });
+  expect(update(saving.model, completion).feedback).toBeUndefined();
+  vi.unstubAllGlobals();
+  vi.stubGlobal("fetch", async () => new Response(null, { status: 204 }));
+  const retry = await complete(
+    update({ ...failure.model, threadRequest: null }, select("noise")),
+  );
+  expect(retry.model.thread?.senderRule?.priority).toBe("noise");
+  expect(retry.feedback?._tag).toBe("DismissNotification");
+  expect(actions(retry.model).items.map(({ action }) => action)).toContain(
+    "automatic",
+  );
+});
+
+it("uses Mail's batch Undo with the original mailbox after deletion in Search", async () => {
+  const batchId = "00000000-0000-4000-8000-000000000004";
+  const ids = [id, sentId, latest];
+  const fetch = vi.fn(async () => Response.json({ batchId, ids }));
+  vi.stubGlobal("fetch", fetch);
+  const result = await complete(update(withThread(), select("delete")));
+  expect(result.deleted?.ids).toEqual(ids);
+  expect(result.feedback?._tag).toBe("Notify");
+  if (
+    result.feedback?._tag !== "Notify" ||
+    !result.feedback.notification.action
+  )
+    throw new Error("Missing deletion Undo");
+  const recovery = Inbox.update(
+    Inbox.initial,
+    Inbox.Message.ActivatedNotification({
+      action: result.feedback.notification.action,
+    }),
+  );
+  await Effect.runPromise(recovery.commands![0]!.effect);
+  expect(fetch).toHaveBeenNthCalledWith(
+    1,
+    `/api/inbox/conversations/${id}?mailbox=team`,
+    expect.objectContaining({ method: "DELETE" }),
+  );
+  expect(fetch).toHaveBeenNthCalledWith(
+    2,
+    `/api/inbox/trash/batches/${batchId}/restore?mailbox=team`,
+    expect.objectContaining({ method: "POST" }),
   );
 });
