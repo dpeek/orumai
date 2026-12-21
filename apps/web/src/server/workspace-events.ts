@@ -5,6 +5,7 @@ import type {
 import { taskRunnerScope } from "@orumai/core/cli-auth";
 import { changedChatChannel, isChatChannelChange } from "../chat-contract.ts";
 import { projectChatQueued } from "../project-chat-contract.ts";
+import { planningQueued } from "../decisions-contract.ts";
 import { inboxChanged } from "../inbox-contract.ts";
 import { defaultMailboxId } from "../mail-settings-contract.ts";
 import {
@@ -151,7 +152,7 @@ export const publishWorkspaceChange = async (
       if (accountId !== ownerId || !isRunnerWake(change)) return [];
       runnerIds.add(session.runnerTokenId);
     } else if (session?.accountId) {
-      if (change === projectChatQueued) return [];
+      if (change === projectChatQueued || change === planningQueued) return [];
       if (
         scoped &&
         session.mailboxId !== null &&

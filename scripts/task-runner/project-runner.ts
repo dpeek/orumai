@@ -92,6 +92,7 @@ export function runnerPrivatePaths(
       join(source, ".alchemy"),
       join(runnerStateDirectory, "deployments"),
       join(runnerStateDirectory, "service"),
+      join(runnerStateDirectory, "planning"),
       ...privateDirectories,
     ]),
   ];

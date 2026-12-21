@@ -142,3 +142,9 @@ export {
   projectChatTurns,
 } from "./project-chat-tables.ts";
 export { workspaceLinks } from "./link-tables.ts";
+export {
+  decisions,
+  planningGoals,
+  planningHistory,
+  planningJobs,
+} from "./decision-tables.ts";

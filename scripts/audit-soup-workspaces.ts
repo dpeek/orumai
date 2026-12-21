@@ -311,6 +311,23 @@ export function auditSoupWorkspaces(db: Database, key: Uint8Array) {
         "SELECT 1 FROM sqlite_schema WHERE name='deleted_contact_mail_relations'",
       )
       .get() !== null;
+  const planningMigrated =
+    db
+      .query(
+        "SELECT 1 FROM sqlite_schema WHERE type='table' AND name='planning_goals'",
+      )
+      .get() !== null;
+  const privatePlanning: Record<string, InventoryEntry> = planningMigrated
+    ? {
+        planning_goals: retained(projectChild("planning_goals")),
+        planning_history: retained(projectChild("planning_history")),
+        planning_jobs: retained(projectChild("planning_jobs")),
+        decisions: retained({
+          from: "decisions s LEFT JOIN planning_goals g ON g.id = s.goal_id LEFT JOIN task_projects p ON p.id = g.project_id",
+          owner: "p.account_id",
+        }),
+      }
+    : {};
   issues.invalidWorkspaceMailKeys = migrated
     ? count(
         db,
@@ -374,6 +391,7 @@ export function auditSoupWorkspaces(db: Database, key: Uint8Array) {
     : 0;
   const relatedTables = [
     ...new Set([...sourceTables, ...destinations.values()]),
+    ...Object.keys(privatePlanning),
     ...(personalViewsMigrated ? ["personal_views"] : []),
     ...(workspaceViewsMigrated ? ["workspace_saved_views"] : []),
     ...(privateMailMigrated ? ["deleted_contact_mail_relations"] : []),
@@ -459,6 +477,7 @@ export function auditSoupWorkspaces(db: Database, key: Uint8Array) {
   const retainedScopes = new Map<string, Fingerprints>();
   const auditedInventory: Record<string, InventoryEntry> = {
     ...inventory,
+    ...privatePlanning,
     ...(privateMailMigrated
       ? {
           deleted_contact_mail_relations: retained(

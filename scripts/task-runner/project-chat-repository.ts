@@ -37,9 +37,40 @@ const git = async (
   );
   signal.throwIfAborted();
   if (result.exitCode !== 0)
-    throw new Error(`Project chat Git operation failed (${args[0]}).`);
+    throw new Error(`Repository Git operation failed (${args[0]}).`);
   return result.stdout;
 };
+
+// Fetch only a published branch. Planning inspects Git objects directly, so it
+// can skip both the checkout and the full history needed by editable drafts.
+export async function fetchProjectBase(
+  checkout: string,
+  branch: string,
+  remote: string,
+  signal: AbortSignal,
+  shallow = false,
+) {
+  await mkdir(checkout, { mode: 0o700 });
+  await git(["init", "--quiet", "--template="], checkout, signal);
+  await git(
+    [
+      "fetch",
+      "--quiet",
+      "--no-tags",
+      "--no-recurse-submodules",
+      ...(shallow ? ["--depth=1"] : []),
+      "--",
+      remote,
+      `refs/heads/${branch}`,
+    ],
+    checkout,
+    signal,
+  );
+  const commit = Schema.decodeUnknownSync(GitSha)(
+    await git(["rev-parse", "FETCH_HEAD"], checkout, signal),
+  );
+  return { branch, commit };
+}
 
 export async function projectChatCheckout(
   root: string,
@@ -63,24 +94,11 @@ export async function projectChatCheckout(
         "The project chat checkout is unavailable. Refresh the repository to start a new session.",
       );
     await rm(checkout, { recursive: true, force: true });
-    await mkdir(checkout, { mode: 0o700 });
-    await git(["init", "--quiet", "--template="], checkout, signal);
-    // The production caller supplies a GitHub origin resolved by the runner.
-    await git(
-      [
-        "fetch",
-        "--quiet",
-        "--no-tags",
-        "--no-recurse-submodules",
-        "--",
-        remote,
-        `refs/heads/${branch}`,
-      ],
+    const { commit: fetched } = await fetchProjectBase(
       checkout,
+      branch,
+      remote,
       signal,
-    );
-    const fetched = Schema.decodeUnknownSync(GitSha)(
-      await git(["rev-parse", "FETCH_HEAD"], checkout, signal),
     );
     await git(["checkout", "--quiet", "--detach", fetched], checkout, signal);
     await Bun.write(marker, JSON.stringify(fetched));
@@ -133,16 +151,16 @@ export const tool = (
   },
 });
 const pathField = field("Repository-relative path");
-export const repositoryTools = [
+export const inspectionTools = [
   tool(
     "list_files",
-    "List tracked files and directories at the given path in the current chat draft.",
+    "List tracked files and directories at the given path in the current repository revision.",
     { path: pathField },
     [],
   ),
   tool(
     "read_file",
-    "Read a tracked text file in the current chat draft. Use startLine to continue a long file.",
+    "Read a tracked text file in the current repository revision. Use startLine to continue a long file.",
     {
       path: pathField,
       startLine: { type: "integer", minimum: 1 },
@@ -151,13 +169,16 @@ export const repositoryTools = [
   ),
   tool(
     "search_repository",
-    "Find literal, case-sensitive text in tracked files in the current chat draft.",
+    "Find literal, case-sensitive text in tracked files in the current repository revision.",
     {
       text: field("Literal text to find"),
       path: pathField,
     },
     ["text"],
   ),
+];
+export const repositoryTools = [
+  ...inspectionTools,
   tool(
     "edit_file",
     "Replace one unique, exact occurrence of oldText in a draft text file. Include enough context for a unique match.",

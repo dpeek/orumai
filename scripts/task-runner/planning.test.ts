@@ -1,0 +1,311 @@
+import { expect, it, vi } from "@effect/vitest";
+import { mkdir, mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import {
+  planningClaimApi,
+  planningResultApi,
+  type PlanningClaim,
+  type PlanningResult,
+} from "../../apps/web/src/decisions-contract.ts";
+import type { openAppServer } from "./codex-server.ts";
+import { planningWorker } from "./planning.ts";
+
+const project = {
+  id: crypto.randomUUID(),
+  name: "Test",
+  description: "Find project documents",
+  repositoryUrl: "https://github.com/test/project",
+  baseBranch: "main",
+};
+const goal = {
+  id: crypto.randomUUID(),
+  projectId: project.id,
+  title: "Search",
+  brief: "Scope results",
+  horizon: "now",
+  requirements: [],
+  taskIds: [],
+  createdAt: 1,
+  updatedAt: 2,
+  revision: crypto.randomUUID(),
+} as const;
+const proposal = {
+  question: "Which files belong?",
+  rationale: "Keep the scope predictable.",
+  options: ["Direct links", "All links"],
+  recommended: 0,
+  sources: ["README.md"],
+};
+function claim(): PlanningClaim {
+  return {
+    project,
+    goal,
+    leaseId: crypto.randomUUID(),
+    requestId: crypto.randomUUID(),
+    decisionId: null,
+    decisions: [],
+    tasks: [],
+    documents: [
+      {
+        id: crypto.randomUUID(),
+        title: "Guide",
+        excerpt: "Published guidelines",
+      },
+    ],
+  };
+}
+
+async function fixture() {
+  const dir = await mkdtemp(join(tmpdir(), "oru-planning-"));
+  const remote = join(dir, "origin");
+  const root = join(dir, "turns");
+  await mkdir(remote);
+  const git = (...args: string[]) => {
+    const child = Bun.spawnSync(
+      [
+        "git",
+        "-c",
+        "user.name=Test",
+        "-c",
+        "user.email=test@localhost",
+        "-c",
+        "core.hooksPath=/dev/null",
+        ...args,
+      ],
+      {
+        cwd: remote,
+        env: {
+          PATH: process.env.PATH,
+          GIT_CONFIG_GLOBAL: "/dev/null",
+          GIT_CONFIG_NOSYSTEM: "1",
+        },
+      },
+    );
+    if (child.exitCode) throw new Error(child.stderr.toString());
+    return child.stdout.toString().trim();
+  };
+  git("init", "--quiet", "--template=", "-b", "main");
+  const readme = join(remote, "README.md");
+  await writeFile(readme, "Published.");
+  git("add", "README.md");
+  git("commit", "-m", "base");
+  const commit = git("rev-parse", "HEAD");
+  await writeFile(readme, "Private draft.");
+  const token = "fixture-token";
+  const queue: PlanningClaim[] = [];
+  const results: PlanningResult[] = [];
+  const statuses: number[] = [];
+  const listener = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    async fetch(request) {
+      if (
+        request.headers.get("authorization") !== "Bearer " + token ||
+        request.method !== "POST"
+      )
+        return new Response(null, { status: 403 });
+      const { pathname } = new URL(request.url);
+      if (pathname === planningClaimApi) {
+        const next = queue.shift();
+        return next ? Response.json(next) : new Response(null, { status: 204 });
+      }
+      if (pathname === planningResultApi) {
+        results.push((await request.json()) as PlanningResult);
+        return new Response(null, { status: statuses.shift() ?? 204 });
+      }
+      return new Response(null, { status: 404 });
+    },
+  });
+  const threads: object[] = [];
+  const turns: object[] = [];
+  const tools: object[] = [];
+  const replies: unknown[] = [];
+  const close = vi.fn(async () => {});
+  const open: typeof openAppServer = (_directory, _signal, receive) => ({
+    drained: new Promise<never>(() => {}),
+    close,
+    send() {},
+    async request<T>(method: string, params: object) {
+      const threadId = "thread";
+      if (method === "config/read")
+        return { config: { mcp_servers: { inherited: {} } } } as T;
+      if (method === "thread/start") threads.push(params);
+      if (method === "turn/start") {
+        turns.push(params);
+        for (const tool of [
+          "read_file",
+          "edit_file",
+          "run_command",
+          "browser",
+          "create_task",
+        ]) {
+          await receive(
+            {
+              id: 1,
+              method: "item/tool/call",
+              params: { threadId, tool, arguments: { path: "README.md" } },
+            },
+            (result) => tools.push(result),
+          );
+        }
+        await receive(
+          {
+            method: "item/completed",
+            params: {
+              threadId,
+              item: {
+                id: "answer",
+                type: "agentMessage",
+                text: JSON.stringify(replies.shift()),
+              },
+            },
+          },
+          () => {},
+        );
+        await receive(
+          {
+            method: "turn/completed",
+            params: { threadId, turn: { id: "turn", status: "completed" } },
+          },
+          () => {},
+        );
+      }
+      return { thread: { id: threadId } } as T;
+    },
+  });
+  const worker = planningWorker(
+    { origin: listener.url.origin, token, signal: AbortSignal.timeout(15_000) },
+    [{ project, remote }],
+    root,
+    vi.fn(),
+    open,
+  );
+  return {
+    worker,
+    commit,
+    queue,
+    results,
+    statuses,
+    threads,
+    turns,
+    tools,
+    replies,
+    root,
+    close,
+    async [Symbol.asyncDispose]() {
+      await listener.stop(true);
+      await rm(dir, { recursive: true, force: true });
+    },
+  };
+}
+
+it("plans once per request with an isolated published revision and retries only the result", async () => {
+  await using f = await fixture();
+  expect(await f.worker.start()).toBeUndefined();
+  const first = claim();
+  const decisionId = crypto.randomUUID();
+  const second: PlanningClaim = {
+    ...claim(),
+    decisionId,
+    decisions: [
+      {
+        ...proposal,
+        id: decisionId,
+        goalId: goal.id,
+        projectId: project.id,
+        revision: crypto.randomUUID(),
+        createdAt: 1,
+        updatedAt: 2,
+        status: "open",
+        deferredUntil: null,
+        commit: f.commit,
+        events: [
+          {
+            kind: "discuss",
+            at: 2,
+            choice: null,
+            text: "What about saved views?",
+          },
+        ],
+      },
+    ],
+  };
+  f.queue.push(first, second);
+  const reply = "Keep the default for saved views.";
+  f.replies.push(proposal, { reply });
+  f.statuses.push(503, 204);
+  const started = await f.worker.start();
+  expect(await f.worker.start()).toBeUndefined();
+  await started!.done;
+  expect(f.results).toEqual([
+    {
+      leaseId: first.leaseId,
+      requestId: first.requestId,
+      outcome: "completed",
+      commit: f.commit,
+      proposal,
+      reply: null,
+    },
+    f.results[0],
+  ]);
+  expect(f.threads).toMatchObject([
+    {
+      ephemeral: true,
+      approvalPolicy: "never",
+      config: {
+        mcp_servers: { inherited: { enabled: false } },
+        "features.memories": false,
+        "agents.max_depth": 0,
+      },
+      environments: [],
+      dynamicTools: [
+        { name: "list_files" },
+        { name: "read_file" },
+        { name: "search_repository" },
+      ],
+    },
+  ]);
+  expect(f.tools[0]).toMatchObject({
+    result: { success: true, contentItems: [{ text: "1: Published." }] },
+  });
+  for (const failure of f.tools.slice(1))
+    expect(failure).toMatchObject({ error: { code: -32601 } });
+  expect(f.turns[0]).toMatchObject({
+    outputSchema: {
+      type: "object",
+      additionalProperties: false,
+      required: ["question", "rationale", "options", "recommended", "sources"],
+    },
+  });
+  expect(JSON.stringify(f.turns[0])).toContain("Published guidelines");
+  expect(JSON.stringify(f.turns[0])).not.toContain(first.leaseId);
+  await (await f.worker.start())!.done;
+  expect(JSON.stringify(f.turns[1])).toContain("What about saved views?");
+  expect(f.results[2]).toMatchObject({
+    requestId: second.requestId,
+    proposal: null,
+    reply,
+  });
+  expect(await readdir(f.root)).toEqual([]);
+  expect(f.close).toHaveBeenCalledTimes(2);
+}, 15_000);
+
+it("rejects invalid model results and changed repositories without executing a proposal", async () => {
+  await using f = await fixture();
+  f.queue.push(claim(), {
+    ...claim(),
+    project: { ...project, baseBranch: "different" },
+  });
+  f.replies.push({ ...proposal, recommended: 3, question: "Secret result" });
+  f.statuses.push(409);
+  await (await f.worker.start())!.done;
+  await (await f.worker.start())!.done;
+  expect(f.results).toMatchObject([
+    { outcome: "failed" },
+    { outcome: "failed" },
+  ]);
+  expect(JSON.stringify(f.results)).not.toContain("Secret result");
+  expect(f.turns.length).toBe(1);
+  expect(await readdir(f.root)).toEqual([]);
+});

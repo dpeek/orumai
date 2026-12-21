@@ -3,6 +3,7 @@ import { Html as BrowserHtml } from "effect/ui/html";
 import { applyAttributes } from "@orumai/ui/view-attributes";
 import {
   editIconPaths,
+  circleCheckIconPaths,
   ellipsisIconPaths,
   ItemActionMenu,
   listFilterIconPaths,
@@ -24,6 +25,8 @@ import { SavedView, SavedViewDefinition } from "./saved-views-contract.ts";
 import * as SavedViews from "./saved-views.ts";
 import { ItemSource } from "./item-sync-contract.ts";
 import { SearchRoute } from "./search-route.ts";
+import { decisionsPath } from "./decisions-route.ts";
+import { instanceOwnerId } from "./auth-contract.ts";
 import { Facets, facetSections } from "./search-view.ts";
 import * as Search from "./search.ts";
 
@@ -216,6 +219,16 @@ const SearchNavigationView = Html.component({
     return sidebarLinks(
       "Search navigation",
       [
+        ...(screen.accountId === instanceOwnerId
+          ? [
+              {
+                href: decisionsPath,
+                label: "Decisions",
+                icon: outlineIcon(h, circleCheckIconPaths),
+                current: false,
+              },
+            ]
+          : []),
         {
           href: SearchRoute.List.href(),
           label: "All items",

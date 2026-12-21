@@ -1,0 +1,305 @@
+import { expect, it } from "@effect/vitest";
+import type {
+  Decision,
+  DecisionsSnapshot,
+  Goal,
+} from "./decisions-contract.ts";
+import { decisionsHref } from "./decisions-route.ts";
+import { workspaceRouteFor } from "./workspace-route.ts";
+import {
+  Message as M,
+  type Model,
+  initial,
+  update,
+  dirty,
+  discardsDraft,
+  location,
+  selectedDecision,
+  visibleDecisions,
+  visibleGoals,
+} from "./decisions.ts";
+
+const uuid = () => crypto.randomUUID();
+const project = (name: string) => ({
+  id: uuid(),
+  name,
+  repositoryUrl: `https://github.com/example/${name}`,
+  baseBranch: "main",
+});
+const first = project("Orumai");
+const second = project("Pigment");
+const goal: Goal = {
+  id: uuid(),
+  projectId: first.id,
+  revision: uuid(),
+  createdAt: 10,
+  updatedAt: 10,
+  title: "Resume work",
+  brief: "",
+  horizon: "next",
+  requirements: [],
+  taskIds: [],
+};
+const secondGoal: Goal = {
+  ...goal,
+  id: uuid(),
+  projectId: second.id,
+  title: "Export colors",
+  horizon: "now",
+};
+const question: Decision = {
+  id: uuid(),
+  goalId: goal.id,
+  projectId: first.id,
+  revision: uuid(),
+  createdAt: 1,
+  updatedAt: 1,
+  question: "Which files?",
+  rationale: "Reduce clutter.",
+  options: ["All", "Direct links"],
+  recommended: 1,
+  status: "open",
+  deferredUntil: null,
+  events: [],
+  commit: null,
+  sources: [],
+};
+const other: Decision = {
+  ...question,
+  id: uuid(),
+  projectId: second.id,
+  goalId: secondGoal.id,
+  createdAt: 2,
+  question: "Which format?",
+  options: ["RGB", "HSL"],
+};
+const data: DecisionsSnapshot = {
+  projects: [first, second],
+  goals: [goal, secondGoal],
+  tasks: [],
+  decisions: [other, question],
+  planning: [],
+};
+const step = (model: Model, ...messages: M[]) =>
+  messages.reduce(
+    (previous, message) => update(previous, message).model,
+    model,
+  );
+const receive = (model: Model, snapshot = data) =>
+  step(model, M.Received({ request: model.request!, data: snapshot }));
+const open = (projectIds: string[] = []) =>
+  receive(
+    step(
+      initial,
+      M.Opened({
+        accountId: "owner",
+        route: { tab: "needs", projectIds, id: null },
+      }),
+    ),
+  );
+
+it("round trips a multi-project link and rejects malformed selections", () => {
+  const route = {
+    tab: "history" as const,
+    projectIds: [first.id, second.id],
+    id: question.id,
+  };
+  const url = new URL(decisionsHref(route), "https://orumai.test");
+  expect(
+    workspaceRouteFor(url.pathname, url.hash.slice(1), url.search)
+      ?.decisionsRoute,
+  ).toEqual(route);
+  expect(workspaceRouteFor(url.pathname, "bad")).toBeNull();
+  expect(workspaceRouteFor(url.pathname, "", "?tab=unknown")).toBeNull();
+  expect(workspaceRouteFor(url.pathname, "", "?project=bad")).toBeNull();
+});
+
+it("holds the active question through refresh and scopes Plan without leaking the old selection", () => {
+  const model = open();
+  expect(model.choice).toBe(1);
+  const selected = step(
+    model,
+    M.Selected({ id: other.id }),
+    M.Chose({ choice: 0 }),
+    M.Poll(),
+  );
+  expect(receive(selected)).toMatchObject({ selectedId: other.id, choice: 0 });
+  expect(location(selected).id).toBe(other.id);
+  expect(visibleGoals(model)).toEqual([secondGoal, goal]);
+  const filtered = step(selected, M.ToggledProject({ id: first.id }));
+  expect(selectedDecision(filtered)).toEqual(question);
+  expect(visibleGoals(filtered)).toEqual([goal]);
+  expect(step(filtered, M.AddGoal()).goalDraft?.projectId).toBe(first.id);
+  const creating = step(filtered, M.AllProjects(), M.AddGoal());
+  expect(location(creating)).toEqual({ tab: "plan", projectIds: [], id: null });
+  expect(creating.goalDraft?.projectId).toBe("");
+  expect(dirty(creating)).toBe(false);
+  const draft = step(
+    creating,
+    M.ChangeGoal({ field: "title", value: "Try a new goal" }),
+  );
+  expect(discardsDraft(draft, M.Back())).toBe(true);
+  expect(discardsDraft(draft, M.Poll())).toBe(false);
+  expect(receive(step(draft, M.Poll())).goalDraft).toEqual(draft.goalDraft);
+});
+
+it("keeps a lost response retry idempotent and advances only after a confirmed answer", () => {
+  const refreshing = step(open(), M.Poll());
+  const saving = step(
+    refreshing,
+    M.Chose({ choice: null }),
+    M.AnswerChanged({ text: "  Keep saved searches unchanged  " }),
+    M.Answer(),
+  );
+  expect(saving.attempt).toMatchObject({
+    action: "answer",
+    choice: null,
+    text: "Keep saved searches unchanged",
+    revision: question.revision,
+  });
+  expect(receive(refreshing).data).toEqual(data);
+  expect(
+    step(
+      saving,
+      M.Answer(),
+      M.Received({ request: refreshing.request!, data }),
+    ),
+  ).toBe(saving);
+  const failed = step(
+    saving,
+    M.Failed({ request: saving.request!, status: 0 }),
+  );
+  const retry = step(failed, M.Answer());
+  expect(retry.attempt).toEqual(saving.attempt);
+  expect(
+    step(failed, M.AnswerChanged({ text: "Change the default" }), M.Answer())
+      .attempt?.requestId,
+  ).not.toBe(saving.attempt?.requestId);
+  const answered: Decision = {
+    ...question,
+    status: "answered",
+    revision: uuid(),
+    events: [
+      {
+        kind: "answer",
+        text: "Keep saved searches unchanged",
+        at: 3,
+        choice: null,
+      },
+    ],
+  };
+  const result = receive(retry, { ...data, decisions: [answered, other] });
+  expect(result.selectedId).toBe(other.id);
+  expect(result.answer).toBe("");
+  expect(result.notice).toContain("No task started");
+  const history = step(
+    result,
+    M.Switched({ tab: "history" }),
+    M.Queried({ query: "SAVED orumai resume" }),
+  );
+  expect(visibleDecisions(history)).toEqual([answered]);
+});
+
+it("refreshes on conflict and never silently applies a draft over a newer goal", () => {
+  const editing = step(
+    open(),
+    M.OpenGoal({ id: goal.id }),
+    M.EditGoal(),
+    M.ChangeGoal({ field: "title", value: "My draft" }),
+    M.SaveGoal(),
+  );
+  const refresh = step(
+    editing,
+    M.Failed({ request: editing.request!, status: 409 }),
+  );
+  const changed = { ...goal, revision: uuid(), title: "Updated elsewhere" };
+  const result = receive(refresh, { ...data, goals: [changed] });
+  expect(result.goalDraft?.title).toBe("My draft");
+  expect(result.error).toContain("goal changed");
+  expect(update(result, M.SaveGoal()).commands).toBeUndefined();
+  expect(step(result, M.Cancel(), M.EditGoal()).goalDraft?.title).toBe(
+    changed.title,
+  );
+});
+
+it("restores due questions, keeps their history and clears the snapshot on access loss", () => {
+  const deferred: Decision = {
+    ...question,
+    status: "deferred",
+    deferredUntil: 20,
+    events: [{ kind: "defer", text: "", choice: null, at: 10 }],
+  };
+  const model = {
+    ...open(),
+    data: { ...data, decisions: [deferred] },
+    now: 19,
+  };
+  expect(visibleDecisions(model)).toEqual([]);
+  expect(visibleDecisions({ ...model, now: 20 })).toEqual([deferred]);
+  expect(visibleDecisions({ ...model, tab: "history" })).toEqual([deferred]);
+  const polling = step(model, M.Poll());
+  expect(
+    step(polling, M.Failed({ request: polling.request!, status: 403 })).data,
+  ).toBeNull();
+  expect(
+    update(polling, M.Failed({ request: polling.request!, status: 401 }))
+      .outMessage,
+  ).toBe("SessionExpired");
+});
+
+it("keeps unsent discussion with the original decision when another tab resolves it", () => {
+  const note = "Would that change saved searches?";
+  const polling = step(
+    open(),
+    M.ToggleDiscussion(),
+    M.NoteChanged({ text: note }),
+    M.Poll(),
+  );
+  const resolved: Decision = {
+    ...question,
+    revision: uuid(),
+    status: "declined",
+    events: [{ kind: "decline", text: "", choice: null, at: 10 }],
+  };
+  const result = receive(polling, { ...data, decisions: [resolved, other] });
+  expect(result).toMatchObject({
+    tab: "history",
+    selectedId: question.id,
+    note,
+    detailOpen: true,
+  });
+  expect(discardsDraft(result, M.Reconsider())).toBe(true);
+  expect(step(result, M.Cancel(), M.Switched({ tab: "needs" }))).toMatchObject({
+    selectedId: other.id,
+    note: "",
+  });
+});
+
+it("keeps the edited goal usable when a linked task moves to another project", () => {
+  const task = {
+    id: uuid(),
+    projectId: first.id,
+    title: "Test search",
+    status: "not-started",
+  };
+  const linked = { ...goal, taskIds: [task.id] };
+  const editing = step(
+    { ...open(), data: { ...data, goals: [linked], tasks: [task] } },
+    M.OpenGoal({ id: linked.id }),
+    M.EditGoal(),
+    M.ChangeGoal({ field: "brief", value: "Keep this edit" }),
+    M.Poll(),
+  );
+  const changed = receive(editing, {
+    ...data,
+    tasks: [{ ...task, projectId: second.id }],
+  });
+  expect(changed.goalDraft).toMatchObject({
+    brief: "Keep this edit",
+    taskIds: [],
+  });
+  expect(step(changed, M.SaveGoal()).attempt).toMatchObject({
+    action: "updateGoal",
+    taskIds: [],
+  });
+});

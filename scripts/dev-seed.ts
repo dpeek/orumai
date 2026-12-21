@@ -1,6 +1,7 @@
 import { R2Bucket } from "@alchemy.run/cloudflare-runtime/core/bindings";
 import { getPlatformProxy } from "@alchemy.run/cloudflare-runtime/core/platform-proxy";
 import { defaultCalendarId } from "../apps/web/src/calendar-contract.ts";
+import { GoalFields, Proposal } from "../apps/web/src/decisions-contract.ts";
 import { defaultMailboxId } from "../apps/web/src/mail-settings-contract.ts";
 import { ownerId } from "../apps/web/src/server/auth.ts";
 import { readCalendarImport } from "../apps/web/src/server/calendar-ical.ts";
@@ -42,6 +43,82 @@ const day = 86_400_000;
 const isoDay = (time: number) => new Date(time).toISOString().slice(0, 10);
 const owner = { accountId: ownerId, kind: "owner" } as const;
 const agent = { accountId: ownerId, kind: "oru" } as const;
+
+// Give the owner one decision to try without Codex or a connected runner.
+// The repository names are placeholders. No planning jobs are queued.
+const seedDecisions = async (db: D1Database, now: number) => {
+  const project = fixtureId(51);
+  const goal = fixtureId(53);
+  const task = fixtureId(54);
+  for (const [id, name, repo] of [
+    [project, "Atlas", "atlas"],
+    [fixtureId(52), "Pigment", "pigment"],
+  ] as const)
+    await createTaskProject(
+      db,
+      ownerId,
+      {
+        id,
+        name,
+        repositoryUrl: `https://github.com/orumai-fixtures/${repo}`,
+        baseBranch: "main",
+      },
+      now,
+    );
+  await createTask(
+    db,
+    owner,
+    {
+      id: task,
+      projectId: project,
+      title: "Check how saved searches handle files",
+    },
+    now,
+  );
+  const fields = GoalFields.make({
+    title: "Find everything I need to resume a project",
+    brief: "Bring the documents that explain a project into search.",
+    horizon: "now",
+    requirements: [
+      "Show each file once across projects.",
+      "Keep existing saved searches unchanged.",
+    ],
+    taskIds: [task],
+  });
+  const proposal = Proposal.make({
+    question: "Which files belong in a project search?",
+    rationale:
+      "Project search only returns tasks today. Direct links include the documents chosen for the project. Following every task link would also bring in incidental attachments.",
+    options: [
+      "Include directly linked files",
+      "Include files linked through tasks too",
+      "Keep project search limited to tasks",
+    ],
+    recommended: 0,
+    sources: [],
+  });
+  await db.batch([
+    db
+      .prepare(
+        `INSERT OR IGNORE INTO planning_goals (id, project_id, fields, revision, created_at, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?)`,
+      )
+      .bind(goal, project, JSON.stringify(fields), fixtureId(55), now, now),
+    db
+      .prepare(
+        `INSERT OR IGNORE INTO decisions (id, goal_id, proposal, revision, status, created_at, updated_at)
+      VALUES (?, ?, ?, ?, 'open', ?, ?)`,
+      )
+      .bind(
+        fixtureId(56),
+        goal,
+        JSON.stringify(proposal),
+        fixtureId(57),
+        now,
+        now,
+      ),
+  ]);
+};
 
 const seedTasks = async (db: D1Database, now: number) => {
   const projectId = fixtureId(10);
@@ -295,6 +372,7 @@ const seedWorkspace = async (bindings: Bindings) => {
   const now = seed.started_at;
 
   await seedTasks(db, now);
+  await seedDecisions(db, now);
   await seedCalendar(db, now);
   for (const { id, name, address } of contacts) {
     if (!(await readContact(db, ownerId, id)))

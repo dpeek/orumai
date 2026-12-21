@@ -1,0 +1,180 @@
+import { Schema } from "effect";
+import { ItemId } from "./items-contract.ts";
+import { Project } from "./task-projects-contract.ts";
+import { TaskTitle } from "./tasks-contract.ts";
+
+export const decisionsApi = "/api/decisions";
+export const planningClaimApi = `${decisionsApi}/runner/claim` as const;
+export const planningResultApi = `${decisionsApi}/runner/result` as const;
+export const planningQueued = "planning-queued";
+export const planningLeaseMs = 8 * 60_000;
+
+const text = (limit: number) =>
+  Schema.NonEmptyString.check(Schema.isTrimmed(), Schema.isMaxLength(limit));
+const unique = (values: readonly string[]) =>
+  new Set(values).size === values.length;
+const commit = Schema.String.check(Schema.isPattern(/^[0-9a-f]{40}$/u));
+const record = {
+  id: ItemId,
+  projectId: ItemId,
+  revision: ItemId,
+  createdAt: Schema.Int,
+  updatedAt: Schema.Int,
+};
+export const Horizon = Schema.Literals(["now", "next", "later"]);
+export const GoalFields = Schema.Struct({
+  title: TaskTitle,
+  brief: Schema.String.check(Schema.isMaxLength(8_000)),
+  horizon: Horizon,
+  requirements: Schema.Array(text(500)).check(
+    Schema.isMaxLength(30),
+    Schema.makeFilter(unique),
+  ),
+  taskIds: Schema.Array(ItemId).check(
+    Schema.isMaxLength(50),
+    Schema.makeFilter(unique),
+  ),
+});
+export type GoalFields = typeof GoalFields.Type;
+export const Goal = Schema.Struct({ ...record, ...GoalFields.fields });
+export type Goal = typeof Goal.Type;
+
+const optionIndex = Schema.Int.check(
+  Schema.isBetween({ minimum: 0, maximum: 4 }),
+);
+const proposal = {
+  question: text(300),
+  rationale: text(2_000),
+  options: Schema.Array(text(400)).check(
+    Schema.isMinLength(2),
+    Schema.isMaxLength(5),
+    Schema.makeFilter(unique),
+  ),
+  recommended: optionIndex,
+  sources: Schema.Array(text(300)).check(Schema.isMaxLength(8)),
+};
+const validRecommendation = Schema.makeFilter(
+  (p: { options: readonly string[]; recommended: number }) =>
+    p.recommended < p.options.length,
+);
+export const Proposal = Schema.Struct(proposal).check(validRecommendation);
+export type Proposal = typeof Proposal.Type;
+
+export const DecisionEvent = Schema.Struct({
+  kind: Schema.Literals([
+    "answer",
+    "decline",
+    "defer",
+    "reconsider",
+    "discuss",
+    "reply",
+  ]),
+  at: Schema.Int,
+  choice: Schema.NullOr(optionIndex),
+  text: Schema.String.check(Schema.isMaxLength(4_000)),
+});
+export type DecisionEvent = typeof DecisionEvent.Type;
+export const Decision = Schema.Struct({
+  ...record,
+  ...proposal,
+  goalId: ItemId,
+  status: Schema.Literals(["open", "answered", "declined", "deferred"]),
+  deferredUntil: Schema.NullOr(Schema.Int),
+  events: Schema.Array(DecisionEvent),
+  commit: Schema.NullOr(commit),
+}).check(validRecommendation);
+export type Decision = typeof Decision.Type;
+
+export const PlanningJob = Schema.Struct({
+  requestId: ItemId,
+  goalId: ItemId,
+  decisionId: Schema.NullOr(ItemId),
+  status: Schema.Literals(["queued", "active", "failed"]),
+  error: Schema.NullOr(Schema.String),
+});
+export type PlanningJob = typeof PlanningJob.Type;
+const task = { id: ItemId, title: Schema.String, status: Schema.String };
+export const DecisionsSnapshot = Schema.Struct({
+  projects: Schema.Array(Project),
+  goals: Schema.Array(Goal),
+  decisions: Schema.Array(Decision),
+  tasks: Schema.Array(Schema.Struct({ ...task, projectId: ItemId })),
+  planning: Schema.Array(PlanningJob),
+});
+export type DecisionsSnapshot = typeof DecisionsSnapshot.Type;
+
+const request = { requestId: ItemId };
+const goal = { ...request, goalId: ItemId, revision: ItemId };
+const decision = { ...request, decisionId: ItemId, revision: ItemId };
+export const DecisionCommand = Schema.Union([
+  Schema.Struct({
+    ...request,
+    action: Schema.Literal("createGoal"),
+    projectId: ItemId,
+    ...GoalFields.fields,
+  }),
+  Schema.Struct({
+    ...goal,
+    action: Schema.Literal("updateGoal"),
+    ...GoalFields.fields,
+  }),
+  Schema.Struct({
+    ...request,
+    action: Schema.Literal("propose"),
+    goalId: ItemId,
+    ...proposal,
+  }).check(validRecommendation),
+  Schema.Struct({
+    ...decision,
+    action: Schema.Literal("answer"),
+    choice: Schema.NullOr(optionIndex),
+    text: Schema.String.check(Schema.isMaxLength(4_000)),
+  }).check(
+    Schema.makeFilter(({ choice, text }) => choice !== null || !!text.trim()),
+  ),
+  Schema.Struct({
+    ...decision,
+    action: Schema.Literals(["decline", "defer", "reconsider"]),
+  }),
+  Schema.Struct({
+    ...decision,
+    action: Schema.Literal("discuss"),
+    text: text(4_000),
+  }),
+  Schema.Struct({ ...goal, action: Schema.Literal("plan") }),
+  Schema.Struct({ ...request, action: Schema.Literal("retry"), jobId: ItemId }),
+]);
+export type DecisionCommand = typeof DecisionCommand.Type;
+
+const lease = { ...request, leaseId: ItemId };
+export const PlanningClaim = Schema.Struct({
+  ...lease,
+  project: Project,
+  goal: Goal,
+  decisions: Schema.Array(Decision),
+  decisionId: Schema.NullOr(ItemId),
+  tasks: Schema.Array(Schema.Struct(task)),
+  documents: Schema.Array(
+    Schema.Struct({ id: ItemId, title: Schema.String, excerpt: Schema.String }),
+  ),
+});
+export type PlanningClaim = typeof PlanningClaim.Type;
+export const PlanningResult = Schema.Union([
+  Schema.Struct({
+    ...lease,
+    outcome: Schema.Literal("failed"),
+    error: text(500),
+  }),
+  Schema.Struct({
+    ...lease,
+    outcome: Schema.Literal("completed"),
+    commit,
+    proposal: Schema.NullOr(Proposal),
+    reply: Schema.NullOr(text(4000)),
+  }).check(
+    Schema.makeFilter(
+      ({ proposal, reply }) => (proposal === null) !== (reply === null),
+    ),
+  ),
+]);
+export type PlanningResult = typeof PlanningResult.Type;

@@ -87,6 +87,9 @@ import {
 } from "./calendar-cache.ts";
 import { calendarReplica } from "./calendar-replica.ts";
 import { Chat, Events as ChatEvents } from "./chat.ts";
+import * as Decisions from "./decisions.ts";
+import { decisionsHref } from "./decisions-route.ts";
+import { view as decisionsView } from "./decisions-view.ts";
 import { chatConversationPath } from "./chat-route.ts";
 import {
   changedChatChannel,
@@ -371,6 +374,7 @@ const Model = Schema.Struct({
   vaultAutoLock: VaultAutoLock,
   inbox: Inbox.Model,
   search: Search.Model,
+  decisions: Decisions.Model,
   embeddedDetail: Schema.NullOr(EmbeddedDetail),
   workspaceEditors: Schema.Record(Schema.String, WorkspaceEditor.Model),
   workspaceItem: Schema.NullOr(WorkspaceItem.Model),
@@ -463,6 +467,7 @@ const Message = MessageSchema.TaggedEnum({
   SelectedVaultAutoLock: { value: Schema.String },
   GotInboxMessage: { message: Inbox.Message },
   GotSearchMessage: { message: Search.Message },
+  GotDecisionsMessage: { message: Decisions.Message },
   GotWorkspaceItemMessage: { message: WorkspaceItem.Message },
   GotWorkspaceEditor: { source: ItemSource, message: WorkspaceEditor.Message },
   GotSearchMailMessage: { message: SearchMail.Message },
@@ -734,6 +739,7 @@ const selectedEditor = (model: Model) => {
 };
 
 const hasUnsavedEditor = (model: Model) => {
+  if (model.page === "decisions") return Decisions.dirty(model.decisions);
   const editor = selectedEditor(model);
   if (!editor) return false;
   switch (model.embeddedDetail?.kind) {
@@ -880,6 +886,8 @@ const toLinksMessage = (message: Links.Message) =>
   Message.GotLinksMessage({ message });
 const toSearchMessage = (message: typeof Search.Message.Type) =>
   Message.GotSearchMessage({ message });
+const toDecisionsMessage = (message: Decisions.Message) =>
+  Message.GotDecisionsMessage({ message });
 const toSearchMailMessage = (message: SearchMail.Message) =>
   Message.GotSearchMailMessage({ message });
 const sameSearchFilters = Schema.toEquivalence(SearchFilters);
@@ -1166,6 +1174,16 @@ const foldDependencies = Update.foldChild({
   read: (model: Model) => Option.fromNullishOr(model.dependencies),
   write: (model, dependencies) => ({ ...model, dependencies }),
   toParentMessage: toDependenciesMessage,
+  foldOutMessage: () => (model) => expireReplicaSession(model),
+});
+const foldDecisions = Update.foldChild({
+  update: Decisions.update,
+  read: (model: Model) =>
+    isOwner(model) && model.page === "decisions"
+      ? Option.some(model.decisions)
+      : Option.none(),
+  write: (model, decisions) => ({ ...model, decisions }),
+  toParentMessage: toDecisionsMessage,
   foldOutMessage: () => (model) => expireReplicaSession(model),
 });
 const foldSearch = Update.foldChild({
@@ -2306,6 +2324,26 @@ const subscriptions = routeSubscriptions<Model, Message>((entry) => ({
           : Stream.empty,
     },
   ),
+  decisionUpdates: entry(
+    { active: Schema.Boolean, waiting: Schema.Boolean },
+    {
+      modelToDependencies: (model) => ({
+        active: model.page === "decisions" && isOwner(model),
+        waiting: !!model.decisions.data?.planning.some(
+          (job) => job.status !== "failed",
+        ),
+      }),
+      dependenciesToStream: ({ active, waiting }) =>
+        active
+          ? Stream.fromSchedule(
+              Schedule.spaced(waiting ? "5 seconds" : "30 seconds"),
+            ).pipe(
+              Stream.filter(() => document.visibilityState === "visible"),
+              Stream.map(() => toDecisionsMessage(Decisions.Message.Poll())),
+            )
+          : Stream.empty,
+    },
+  ),
   itemVersions: entry(
     { active: Schema.Boolean },
     {
@@ -2982,6 +3020,14 @@ const loadPage = (
       };
   }
   if (model.itemRoute || model.scopedItem) return { model };
+  if (model.decisionsRoute)
+    return foldDecisions(
+      model,
+      Decisions.Message.Opened({
+        accountId: model.account.id,
+        route: model.decisionsRoute,
+      }),
+    );
   if (model.savedRoute)
     return model.savedRoute.personal
       ? Update.combine(model, [
@@ -3133,6 +3179,7 @@ const init = (url: URL): Update.Return<Model, Message> => {
     vaultAutoLock: "navigation",
     inbox: Inbox.initial,
     search: Search.init(),
+    decisions: Decisions.initial,
     embeddedDetail: null,
     workspaceEditors: {},
     workspaceItem: null,
@@ -3613,6 +3660,8 @@ const update = (
         embeddedDetail: null,
         workspaceEditors: {},
         searchSelection: model.searchSelection,
+        decisionsRoute: model.decisionsRoute,
+        decisions: Decisions.initial,
         taskSelection: model.taskSelection,
         fileSelection: model.fileSelection,
         collectionLocation: model.collectionLocation,
@@ -4715,6 +4764,27 @@ const update = (
         ]);
       return foldDependencies(model, message);
     },
+    GotDecisionsMessage: ({ message }) => {
+      if (model.page !== "decisions" || !isOwner(model)) return { model };
+      if (
+        Decisions.discardsDraft(model.decisions, message) &&
+        !confirmLeaveEditor()
+      )
+        return { model };
+      const result = foldDecisions(model, message);
+      const next = result.model.decisions;
+      if (!next.data || model.decisions === next) return result;
+      const route = Decisions.location(next);
+      const href = decisionsHref(route);
+      if (
+        model.decisionsRoute &&
+        href !== decisionsHref(model.decisionsRoute)
+      ) {
+        history.replaceState(history.state, "", href);
+        return { ...result, model: { ...result.model, decisionsRoute: route } };
+      }
+      return result;
+    },
     GotSearchMessage: ({ message }) => {
       if (!showsSearchCollection(model)) return { model };
       if (
@@ -5622,6 +5692,7 @@ const pageHeading = (model: Model) => {
     ? itemLabel(model.itemRoute.kind)
     : {
         search: "Search",
+        decisions: "Decisions",
         links: "Links",
         mail: "Mail",
         chat: "Chat",
@@ -5633,7 +5704,7 @@ const pageHeading = (model: Model) => {
         settings: "Settings",
         components: "Components",
       }[page];
-  return { page, title };
+  return { page: page === "decisions" ? ("search" as const) : page, title };
 };
 
 const appTitle = (model: Model) => {
@@ -5672,7 +5743,7 @@ const workspaceView = (
       placement === switcherPlacement ? render() : null;
   const screenSwitcher = placeSwitcher(() =>
     AppNavigation.screenSwitcherView(
-      model.page,
+      model.page === "decisions" ? "search" : model.page,
       model.navigation.switcherOpen,
       isOwner(model),
       canReadMail(model),
@@ -5812,6 +5883,23 @@ const workspaceView = (
             ? savedViewStatus(model, h)
             : {
                 search: browse,
+                decisions: () =>
+                  isOwner(model)
+                    ? renderSection(h, {
+                        slotId: "decisions",
+                        view: decisionsView,
+                        model: model.decisions,
+                        slots: {
+                          screenSwitcher: screenSwitcher(switcherPlacement),
+                        },
+                        viewInputs: (slots) => ({
+                          screenSwitcher: placeSwitcher(
+                            () => slots.screenSwitcher,
+                          ),
+                        }),
+                        toParentMessage: toDecisionsMessage,
+                      })
+                    : null,
                 links:
                   browseType === "links"
                     ? browse

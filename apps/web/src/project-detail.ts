@@ -4,6 +4,7 @@ import type { View } from "effect/ui";
 import { applyAttributes } from "@orumai/ui/view-attributes";
 import {
   chatIconPaths,
+  circleCheckIconPaths,
   Dialog,
   editIconPaths,
   alert,
@@ -41,6 +42,7 @@ import {
   repositoryUrlLimit,
 } from "./task-projects-contract.ts";
 import * as Projects from "./task-projects.ts";
+import { decisionsHref } from "./decisions-route.ts";
 import { taskProjectPath, taskTitleLimit } from "./tasks-contract.ts";
 import {
   type Message,
@@ -350,6 +352,20 @@ export const projectDetail = (
                   label: "View project tasks",
                   iconPaths: taskIconPaths,
                   href: viewTasksHref,
+                },
+                h,
+              ),
+            chat &&
+              ToolbarAction(
+                {
+                  key: "project-decisions",
+                  label: "Decisions",
+                  iconPaths: circleCheckIconPaths,
+                  href: decisionsHref({
+                    tab: "needs",
+                    projectIds: [id],
+                    id: null,
+                  }),
                 },
                 h,
               ),

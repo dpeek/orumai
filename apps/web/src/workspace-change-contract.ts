@@ -14,6 +14,7 @@ import {
   taskDependenciesChanged,
 } from "./item-relations-contract.ts";
 import { projectChatQueued } from "./project-chat-contract.ts";
+import { planningQueued } from "./decisions-contract.ts";
 import type {
   personalViewsChanged,
   viewsChanged,
@@ -46,7 +47,9 @@ export const isTaskQueueChange = (change: unknown) =>
   change === taskDependenciesChanged;
 
 export const isRunnerWake = (change: unknown) =>
-  isTaskQueueChange(change) || change === projectChatQueued;
+  isTaskQueueChange(change) ||
+  change === projectChatQueued ||
+  change === planningQueued;
 
 export type ItemChange =
   | typeof itemSourcesChanged
@@ -66,6 +69,7 @@ export type ItemChange =
 export type WorkspaceChange =
   | ItemChange
   | typeof projectChatQueued
+  | typeof planningQueued
   | typeof inboxChanged
   | typeof mailboxAccessChanged
   | typeof chatHistoryInvalidated

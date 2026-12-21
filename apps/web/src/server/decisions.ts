@@ -1,0 +1,136 @@
+import type { D1Database } from "@cloudflare/workers-types";
+import { taskRunnerScope } from "@orumai/core/cli-auth";
+import { ByteSize, Effect, Layer, Schema } from "effect";
+import { HttpRouter, HttpServerRequest, HttpServerResponse } from "effect/http";
+import type { WorkerEnv } from "../../../../alchemy.run.ts";
+import {
+  DecisionCommand,
+  DecisionsSnapshot,
+  PlanningClaim,
+  PlanningResult,
+  decisionsApi,
+  planningClaimApi,
+  planningResultApi,
+} from "../decisions-contract.ts";
+import { itemsAccountHeader } from "../item-sync-contract.ts";
+import { jsonError, privateHeaders } from "./api-response.ts";
+import { ownerId, type authHttp } from "./auth.ts";
+import {
+  insufficientCliScopeResponse,
+  invalidTokenResponse,
+  requireCliScope,
+} from "./cli-tokens.ts";
+import { applyDecision, readDecisions } from "./decisions-store.ts";
+import { claimPlanning, finishPlanning } from "./planning-jobs.ts";
+import { requireWorkspaceActor } from "./workspace-access.ts";
+
+const readBody = <A>(schema: Schema.Decoder<A>) =>
+  HttpServerRequest.schemaBodyJson(schema).pipe(
+    Effect.provideService(
+      HttpServerRequest.MaxBodySize,
+      ByteSize.kibibytes(192),
+    ),
+    Effect.option,
+  );
+const noContent = () =>
+  HttpServerResponse.empty({ status: 204, headers: privateHeaders });
+
+export function decisionRoutes(
+  http: ReturnType<typeof authHttp>,
+  {
+    DB: db,
+    FILE_UPLOADS: files,
+  }: { DB: D1Database } & Pick<WorkerEnv, "FILE_UPLOADS">,
+  wake: () => void,
+) {
+  const snapshot = (write: boolean) =>
+    Effect.gen(function* () {
+      const actor = yield* requireWorkspaceActor;
+      const request = yield* HttpServerRequest.HttpServerRequest;
+      if (
+        actor.accountId !== ownerId ||
+        request.headers[itemsAccountHeader] !== ownerId
+      )
+        return yield* jsonError(403, "Decisions require the owner account.");
+      if (write) {
+        const input = yield* readBody(DecisionCommand);
+        if (input._tag === "None")
+          return yield* jsonError(400, "Invalid decision request.");
+        const result = yield* Effect.tryPromise(() =>
+          applyDecision(db, actor, input.value),
+        );
+        if (result === "conflict")
+          return yield* jsonError(
+            409,
+            "The plan changed or a request is already in progress. Refresh and try again.",
+          );
+        if (result === "queued") wake();
+      }
+      const data = yield* Effect.tryPromise(() => readDecisions(db, actor));
+      return yield* HttpServerResponse.schemaJson(DecisionsSnapshot)(data, {
+        headers: privateHeaders,
+      });
+    }).pipe(
+      Effect.catchTags({
+        AuthenticationRequired: () => jsonError(401, "Sign in required."),
+        WorkspaceAccountMismatch: () =>
+          jsonError(403, "The active account changed."),
+      }),
+    );
+
+  const claim = Effect.gen(function* () {
+    const token = yield* requireCliScope(taskRunnerScope);
+    const result = yield* Effect.tryPromise(() =>
+      claimPlanning(db, files, token.id),
+    );
+    return result
+      ? yield* HttpServerResponse.schemaJson(PlanningClaim)(result, {
+          headers: privateHeaders,
+        })
+      : noContent();
+  });
+  const complete = Effect.gen(function* () {
+    const token = yield* requireCliScope(taskRunnerScope);
+    const input = yield* readBody(PlanningResult);
+    if (input._tag === "None")
+      return yield* jsonError(400, "Invalid planning result.");
+    const saved = yield* Effect.tryPromise(() =>
+      finishPlanning(db, token.id, input.value),
+    );
+    return saved
+      ? noContent()
+      : yield* jsonError(409, "Planning lease unavailable.");
+  });
+  const runnerErrors = {
+    InvalidCliToken: invalidTokenResponse,
+    InsufficientCliScope: insufficientCliScopeResponse,
+  };
+  const write = http
+    .protect(snapshot(true))
+    .pipe(
+      Effect.catchTag("HookDenied", () =>
+        jsonError(403, "Request not allowed."),
+      ),
+    );
+  const handle = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+    effect.pipe(
+      Effect.catch(() =>
+        jsonError(503, "Decisions are unavailable. Try again."),
+      ),
+      Effect.withTracerEnabled(false),
+    );
+  return Layer.mergeAll(
+    HttpRouter.add("GET", decisionsApi, handle(snapshot(false))),
+    HttpRouter.add("POST", decisionsApi, handle(write)),
+    HttpRouter.add(
+      "POST",
+      planningClaimApi,
+      handle(claim.pipe(Effect.catchTags(runnerErrors))),
+    ),
+    HttpRouter.add(
+      "POST",
+      planningResultApi,
+      handle(complete.pipe(Effect.catchTags(runnerErrors))),
+    ),
+  );
+}

@@ -1,0 +1,163 @@
+import type { D1Database, R2Bucket } from "@cloudflare/workers-types";
+import { taskRunnerScope } from "@orumai/core/cli-auth";
+import { instanceOwnerId } from "../auth-contract.ts";
+import {
+  planningLeaseMs,
+  type PlanningClaim,
+  type PlanningResult,
+} from "../decisions-contract.ts";
+import {
+  expirePlanningJobs,
+  insertDecision,
+  ownsPlanningProject,
+  readDecisions,
+} from "./decisions-store.ts";
+import { planningContext } from "./planning-context.ts";
+
+// ?1 is the owner, ?2 is the authenticated CLI token and ?3 is now.
+// Recheck even after loading linked documents or waiting for a Codex turn.
+const authorized = `EXISTS (
+  SELECT 1 FROM cli_tokens token JOIN json_each(token.scopes) scope
+  WHERE token.owner_id = ?1 AND token.id = ?2 AND scope.value = '${taskRunnerScope}'
+    AND (token.expires_at IS NULL OR token.expires_at > ?3)
+) AND ${ownsPlanningProject("j.project_id")}`;
+const available = `${authorized}
+  AND EXISTS (SELECT 1 FROM task_projects src WHERE src.id = j.project_id
+    AND src.repository_url = j.repository_url AND src.base_branch = j.base_branch)
+  AND EXISTS (SELECT 1 FROM planning_goals g WHERE g.id = j.goal_id
+    AND g.project_id = j.project_id AND g.revision = j.goal_revision)
+  AND (j.decision_id IS NULL OR EXISTS (SELECT 1 FROM decisions d
+    WHERE d.id = j.decision_id AND d.goal_id = j.goal_id AND d.revision = j.decision_revision))`;
+const leased = `j.request_id = ?4 AND j.lease_id = ?5 AND j.lease_token_id = ?2
+  AND j.status = 'active' AND j.lease_until > ?3 AND ${available}`;
+
+export async function claimPlanning(
+  db: D1Database,
+  files: R2Bucket,
+  tokenId: string,
+): Promise<PlanningClaim | null> {
+  const leaseId = crypto.randomUUID();
+  const now = Date.now();
+  const [, claimed] = await db.batch<{
+    requestId: string;
+    goalId: string;
+    decisionId: string | null;
+  }>([
+    expirePlanningJobs(db, now),
+    db
+      .prepare(
+        `UPDATE planning_jobs SET status = 'active', lease_id = ?4, lease_token_id = ?2, lease_until = ?5
+        WHERE request_id = (SELECT j.request_id FROM planning_jobs j
+          WHERE j.status = 'queued' AND ${available}
+          AND NOT EXISTS (SELECT 1 FROM planning_jobs active
+            WHERE active.project_id = j.project_id AND active.status = 'active')
+          ORDER BY j.created_at, j.rowid LIMIT 1)
+        RETURNING request_id AS requestId, goal_id AS goalId, decision_id AS decisionId`,
+      )
+      .bind(instanceOwnerId, tokenId, now, leaseId, now + planningLeaseMs),
+  ]);
+  const job = claimed!.results[0];
+  if (!job) return null;
+  const { requestId, goalId, decisionId } = job;
+  try {
+    const { goals, projects, decisions } = await readDecisions(db, { goalId });
+    const [project] = projects,
+      [goal] = goals;
+    if (!project || !goal) return null;
+    const context = await planningContext(
+      db,
+      files,
+      instanceOwnerId,
+      project.id,
+      goal.taskIds,
+    );
+    const valid = await db
+      .prepare(`SELECT 1 FROM planning_jobs j WHERE ${leased}`)
+      .bind(instanceOwnerId, tokenId, Date.now(), requestId, leaseId)
+      .first();
+    return valid
+      ? { requestId, leaseId, project, goal, decisionId, decisions, ...context }
+      : null;
+  } catch (error) {
+    await finishPlanning(db, tokenId, {
+      requestId,
+      leaseId,
+      outcome: "failed",
+      error: "Could not load planning context. Try again.",
+    });
+    throw error;
+  }
+}
+
+export async function finishPlanning(
+  db: D1Database,
+  tokenId: string,
+  input: PlanningResult,
+) {
+  const { requestId, leaseId, outcome } = input;
+  const now = Date.now();
+  const args = [instanceOwnerId, tokenId, now, requestId, leaseId] as const;
+  const kind =
+    outcome === "failed"
+      ? "1"
+      : input.proposal
+        ? "j.decision_id IS NULL"
+        : "j.decision_id IS NOT NULL";
+  const writes = [
+    db
+      .prepare(
+        `UPDATE planning_jobs AS j SET status = ?6, error = ?7, lease_until = NULL
+         WHERE ${leased} AND ${kind}`,
+      )
+      .bind(...args, outcome, outcome === "failed" ? input.error : null),
+  ];
+
+  // A lost response can lead to concurrent redelivery. Compare the persisted
+  // result in the same transaction, after advancing any decision revision.
+  const receipt = (match: string, ...values: string[]) =>
+    db
+      .prepare(
+        `SELECT 1 FROM planning_jobs j
+          WHERE j.request_id = ?4 AND j.lease_id = ?5 AND j.lease_token_id = ?2
+            AND j.status = ?6 AND ${kind} AND ${authorized} AND ${match}`,
+      )
+      .bind(...args, outcome, ...values);
+
+  if (outcome === "failed") {
+    writes.push(receipt("j.error = ?", input.error));
+  } else if (input.proposal) {
+    writes.push(
+      insertDecision(db, requestId, input.proposal, now, {
+        commit: input.commit,
+      }),
+      receipt(
+        `EXISTS (SELECT 1 FROM decisions WHERE id = j.request_id AND proposal = ? AND commit_sha = ?)`,
+        JSON.stringify(input.proposal),
+        input.commit,
+      ),
+    );
+  } else {
+    const payload = JSON.stringify({ text: input.reply, commit: input.commit });
+    writes.push(
+      db
+        .prepare(
+          `INSERT INTO planning_history (request_id, project_id, decision_id, action, payload, at)
+           SELECT lease_id, project_id, decision_id, 'reply', ?1, ?2 FROM planning_jobs
+           WHERE request_id = ?3 AND changes() = 1`,
+        )
+        .bind(payload, now, requestId),
+      db
+        .prepare(
+          `UPDATE decisions SET revision = ?, updated_at = ?
+           WHERE id = (SELECT decision_id FROM planning_jobs WHERE request_id = ?) AND changes() = 1`,
+        )
+        .bind(crypto.randomUUID(), now, requestId),
+      receipt(
+        `EXISTS (SELECT 1 FROM planning_history WHERE request_id = j.lease_id AND action = 'reply' AND payload = ?)`,
+        payload,
+      ),
+    );
+  }
+  const result = await db.batch(writes);
+  return result.at(-1)!.results.length === 1;
+}

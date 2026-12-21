@@ -11,7 +11,7 @@ bun install
 bun run dev
 ```
 
-Open `http://localhost:1337/app` and sign in with `owner@orumai.test` and `orumai-local-dev-fixture-owner-password-v01`. The root `dev` command starts the local Cloudflare Worker and Vite together and watches both for changes. The first run applies migrations and seeds a small fictional workspace with Tasks, Calendar, Mail, Contacts, Files, and Links. The task runner starts a separate seeded stage and signs its browser in as the same owner.
+Open `http://localhost:1337/app` and sign in with `owner@orumai.test` and `orumai-local-dev-fixture-owner-password-v01`. The root `dev` command starts the local Cloudflare Worker and Vite together and watches both for changes. The first run applies migrations and seeds a small fictional workspace with Tasks, Decisions, Calendar, Mail, Contacts, Files, and Links. The task runner starts a separate seeded stage and signs its browser in as the same owner.
 
 Ordinary restarts keep local edits. Stop the current server and use `bun run dev --reset` to start a fresh seeded workspace. The previous database stays on disk. For an empty database, use a [named stage](#run-the-full-web-stack-with-an-empty-database). For a production snapshot, use the [explicit restore workflow](#refresh-local-development-data).
 
@@ -58,6 +58,36 @@ a task opens it beside the table. Use the back arrow to return to the overview.
 Choose **Link file** to link an existing document or uploaded file to the project.
 **Link item** searches all supported types. Files appear once under **Files**
 and other explicit links appear under **Related**.
+
+## Decisions
+
+Open **Search → Decisions** (`/app/decisions`) to work across projects.
+Select one or more projects to filter all three views. The browser remembers
+your selection. Opening **Decisions** from a project starts with that project.
+Only the instance owner can use Decisions, for GitHub projects configured
+with a base branch in their private initial workspace.
+
+- **Plan** groups questions and linked tasks under a goal. Add an outcome
+  and choose **Now**, **Next** or **Later**. A brief and one requirement per
+  line are optional. **Add question** lets you write your own choices.
+- **Needs you** shows open questions. Choose an option, write an answer,
+  discuss it with Oru, defer for 24 hours or decline. **Save direction**
+  records the answer without starting a task or authorizing a release.
+- **History** searches past choices and discussions. **Reconsider** reopens
+  a question and preserves earlier answers.
+
+For a local walkthrough, a fresh seeded workspace includes an Atlas question
+about project search. Save a direction and find it in History. The sample
+projects use placeholder repositories, so use a real configured project to
+try **Ask Oru to propose a decision** or **Discuss → Send to Oru**.
+
+Each request waits for a [runner](#run-tagged-tasks-with-codex) with planning
+support. Oru gets a fresh read-only turn with the published base commit, the
+goal, recent decisions for that goal, up to 50 task summaries and excerpts
+from up to four documents linked directly to that project. Filtering the
+inbox never combines project contexts. Review the proposed question or reply
+here. Failed or expired requests can be retried from the goal or decision.
+See the [proposal](doc/decisions.md) for the planned approval and delivery flow.
 
 ## Related items
 

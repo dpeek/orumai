@@ -39,6 +39,8 @@ import {
 import { acceptInvitationPage } from "../account-invitation-contract.ts";
 import { workspaceMembershipRoutes } from "./teams.ts";
 import { projectChatQueued } from "../project-chat-contract.ts";
+import { planningQueued } from "../decisions-contract.ts";
+import { decisionRoutes } from "./decisions.ts";
 import { conversationAccounts, chatRoutes } from "./chat.ts";
 import {
   chatChannelChanged,
@@ -883,6 +885,9 @@ export default {
             limit: (input) => env.ACCOUNT_EMAIL_LIMIT.limit(input),
           }),
           workspaceMembershipRoutes(http, env.DB, notifyItemChange),
+          decisionRoutes(http, env, () =>
+            defer(publishChange(ownerId, planningQueued)),
+          ),
           chatRoutes(
             http,
             env,

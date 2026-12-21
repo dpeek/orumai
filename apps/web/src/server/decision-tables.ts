@@ -1,0 +1,105 @@
+import { sql } from "drizzle-orm";
+import {
+  index,
+  integer,
+  sqliteTable,
+  text,
+  uniqueIndex,
+} from "drizzle-orm/sqlite-core";
+import { taskProjects } from "./task-tables.ts";
+
+// The owning account and its private initial workspace come from the original
+// project, never a workspace copy. No planning rows enter the shared item feed.
+const project = () =>
+  text("project_id")
+    .notNull()
+    .references(() => taskProjects.id, { onDelete: "cascade" });
+const version = () => ({
+  revision: text().notNull(),
+  createdAt: integer("created_at").notNull(),
+  updatedAt: integer("updated_at").notNull(),
+});
+
+export const planningGoals = sqliteTable(
+  "planning_goals",
+  {
+    id: text().primaryKey(),
+    projectId: project(),
+    fields: text().notNull(),
+    ...version(),
+  },
+  (t) => [index("planning_goals_project").on(t.projectId)],
+);
+
+const goal = () =>
+  text("goal_id")
+    .notNull()
+    .references(() => planningGoals.id, { onDelete: "cascade" });
+
+export const decisions = sqliteTable(
+  "decisions",
+  {
+    id: text().primaryKey(),
+    goalId: goal(),
+    proposal: text().notNull(),
+    commit: text("commit_sha"),
+    status: text().notNull(),
+    deferredUntil: integer("deferred_until"),
+    ...version(),
+  },
+  (t) => [index("decisions_goal").on(t.goalId)],
+);
+
+// Keep accepted commands and Oru replies immutable, including superseded
+// answers. The request key doubles as a receipt for lost browser responses.
+export const planningHistory = sqliteTable(
+  "planning_history",
+  {
+    requestId: text("request_id").primaryKey(),
+    projectId: project(),
+    decisionId: text("decision_id"),
+    action: text().notNull(),
+    payload: text().notNull(),
+    at: integer().notNull(),
+  },
+  (t) => [
+    index("planning_history_project").on(t.projectId, t.at),
+    index("planning_history_decision").on(t.decisionId),
+  ],
+);
+
+export const planningJobs = sqliteTable(
+  "planning_jobs",
+  {
+    requestId: text("request_id").primaryKey(),
+    projectId: project(),
+    goalId: goal(),
+    decisionId: text("decision_id").references(() => decisions.id, {
+      onDelete: "cascade",
+    }),
+    createdAt: integer("created_at").notNull(),
+    status: text().notNull(),
+    leaseId: text("lease_id"),
+    leaseTokenId: text("lease_token_id"),
+    leaseUntil: integer("lease_until"),
+    repositoryUrl: text("repository_url").notNull(),
+    baseBranch: text("base_branch").notNull(),
+    goalRevision: text("goal_revision").notNull(),
+    decisionRevision: text("decision_revision"),
+    error: text(),
+  },
+  (t) => [
+    index("planning_jobs_queue").on(t.status, t.createdAt),
+    uniqueIndex("planning_jobs_active")
+      .on(t.projectId)
+      .where(sql`${t.status} = 'active'`),
+    uniqueIndex("planning_jobs_goal")
+      .on(t.goalId)
+      .where(
+        sql`${t.decisionId} IS NULL AND ${t.status} IN ('queued', 'active')`,
+      ),
+    uniqueIndex("planning_jobs_reply")
+      .on(t.decisionId)
+      .where(sql`${t.status} IN ('queued', 'active')`),
+  ],
+);

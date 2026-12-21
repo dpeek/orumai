@@ -1,4 +1,5 @@
 import { expect, it, vi } from "@effect/vitest";
+import { planningQueued } from "../../apps/web/src/decisions-contract.ts";
 import { filesChanged } from "../../apps/web/src/files-contract.ts";
 import {
   itemRelationsChanged,
@@ -79,9 +80,11 @@ it("wakes every project for dependencies and task changes, coalesces active work
     expect(check).toHaveBeenCalledTimes(5);
     peer!.send(tagsChanged);
     await waitForCheck(6);
+    peer!.send(planningQueued);
+    await waitForCheck(7);
 
     peer!.close();
-    await waitForCheck(7);
+    await waitForCheck(8);
     expect(upgrades).toHaveBeenCalledTimes(2);
   } finally {
     shutdown.abort();

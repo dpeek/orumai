@@ -11,6 +11,11 @@ import {
 import { CalendarRoute, calendarRouteFor } from "./calendar-contract.ts";
 import { ChatSelection } from "./chat-contract.ts";
 import { chatRouteFor } from "./chat-route.ts";
+import {
+  decisionsPath,
+  DecisionsRoute,
+  decisionsRouteFor,
+} from "./decisions-route.ts";
 import { FileRoute } from "./files-contract.ts";
 import { fileRouteFor } from "./files-route.ts";
 import { MailRoute, mailRouteFor } from "./inbox-contract.ts";
@@ -38,6 +43,7 @@ import { WorkspaceId } from "./workspaces-contract.ts";
 
 export const Page = Schema.Literals([
   "search",
+  "decisions",
   "links",
   "mail",
   "chat",
@@ -53,6 +59,7 @@ export type Page = typeof Page.Type;
 
 export const WorkspaceRoute = Schema.Struct({
   page: Page,
+  decisionsRoute: Schema.NullOr(DecisionsRoute),
   collectionLocation: Schema.NullOr(CollectionLocation),
   collectionReturn: Schema.NullOr(Schema.String),
   itemRoute: Schema.NullOr(
@@ -86,6 +93,7 @@ const componentsPath = `${workspacePath}/components`;
 
 export const searchRoute: WorkspaceRoute = {
   page: "search",
+  decisionsRoute: null,
   collectionLocation: null,
   collectionReturn: null,
   itemRoute: null,
@@ -110,6 +118,12 @@ export const workspaceRouteFor = (
   fragment?: string,
   search = "",
 ): WorkspaceRoute | null => {
+  if (pathname.replace(/\/$/u, "") === decisionsPath) {
+    const decisionsRoute = decisionsRouteFor(search, fragment);
+    return decisionsRoute
+      ? { ...searchRoute, page: "decisions", decisionsRoute }
+      : null;
+  }
   const route = baseRouteFor(pathname, fragment);
   if (!route) return null;
   const mailboxId = route.mailRoute && mailboxFromSearch(search);
