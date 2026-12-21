@@ -123,6 +123,10 @@ const deferMs = 24 * 60 * 60 * 1000;
 const expired = "Planning timed out. Try again.";
 const changedProject =
   "The project repository or branch changed. Review it before retrying.";
+// A follow-up shares its request ID with the owner's answer. Manually
+// requested plans and explicit retries have their own receipts.
+const answerDraft = `EXISTS (SELECT 1 FROM planning_history origin
+  WHERE origin.request_id = planning_jobs.request_id AND origin.action = 'answer')`;
 
 // The runner uses the same committed goal and discussion as the browser,
 // restricted to its claimed goal. It loads bounded task/file context separately.
@@ -544,13 +548,17 @@ export async function applyDecision(
   const { action, requestId } = cmd;
   const payload = JSON.stringify(cmd);
   const active = activeWorkspaceActor(actor);
+  const draftAfterAnswer =
+    action === "answer" &&
+    cmd.draftTask === true &&
+    automaticPlanningPilot(project);
   const enqueue =
     action === "discuss" ||
     action === "plan" ||
     action === "implement" ||
     action === "retry";
-  // The history insert is the compare-and-swap. All following writes are
-  // conditional on the preceding statement having changed exactly one row.
+  // The history insert is the compare-and-swap. Follow-up writes use either
+  // changes() or this command's new revision to exclude retries and conflicts.
   const accept = (condition: string, ...values: (string | number | null)[]) =>
     db
       .prepare(
@@ -592,6 +600,16 @@ export async function applyDecision(
         )
         .bind(project.id, Number(cmd.enabled), revision),
     );
+    if (!cmd.enabled)
+      writes.push(
+        db
+          .prepare(
+            `UPDATE planning_jobs SET status = 'superseded', lease_until = NULL
+             WHERE changes() = 1 AND project_id = ? AND status IN ('queued','active')
+               AND ${answerDraft}`,
+          )
+          .bind(project.id),
+      );
   } else if (action === "createGoal" || action === "updateGoal") {
     const fields = JSON.stringify(Schema.decodeUnknownSync(GoalFields)(cmd));
     const taskCheck = `NOT EXISTS (
@@ -711,8 +729,62 @@ export async function applyDecision(
           )
           .bind(cmd.decisionId),
       );
+    // A draft includes every saved direction on the goal. Fence old leases
+    // as soon as that set changes, even if the new answer requests no draft.
+    // Unclaimed manual drafts will read the new direction when claimed.
+    if (action === "answer" || action === "reconsider")
+      writes.push(
+        db
+          .prepare(
+            `UPDATE planning_jobs SET status = 'superseded', lease_until = NULL
+             WHERE implementation = 1 AND (status = 'active'
+               OR (status IN ('queued','failed') AND ${answerDraft}))
+               AND goal_id = (SELECT d.goal_id FROM decisions d
+                 WHERE d.id = ?1 AND d.revision = ?2 AND d.implementation IS NULL
+                 ${
+                   action === "reconsider"
+                     ? `AND (SELECT h.action FROM planning_history h
+                   WHERE h.decision_id = d.id AND h.request_id <> ?3
+                   ORDER BY h.rowid DESC LIMIT 1) = 'answer'`
+                     : ""
+                 })`,
+          )
+          .bind(
+            cmd.decisionId,
+            revision,
+            ...(action === "reconsider" ? [requestId] : []),
+          ),
+      );
   }
-  if (enqueue) {
+  // An opted-in answer is itself the receipt for one goal-level draft.
+  // Match its new revision instead of changes(): superseding a prior job
+  // often updates zero rows. A concurrent plan must not roll back the answer.
+  const jobIndex = writes.length;
+  if (draftAfterAnswer) {
+    writes.push(
+      db
+        .prepare(
+          `INSERT INTO planning_jobs (request_id, project_id, goal_id, created_at,
+          status, repository_url, base_branch, goal_revision, implementation)
+         SELECT ?2, g.project_id, g.id, ?3, 'queued', ?4, ?5, g.revision, 1
+         FROM decisions d JOIN planning_goals g ON g.id = d.goal_id
+         JOIN automatic_planning_settings s ON s.project_id = g.project_id
+         WHERE d.id = ?6 AND d.revision = ?7 AND s.enabled = 1
+           AND json_array_length(${linkedTaskIds}) < ${goalTaskLimit}
+           AND NOT EXISTS (SELECT 1 FROM planning_jobs busy WHERE busy.goal_id = g.id
+             AND busy.decision_id IS NULL AND busy.status IN ('queued','active'))`,
+        )
+        .bind(
+          actor.accountId,
+          requestId,
+          now,
+          project.repositoryUrl,
+          project.baseBranch,
+          cmd.decisionId,
+          revision,
+        ),
+    );
+  } else if (enqueue) {
     const [source, id] =
       action === "plan" || action === "implement"
         ? [
@@ -739,6 +811,10 @@ export async function applyDecision(
         ${source} AND changes() = 1`,
         )
         .bind(requestId, now, project.repositoryUrl, project.baseBranch, id),
+    );
+  }
+  if (enqueue || draftAfterAnswer) {
+    writes.push(
       db
         .prepare(
           `UPDATE planning_jobs SET status = 'superseded'
@@ -760,5 +836,7 @@ export async function applyDecision(
   );
   const result = await db.batch(writes);
   if (!result.at(-1)!.results.length) return "conflict";
-  return enqueue && result[1]!.results.length ? "queued" : "saved";
+  return (enqueue || draftAfterAnswer) && result[jobIndex]!.meta.changes === 1
+    ? "queued"
+    : "saved";
 }

@@ -148,6 +148,39 @@ it.effect("keeps a typed answer visible and saves it with a preset", () =>
   }),
 );
 
+it.effect("explains whether saving a direction requests a draft", () =>
+  Effect.gen(function* () {
+    const detail = HtmlLocator.role("region", { name: "Decision details" });
+    const pilot = {
+      ...selected,
+      data: {
+        ...data,
+        automaticPlanning: [
+          { projectId, enabled: true, revision: crypto.randomUUID() },
+        ],
+      },
+    };
+    const answer = {
+      action: "answer" as const,
+      decisionId: id,
+      revision: record.revision,
+      choice: 0,
+      text: "",
+    };
+    const withDraft = yield* routeScene(route, pilot);
+    withDraft.expect(detail).toHaveText(/one read-only turn/);
+    withDraft
+      .click(button("Save direction"))
+      .emitted({ ...answer, draftTask: true });
+    const withoutDraft = yield* routeScene(route, {
+      ...pilot,
+      draftTask: false,
+    });
+    withoutDraft.expect(detail).toHaveText(/No tasks start/);
+    withoutDraft.click(button("Save direction")).emitted(answer);
+  }),
+);
+
 it.effect(
   "prevents duplicate planning requests and exposes retry on a failed request",
   () =>

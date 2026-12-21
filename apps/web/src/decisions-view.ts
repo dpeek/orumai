@@ -45,6 +45,8 @@ import {
   type Model,
   approvalIssue,
   approvedTask,
+  canDraftTaskAfterAnswer,
+  draftTaskAfterAnswer,
   effectiveStatus,
   needsCount,
   proposalLimit,
@@ -148,6 +150,7 @@ const decisionLabel = (data: Data, decision: Decision, now: number) => {
   const status = effectiveStatus(decision, now);
   if (!decision.implementation) return statusLabels[status];
   if (status !== "open") return "Task proposal · " + statusLabels[status];
+  if (approvalIssue(data, decision)) return "Task proposal · Needs revision";
   return decision.implementation.releaseMode === "deploy"
     ? "Task proposal · Deploy"
     : "Task proposal · Branch review";
@@ -922,6 +925,20 @@ const choices = (model: Model, decision: Decision, h: H) => {
           pending,
           (text) => Message.AnswerChanged({ text }),
         ),
+      canDraftTaskAfterAnswer(model) &&
+        Checkbox(h, {
+          key: "draft-task",
+          props: {
+            controlId: "decision-draft-task",
+            label: "Have Oru draft a task for my review",
+            checked: draftTaskAfterAnswer(model),
+            disabled: pending,
+            trailing: false,
+            accent: null,
+          },
+          onEmit: () =>
+            Message.SetDraftTask({ enabled: !draftTaskAfterAnswer(model) }),
+        }),
       h.div.class("decision-actions").children(
         button(h, {
           size: "sm",
@@ -945,7 +962,9 @@ const choices = (model: Model, decision: Decision, h: H) => {
         .children(
           writingNote
             ? "Send or discard your message before deciding."
-            : "Saving direction records your choice. No tasks start.",
+            : draftTaskAfterAnswer(model)
+              ? "Oru will use one read-only turn. A task starts only after you approve it."
+              : "Saving direction records your choice. No tasks start.",
         ),
     );
 };

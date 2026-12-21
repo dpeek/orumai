@@ -83,6 +83,10 @@ your selection. Opening **Decisions** from a project starts with that project.
 Only the instance owner can use Decisions, for GitHub projects configured
 with a base branch in their private initial workspace.
 
+The open inbox updates as Oru finishes a proposal or another tab saves a
+decision. It keeps your selection and unsent text. Returning to the page or
+reconnecting checks for missed updates.
+
 - **Plan** groups questions and linked tasks under a goal. Add an outcome
   and choose **Now**, **Next** or **Later**. A brief and one requirement per
   line are optional. **Add question** lets you write your own choices.
@@ -103,9 +107,19 @@ it starts, even if it fails or finds nothing useful to ask.
 
 Oru prioritizes blockers and can offer one question at a time. Deferring it
 keeps its place. Declining it suppresses the same topic until the supporting
-evidence changes. Answering saves direction without queuing work. **Pause
-automatic planning for Orumai** also discards an in-flight result. You can
-still ask Oru directly while paused or after the daily turn.
+evidence changes.
+
+When planning is enabled, **Save direction** also requests a task draft
+by default. Clear **Have Oru draft a task for my review** to save just the
+answer. Each requested draft uses a separate read-only turn, independent of
+the daily idle check. Oru uses the saved answers and requirements for that
+goal. The proposal arrives in **Needs you** for your approval. Saving a
+direction cannot create, assign or release a task.
+
+**Pause automatic planning for Orumai** discards pending automatic results,
+including drafts requested with a direction. You can still ask Oru directly
+while paused or after the daily turn. If another question is already being
+planned for the goal, you can request a task from History when it finishes.
 
 ### From a goal to one task
 

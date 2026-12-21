@@ -14,7 +14,7 @@ import {
   taskDependenciesChanged,
 } from "./item-relations-contract.ts";
 import { projectChatQueued } from "./project-chat-contract.ts";
-import { planningQueued } from "./decisions-contract.ts";
+import { type decisionsChanged, planningQueued } from "./decisions-contract.ts";
 import type {
   personalViewsChanged,
   viewsChanged,
@@ -70,6 +70,7 @@ export type WorkspaceChange =
   | ItemChange
   | typeof projectChatQueued
   | typeof planningQueued
+  | typeof decisionsChanged
   | typeof inboxChanged
   | typeof mailboxAccessChanged
   | typeof chatHistoryInvalidated

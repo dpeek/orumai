@@ -88,6 +88,7 @@ import {
 import { calendarReplica } from "./calendar-replica.ts";
 import { Chat, Events as ChatEvents } from "./chat.ts";
 import * as Decisions from "./decisions.ts";
+import { decisionsChanged } from "./decisions-contract.ts";
 import { decisionsHref } from "./decisions-route.ts";
 import { view as decisionsView } from "./decisions-view.ts";
 import { chatConversationPath } from "./chat-route.ts";
@@ -2286,6 +2287,8 @@ const subscriptions = routeSubscriptions<Model, Message>((entry) => ({
                         : changedChatChannel(change),
                   });
                 switch (change) {
+                  case decisionsChanged:
+                    return toDecisionsMessage(Decisions.Message.LiveChanged());
                   case "mail-search-changed":
                     return Message.RecheckedMailSearch();
                   case privateMailRelationsChanged:

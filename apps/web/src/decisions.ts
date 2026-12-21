@@ -35,6 +35,7 @@ const editors = {
   goalDraft: Schema.NullOr(GoalDraft),
   proposalDraft: Schema.NullOr(QuestionDraft),
   choice: Schema.NullOr(Schema.Int),
+  draftTask: Schema.NullOr(Schema.Boolean),
   answer: Schema.String,
   discussing: Schema.Boolean,
   note: Schema.String,
@@ -43,6 +44,7 @@ const clean = {
   goalDraft: null,
   proposalDraft: null,
   choice: null,
+  draftTask: null,
   answer: "",
   discussing: false,
   note: "",
@@ -60,6 +62,7 @@ export const Model = Schema.Struct({
   loading: Schema.Boolean,
   pending: Schema.Boolean,
   request: Schema.NullOr(ItemId),
+  refreshQueued: Schema.Boolean,
   attempt: Schema.NullOr(DecisionCommand),
   error: Schema.NullOr(Schema.String),
   notice: Schema.NullOr(Schema.String),
@@ -78,6 +81,7 @@ export const initial: Model = {
   loading: false,
   pending: false,
   request: null,
+  refreshQueued: false,
   attempt: null,
   error: null,
   notice: null,
@@ -90,6 +94,7 @@ export const Message = UiSchema.TaggedEnum({
   Opened: { accountId: Schema.String, route: DecisionsRoute },
   Refresh: {},
   Poll: {},
+  LiveChanged: {},
   Received: { request: ItemId, data: DecisionsSnapshot },
   Failed: { request: ItemId, status: Schema.Int },
   Selected: id,
@@ -99,6 +104,7 @@ export const Message = UiSchema.TaggedEnum({
   AllProjects: {},
   Queried: { query: Schema.String },
   Chose: { choice: Schema.NullOr(Schema.Int) },
+  SetDraftTask: { enabled: Schema.Boolean },
   AnswerChanged: text,
   Answer: {},
   ToggleDiscussion: {},
@@ -149,6 +155,7 @@ const conflictNotice =
   "This item changed. Review the latest version before trying again.";
 const outdatedGoal =
   "This goal changed. Copy your edits and cancel to review the latest version.";
+const refreshError = "Could not refresh decisions. Try again.";
 const order = { now: 0, next: 1, later: 2 };
 export const visibleGoals = (model: Model) =>
   (model.data?.goals ?? [])
@@ -186,15 +193,25 @@ const inbox = (model: Model) => {
 export const needsCount = (model: Model) => inbox(model).length;
 
 export const visibleDecisions = (model: Model) => {
-  if (model.tab === "needs")
-    return inbox(model).sort(
+  const data = model.data;
+  if (!data) return [];
+  if (model.tab === "needs") {
+    // Keep stale offers available for review, behind actionable replacements.
+    const rows = inbox(model);
+    const stale = new Set(
+      rows.filter(
+        (d) => d.implementation && !d.approvedTaskId && approvalIssue(data, d),
+      ),
+    );
+    return rows.sort(
       (a, b) =>
         Number(!!b.approvedTaskId) - Number(!!a.approvedTaskId) ||
+        Number(stale.has(a)) - Number(stale.has(b)) ||
         a.createdAt - b.createdAt,
     );
+  }
+  if (model.tab === "plan") return [];
   const words = model.query.toLowerCase().trim().split(/\s+/u);
-  const data = model.data;
-  if (!data || model.tab === "plan") return [];
   return data.decisions
     .filter((d) => {
       if (!included(model, d.projectId)) return false;
@@ -232,6 +249,34 @@ export const proposalLimit = (goal: Goal) =>
   goal.taskIds.length >= goalTaskLimit
     ? "Unlink a task in Edit goal, then ask Oru for a new proposal."
     : null;
+
+export const canDraftTaskAfterAnswer = (model: Model) => {
+  const { data } = model;
+  const decision = selectedDecision(model);
+  const goal = selectedGoal(model);
+  return !!(
+    data &&
+    decision &&
+    !decision.implementation &&
+    !decision.approvedTaskId &&
+    effectiveStatus(decision, model.now) === "open" &&
+    goal &&
+    goal.projectId === decision.projectId &&
+    !proposalLimit(goal) &&
+    data.automaticPlanning?.some(
+      (setting) => setting.projectId === decision.projectId && setting.enabled,
+    ) &&
+    !data.planning.some(
+      (job) =>
+        job.goalId === goal.id &&
+        !job.decisionId &&
+        !job.implementation &&
+        job.status !== "failed",
+    )
+  );
+};
+export const draftTaskAfterAnswer = (model: Model) =>
+  model.draftTask !== false && canDraftTaskAfterAnswer(model);
 
 // Explain drift before the owner clicks. The Worker checks again when it
 // accepts the approval. Labels and the selected filters confer no authority.
@@ -372,6 +417,7 @@ function request(m: Model, input: DecisionCommand | null = null): Result {
     model: {
       ...m,
       request,
+      refreshQueued: false,
       loading: !command,
       pending: !!command,
       attempt: command ?? m.attempt,
@@ -391,6 +437,7 @@ function received(m: Model, data: DecisionsSnapshot): Model {
     projectIds,
     now: Date.now(),
     request: null,
+    refreshQueued: false,
     loading: false,
     pending: false,
   };
@@ -431,7 +478,7 @@ function received(m: Model, data: DecisionsSnapshot): Model {
       next.tab === "plan" ? visibleGoals(next) : visibleDecisions(next);
     const visible = rows.some((row) => row.id === next.selectedId);
     const creating = m.goalDraft && !m.goalDraft.id;
-    if (m.data && (creating || visible)) {
+    if (m.data && (creating || visible || (!m.selectedId && !rows.length))) {
       const draft = m.goalDraft;
       const taskIds = draft?.taskIds.filter((id) =>
         data.tasks.some((t) => t.id === id && t.projectId === draft.projectId),
@@ -452,7 +499,11 @@ function received(m: Model, data: DecisionsSnapshot): Model {
       return {
         ...next,
         goalDraft: tasksMoved ? { ...draft, taskIds } : draft,
-        error: staleGoal ? outdatedGoal : m.attempt ? m.error : null,
+        error: staleGoal
+          ? outdatedGoal
+          : m.error === refreshError
+            ? null
+            : m.error,
         notice: tasksMoved
           ? "Removed links to tasks that are no longer in this project."
           : (jobEnded || blocked) && m.notice !== conflictNotice
@@ -523,15 +574,29 @@ function received(m: Model, data: DecisionsSnapshot): Model {
     case "retry":
     case "plan":
       return { ...updated, notice: "Request queued for Oru." };
-    default: {
-      const notice =
-        saved.action === "answer"
+    case "answer": {
+      const job =
+        saved.draftTask &&
+        data.planning.find(
+          (job) => job.requestId === saved.requestId && job.implementation,
+        );
+      return {
+        ...selection(updated, null, m.detailOpen),
+        notice: !job
           ? "Direction saved. No task started."
-          : saved.action === "defer"
-            ? "Deferred until tomorrow."
-            : "Decision declined.";
-      return { ...selection(updated, null, m.detailOpen), notice };
+          : job.status === "failed"
+            ? "Direction saved. Oru couldn’t draft a task. Retry from Plan."
+            : "Direction saved. Oru will draft a task for review.",
+      };
     }
+    default:
+      return {
+        ...selection(updated, null, m.detailOpen),
+        notice:
+          saved.action === "defer"
+            ? "Deferred until tomorrow."
+            : "Decision declined.",
+      };
   }
 }
 
@@ -667,13 +732,27 @@ export function update(m: Model, msg: Message): Result {
         detailOpen: !!route.id,
       });
     }
-    case "Received":
-      return { model: msg.request === m.request ? received(m, msg.data) : m };
+    case "LiveChanged":
+      // A change can land after the snapshot was read but before its response
+      // arrives. Queue one fresh read without superseding a save or its receipt.
+      if (!m.accountId || m.refreshQueued) return { model: m };
+      return m.request ? { model: { ...m, refreshQueued: true } } : request(m);
+    case "Received": {
+      if (msg.request !== m.request) return { model: m };
+      const next = received(m, msg.data);
+      return m.refreshQueued ? request(next) : { model: next };
+    }
     case "Failed": {
       if (msg.request !== m.request) return { model: m };
       if (msg.status === 401)
         return { model: initial, outMessage: "SessionExpired" };
-      const next = { ...m, loading: false, pending: false, request: null };
+      const next = {
+        ...m,
+        loading: false,
+        pending: false,
+        request: null,
+        refreshQueued: false,
+      };
       if (msg.status === 403)
         return error(
           { ...initial, accountId: m.accountId },
@@ -682,17 +761,17 @@ export function update(m: Model, msg: Message): Result {
       if (msg.status === 409) {
         return request({ ...next, attempt: null, notice: conflictNotice });
       }
-      if (m.pending && m.attempt?.action === "approve")
-        return error(
-          next,
-          "Could not confirm approval. Refresh to check the result or retry this proposal.",
-        );
-      return error(
+      if (!m.pending && m.refreshQueued) return request(next);
+      if (!m.pending && m.error) return { model: next };
+      const failed = error(
         next,
-        m.pending
-          ? "Could not save. Check your connection and try again."
-          : "Could not refresh decisions. Try again.",
+        !m.pending
+          ? refreshError
+          : m.attempt?.action === "approve"
+            ? "Could not confirm approval. Refresh to check the result or retry this proposal."
+            : "Could not save. Check your connection and try again.",
       );
+      return m.refreshQueued ? request(failed.model) : failed;
     }
   }
   if (m.pending) return { model: m };
@@ -701,8 +780,9 @@ export function update(m: Model, msg: Message): Result {
   const draft = m.goalDraft;
   switch (msg._tag) {
     case "Poll":
-      if (m.attempt || m.error) return { model: m };
-      return m.loading ? { model: m } : request(m);
+      if (m.loading || (!m.data && m.error !== refreshError))
+        return { model: m };
+      return request(m);
     case "Refresh":
       return m.loading ? { model: m } : request({ ...m, error: null });
     case "Switched":
@@ -741,6 +821,10 @@ export function update(m: Model, msg: Message): Result {
       return { model: selection({ ...m, query: msg.query }, null, false) };
     case "Chose":
       return { model: { ...m, choice: msg.choice, error: null } };
+    case "SetDraftTask":
+      return canDraftTaskAfterAnswer(m)
+        ? { model: { ...m, draftTask: msg.enabled } }
+        : { model: m };
     case "AnswerChanged":
       return { model: { ...m, answer: msg.text, error: null } };
     case "NoteChanged":
@@ -789,6 +873,7 @@ export function update(m: Model, msg: Message): Result {
           action: "answer",
           choice: m.choice,
           text: m.answer.trim(),
+          ...(draftTaskAfterAnswer(m) ? { draftTask: true } : {}),
         });
       }
       return request(m, {

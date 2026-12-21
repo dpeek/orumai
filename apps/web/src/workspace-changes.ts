@@ -6,6 +6,7 @@ import {
   chatMembershipsChanged,
   isChatChannelChange,
 } from "./chat-contract.ts";
+import { decisionsChanged } from "./decisions-contract.ts";
 import { filesChanged } from "./files-contract.ts";
 import {
   inboxChanged,
@@ -204,7 +205,10 @@ export const changes = (accountId: string, isOwner: boolean) =>
           });
           const refresh = () => {
             checkMailAccess();
-            if (isOwner) checkDeployment();
+            if (isOwner) {
+              checkDeployment();
+              changed(decisionsChanged);
+            }
             changed(tagsChanged);
             changed(itemSourcesChanged);
             changed(chatMembershipsChanged);
@@ -233,7 +237,10 @@ export const changes = (accountId: string, isOwner: boolean) =>
                 if (watchWorkspace) {
                   checkMailAccess();
                   checkLeases();
-                  if (isOwner) checkDeployment();
+                  if (isOwner) {
+                    checkDeployment();
+                    changed(decisionsChanged);
+                  }
                   changed(tagsChanged);
                   changed(itemSourcesChanged);
                   changed(chatHistoryInvalidated);
@@ -277,6 +284,16 @@ export const changes = (accountId: string, isOwner: boolean) =>
                   return;
                 }
                 if (isOwner && data === tasksChanged) checkDeployment();
+                // Proposal readiness and History also depend on project tasks.
+                // Lease renewals were handled above and never reload Decisions.
+                if (
+                  isOwner &&
+                  (data === decisionsChanged ||
+                    data === tasksChanged ||
+                    data === projectsChanged ||
+                    data === taskDependenciesChanged)
+                )
+                  changed(decisionsChanged);
                 if (
                   isIndexChange(data) ||
                   data === privateMailRelationsChanged ||

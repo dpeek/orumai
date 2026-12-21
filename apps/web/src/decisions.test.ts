@@ -10,6 +10,8 @@ import { workspaceRouteFor } from "./workspace-route.ts";
 import {
   Message as M,
   type Model,
+  canDraftTaskAfterAnswer,
+  draftTaskAfterAnswer,
   initial,
   update,
   dirty,
@@ -145,6 +147,49 @@ it("holds the active question through refresh and scopes Plan without leaking th
   expect(receive(step(draft, M.Poll())).goalDraft).toEqual(draft.goalDraft);
 });
 
+it("coalesces live changes during reads and keeps the current selection and draft", () => {
+  const editing = step(
+    open([first.id]),
+    M.Selected({ id: question.id }),
+    M.Chose({ choice: 0 }),
+    M.AnswerChanged({ text: "Keep direct links" }),
+  );
+  const reading = update(editing, M.LiveChanged());
+  expect(reading.commands).toHaveLength(1);
+  const queued = update(reading.model, M.LiveChanged());
+  expect(queued.commands).toBeUndefined();
+  expect(step(queued.model, M.LiveChanged(), M.Poll())).toBe(queued.model);
+  const fresh = receive(queued.model);
+  expect(fresh.request).toBeTruthy();
+  expect(fresh.request).not.toBe(reading.model.request);
+  const replacement = { ...question, id: uuid(), createdAt: 0 };
+  const synced = receive(fresh, {
+    ...data,
+    decisions: [...data.decisions, replacement],
+  });
+  expect(synced).toMatchObject({
+    request: null,
+    selectedId: question.id,
+    detailOpen: true,
+    choice: 0,
+    answer: "Keep direct links",
+    projectIds: [first.id],
+  });
+  expect(visibleDecisions(synced)).toEqual([replacement, question]);
+});
+
+it("retries a transient refresh failure on the next scheduled reconciliation", () => {
+  const reading = step(open(), M.LiveChanged());
+  const failed = step(
+    reading,
+    M.Failed({ request: reading.request!, status: 0 }),
+  );
+  expect(failed.error).toContain("refresh");
+  const retry = update(failed, M.Poll());
+  expect(retry.commands).toHaveLength(1);
+  expect(receive(retry.model).error).toBeNull();
+});
+
 it("keeps a lost response retry idempotent and advances only after a confirmed answer", () => {
   const refreshing = step(open(), M.Poll());
   const saving = step(
@@ -171,7 +216,10 @@ it("keeps a lost response retry idempotent and advances only after a confirmed a
     saving,
     M.Failed({ request: saving.request!, status: 0 }),
   );
-  const retry = step(failed, M.Answer());
+  const recovered = receive(step(failed, M.Poll()));
+  expect(recovered.attempt).toEqual(saving.attempt);
+  expect(recovered.error).toBe(failed.error);
+  const retry = step(recovered, M.Answer());
   expect(retry.attempt).toEqual(saving.attempt);
   expect(
     step(failed, M.AnswerChanged({ text: "Change the default" }), M.Answer())
@@ -342,6 +390,119 @@ const proposed: DecisionsSnapshot = {
   tasks: [prerequisite],
   decisions: [direction, offer],
 };
+const automaticPlanning = [
+  { projectId: first.id, enabled: true, revision: uuid() },
+];
+const pilot = () => ({ ...open(), data: { ...data, automaticPlanning } });
+const activeJob = {
+  requestId: uuid(),
+  goalId: goal.id,
+  decisionId: null,
+  status: "active" as const,
+  error: null,
+};
+
+it("offers an optional draft only for an eligible direction on an enabled project", () => {
+  const m = pilot();
+  expect(draftTaskAfterAnswer(m)).toBe(true);
+  const optedOut = receive(
+    step(m, M.SetDraftTask({ enabled: false }), M.LiveChanged()),
+    m.data,
+  );
+  expect(canDraftTaskAfterAnswer(optedOut)).toBe(true);
+  expect(draftTaskAfterAnswer(optedOut)).toBe(false);
+  expect(step(optedOut, M.Answer()).attempt).not.toHaveProperty("draftTask");
+  const another = step(optedOut, M.Selected({ id: other.id }));
+  const full = {
+    ...goal,
+    taskIds: Array.from({ length: goalTaskLimit }, uuid),
+  };
+  for (const blocked of [
+    open(),
+    another,
+    { ...m, data: { ...m.data, goals: [full] } },
+    { ...m, data: { ...m.data, planning: [activeJob] } },
+    {
+      ...m,
+      data: {
+        ...m.data,
+        automaticPlanning: [
+          { projectId: first.id, enabled: false, revision: uuid() },
+        ],
+      },
+    },
+  ]) {
+    expect(canDraftTaskAfterAnswer(blocked)).toBe(false);
+    expect(
+      step(blocked, M.SetDraftTask({ enabled: true }), M.Answer()).attempt,
+    ).not.toHaveProperty("draftTask");
+  }
+  expect(
+    draftTaskAfterAnswer(step(another, M.Selected({ id: question.id }))),
+  ).toBe(true);
+  expect(
+    draftTaskAfterAnswer({
+      ...m,
+      data: { ...m.data, planning: [{ ...activeJob, implementation: true }] },
+    }),
+  ).toBe(true);
+});
+
+it("follows a live change racing an answer with a read and reports only the saved draft job", () => {
+  const saving = step(pilot(), M.Answer());
+  expect(saving.attempt).toMatchObject({ action: "answer", draftTask: true });
+  const pending = update(saving, M.LiveChanged());
+  expect(pending.commands).toBeUndefined();
+  expect(pending.model.request).toBe(saving.request);
+  const job = {
+    ...activeJob,
+    requestId: saving.attempt!.requestId,
+    implementation: true,
+  };
+  const answered = { ...data, decisions: [direction], planning: [job] };
+  expect(
+    receive(saving, { ...answered, planning: [{ ...job, requestId: uuid() }] })
+      .notice,
+  ).toContain("No task started");
+  const reading = update(
+    pending.model,
+    M.Received({ request: saving.request!, data: answered }),
+  );
+  expect(reading.model).toMatchObject({
+    pending: false,
+    attempt: null,
+    loading: true,
+  });
+  expect(reading.model.notice).toContain("draft a task for review");
+  expect(reading.commands).toHaveLength(1);
+  const ready = receive(reading.model, proposed);
+  expect(ready).toMatchObject({
+    selectedId: offer.id,
+    request: null,
+    notice: null,
+  });
+  expect(visibleDecisions(ready)).toEqual([offer]);
+});
+
+it("sorts a fresh offer before a stale one without pulling the owner away from a review", () => {
+  const stale = {
+    ...offer,
+    id: uuid(),
+    createdAt: 0,
+    implementation: { ...offer.implementation!, goalRevision: uuid() },
+  };
+  const reviewing = step(
+    { ...open(), data: { ...proposed, decisions: [direction, stale] } },
+    M.OpenDecision({ id: stale.id }),
+    M.LiveChanged(),
+  );
+  const result = receive(reviewing, {
+    ...proposed,
+    decisions: [direction, stale, offer],
+  });
+  expect(visibleDecisions(result)).toEqual([offer, stale]);
+  expect(selectedDecision(result)).toBe(stale);
+});
 const approve = M.Approve({ id: offer.id, revision: offer.revision });
 const review = (snapshot = proposed) =>
   step({ ...open(), data: snapshot }, M.OpenDecision({ id: offer.id }));

@@ -15,6 +15,7 @@ export const planningClaimApi = `${decisionsApi}/runner/claim` as const;
 export const planningResultApi = `${decisionsApi}/runner/result` as const;
 export const automaticPlanningApi = `${decisionsApi}/runner/automatic` as const;
 export const planningQueued = "planning-queued";
+export const decisionsChanged = "decisions.changed";
 export const planningLeaseMs = 8 * 60_000;
 export const planningVersionHeader = "x-orumai-planning-version";
 export const goalTaskLimit = 50;
@@ -240,6 +241,7 @@ export const DecisionCommand = Schema.Union([
   Schema.Struct({
     ...decision,
     action: Schema.Literal("answer"),
+    draftTask: Schema.optionalKey(Schema.Boolean),
     choice: Schema.NullOr(optionIndex),
     text: Schema.String.check(Schema.isMaxLength(4_000)),
   }).check(

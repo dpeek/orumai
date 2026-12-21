@@ -36,6 +36,9 @@ const busyProject = `active_or_ready AS MATERIALIZED (
   SELECT 1 FROM workspace_task_runs r JOIN workspace_tasks t
     ON t.workspace_id = r.workspace_id AND t.item_id = r.task_id
   WHERE r.workspace_id = (${initialWorkspace}) AND t.project_id = ?2 AND r.expires_at > ?4
+  UNION ALL
+  SELECT 1 FROM planning_jobs j WHERE j.project_id = ?2 AND j.implementation = 1
+    AND (j.status = 'queued' OR (j.status = 'active' AND j.lease_until > ?4))
   LIMIT 1
 )`;
 const idle = `NOT EXISTS (SELECT 1 FROM active_or_ready) AND NOT ${outstandingAutomaticDecision("?2")}`;

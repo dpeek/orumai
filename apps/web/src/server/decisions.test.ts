@@ -143,22 +143,12 @@ async function fixture(sqlite: Database, pilot = false) {
   };
 }
 
-async function proposeImplementation(
-  f: Awaited<ReturnType<typeof fixture>>,
-  g: { id: string; revision: string },
+function draftResult(
+  { requestId, leaseId }: PlanningClaim,
   prerequisiteIds: string[] = [],
   releaseMode: "review" | "deploy" = "review",
 ) {
-  const requestId = id();
-  const queued = await f.snapshot({
-    action: "implement",
-    requestId,
-    goalId: g.id,
-    revision: g.revision,
-  });
-  expect(queued.planning).toMatchObject([{ implementation: true, requestId }]);
-  const { leaseId } = await f.claim();
-  const result = await f.post(planningResultApi, {
+  return {
     requestId,
     leaseId,
     outcome: "completed",
@@ -178,7 +168,27 @@ async function proposeImplementation(
       rationale: "The owner requested this in a private discussion.",
       sources: [],
     },
+  };
+}
+
+async function proposeImplementation(
+  f: Awaited<ReturnType<typeof fixture>>,
+  g: { id: string; revision: string },
+  prerequisiteIds: string[] = [],
+  releaseMode: "review" | "deploy" = "review",
+) {
+  const requestId = id();
+  const queued = await f.snapshot({
+    action: "implement",
+    requestId,
+    goalId: g.id,
+    revision: g.revision,
   });
+  expect(queued.planning).toMatchObject([{ implementation: true, requestId }]);
+  const result = await f.post(
+    planningResultApi,
+    draftResult(await f.claim(), prerequisiteIds, releaseMode),
+  );
   expect(result.status).toBe(204);
   const offer = (await f.snapshot()).decisions.find((d) => d.id === requestId)!;
   return {
@@ -1327,6 +1337,16 @@ async function automaticFixture(db: Database) {
     );
     expect(result.status).toBe("updated");
   };
+  const question = async (goalId: string) => {
+    const requestId = id();
+    const state = await f.snapshot({
+      ...proposal,
+      action: "propose",
+      requestId,
+      goalId,
+    });
+    return state.decisions.find((d) => d.id === requestId)!;
+  };
   const manual = async (g: { id: string; revision: string }) => {
     const requestId = id();
     await f.snapshot({
@@ -1361,9 +1381,225 @@ async function automaticFixture(db: Database) {
     finish,
     task,
     edit,
+    question,
     manual,
   };
 }
+
+const draftAnswer = (d: { id: string; revision: string }) => ({
+  action: "answer",
+  requestId: id(),
+  decisionId: d.id,
+  revision: d.revision,
+  choice: 0,
+  text: "Check the current behavior first.",
+  draftTask: true,
+});
+
+it("saves a direction and requests one reviewable draft atomically across retries", async () => {
+  using db = new Database(":memory:");
+  const f = await automaticFixture(db);
+  const g = (await f.snapshot(f.create)).goals[0]!;
+  await f.toggle(true);
+  const turn = await f.decode(await f.start());
+  expect((await f.finish(turn, turn.subjects[0])).status).toBe(204);
+  const answer = draftAnswer((await f.snapshot()).decisions[0]!);
+  db.run(`CREATE TRIGGER reject_draft BEFORE INSERT ON planning_jobs
+    BEGIN SELECT RAISE(ABORT, 'queue unavailable'); END`);
+  expect((await f.browser(answer)).status).toBe(503);
+  db.run("DROP TRIGGER reject_draft");
+  expect((await f.snapshot()).decisions).toMatchObject([
+    { status: "open", events: [] },
+  ]);
+  await Promise.all([f.snapshot(answer), f.snapshot(answer)]);
+  expect((await f.browser({ ...answer, requestId: id() })).status).toBe(409);
+  const saved = await f.snapshot();
+  expect(saved.planning).toMatchObject([
+    { goalId: g.id, decisionId: null, implementation: true, status: "queued" },
+  ]);
+  expect((await f.post(planningClaimApi, {}, undefined, "1")).status).toBe(204);
+  const draft = await f.claim();
+  expect(draft).toMatchObject({
+    implementation: true,
+    decisionId: null,
+    decisions: [
+      {
+        id: answer.decisionId,
+        status: "answered",
+        events: [{ kind: "answer", choice: answer.choice, text: answer.text }],
+      },
+    ],
+  });
+  const result = draftResult(draft);
+  for (let i = 0; i < 2; i++)
+    expect((await f.post(planningResultApi, result)).status).toBe(204);
+  const replay = await f.snapshot(answer);
+  expect(replay.planning).toEqual([]);
+  expect(replay.decisions.filter((d) => d.implementation)).toMatchObject([
+    {
+      status: "open",
+      implementation: {
+        directions: [
+          { id: answer.decisionId, revision: saved.decisions[0]!.revision },
+        ],
+        goalRevision: g.revision,
+      },
+    },
+  ]);
+  expect(replay.tasks).toEqual([]);
+  expect(db.query("SELECT * FROM task_approvals").all()).toEqual([]);
+  expect(
+    db.query("SELECT day FROM automatic_planning_turns").all(),
+  ).toHaveLength(1);
+});
+
+it("requires an enabled pilot and explicit draft request without displacing a manual question", async () => {
+  using db = new Database(":memory:");
+  const f = await automaticFixture(db);
+  const g = (await f.snapshot(f.create)).goals[0]!;
+  const ask = async () => draftAnswer(await f.question(g.id));
+  await f.toggle(true);
+  for (const action of ["defer", "decline"]) {
+    const { requestId, decisionId, revision } = await ask();
+    const state = await f.snapshot({ action, requestId, decisionId, revision });
+    expect(state.planning).toEqual([]);
+  }
+  for (const draftTask of [undefined, false]) {
+    const state = await f.snapshot({ ...(await ask()), draftTask });
+    expect(state.planning).toEqual([]);
+  }
+  const other = id();
+  await f.snapshot({ ...f.create, projectId: f.other, requestId: other });
+  const elsewhere = await f.snapshot(draftAnswer(await f.question(other)));
+  expect(elsewhere.planning).toEqual([]);
+  await f.toggle(false);
+  const paused = await f.snapshot(await ask());
+  expect(paused.planning).toEqual([]);
+  await f.toggle(true);
+  const requestId = id();
+  await f.snapshot({
+    action: "plan",
+    requestId,
+    goalId: g.id,
+    revision: g.revision,
+  });
+  const answer = await ask();
+  const saved = await f.snapshot(answer);
+  expect(saved.decisions.find((d) => d.id === answer.decisionId)?.status).toBe(
+    "answered",
+  );
+  expect(saved.planning).toMatchObject([{ requestId, status: "queued" }]);
+  expect((await f.claim()).implementation).toBeUndefined();
+});
+
+it("retries a failed draft once without repeating the answer", async () => {
+  using db = new Database(":memory:");
+  const f = await automaticFixture(db);
+  await f.snapshot(f.create);
+  await f.toggle(true);
+  const answer = draftAnswer(await f.question(f.create.requestId));
+  await f.snapshot(answer);
+  expect((await f.check()).status).toBe(204);
+  const { requestId, leaseId } = await f.claim();
+  expect((await f.start()).status).toBe(204);
+  const failed = await f.post(planningResultApi, {
+    requestId,
+    leaseId,
+    outcome: "failed",
+    error: "Try again.",
+  });
+  expect(failed.status).toBe(204);
+  expect((await f.check()).status).toBe(200);
+  expect((await f.snapshot(answer)).planning).toMatchObject([
+    { status: "failed", requestId, implementation: true },
+  ]);
+  const retry = { action: "retry", jobId: requestId, requestId: id() };
+  await Promise.all([f.snapshot(retry), f.snapshot(retry)]);
+  const turn = await f.claim();
+  expect(turn).toMatchObject({
+    requestId: retry.requestId,
+    implementation: true,
+    decisions: [{ events: [{ kind: "answer" }] }],
+  });
+  expect((await f.post(planningResultApi, draftResult(turn))).status).toBe(204);
+  expect((await f.snapshot(retry)).planning).toEqual([]);
+});
+
+it("keeps an explicit queued draft when saving direction without a follow-up", async () => {
+  using db = new Database(":memory:");
+  const f = await automaticFixture(db);
+  const g = (await f.snapshot(f.create)).goals[0]!;
+  await f.toggle(true);
+  const requestId = id();
+  await f.snapshot({
+    action: "implement",
+    requestId,
+    goalId: g.id,
+    revision: g.revision,
+  });
+  const answer = { ...draftAnswer(await f.question(g.id)), draftTask: false };
+  await f.snapshot(answer);
+  expect((await f.toggle(false)).planning).toMatchObject([
+    { requestId, status: "queued" },
+  ]);
+  expect(await f.claim()).toMatchObject({
+    requestId,
+    implementation: true,
+    decisions: [{ id: answer.decisionId, status: "answered" }],
+  });
+});
+
+it("replaces obsolete drafts on another answer and revokes them on reconsideration", async () => {
+  using db = new Database(":memory:");
+  const f = await automaticFixture(db);
+  const g = (await f.snapshot(f.create)).goals[0]!;
+  await f.toggle(true);
+  const first = draftAnswer(await f.question(g.id));
+  const saved = (await f.snapshot(first)).decisions[0]!;
+  const stale = await f.claim();
+  await f.snapshot(draftAnswer(await f.question(g.id)));
+  expect((await f.post(planningResultApi, draftResult(stale))).status).toBe(
+    409,
+  );
+  const replacement = await f.claim();
+  expect(
+    replacement.decisions.filter((d) => d.status === "answered"),
+  ).toHaveLength(2);
+  expect((await f.snapshot(first)).planning).toMatchObject([
+    { requestId: replacement.requestId, status: "active" },
+  ]);
+  const reopened = await f.snapshot({
+    action: "reconsider",
+    requestId: id(),
+    decisionId: saved.id,
+    revision: saved.revision,
+  });
+  expect(reopened.planning).toEqual([]);
+  expect(
+    (await f.post(planningResultApi, draftResult(replacement))).status,
+  ).toBe(409);
+});
+
+it("cancels active and queued answer drafts on pause without resurrecting them on resume", async () => {
+  using db = new Database(":memory:");
+  const f = await automaticFixture(db);
+  await f.snapshot(f.create);
+  const { goals } = await f.snapshot({
+    ...f.create,
+    requestId: id(),
+    title: "Navigation",
+  });
+  await f.toggle(true);
+  for (const g of goals) await f.snapshot(draftAnswer(await f.question(g.id)));
+  const active = await f.claim();
+  expect((await f.snapshot()).planning).toHaveLength(2);
+  expect((await f.toggle(false)).planning).toEqual([]);
+  await f.toggle(true);
+  expect((await f.post(planningResultApi, draftResult(active))).status).toBe(
+    409,
+  );
+  expect((await f.post(planningClaimApi, {})).status).toBe(204);
+});
 
 it("reserves one automatic turn and Decision across runners, with the blocker and project evidence", async () => {
   using db = new Database(":memory:");

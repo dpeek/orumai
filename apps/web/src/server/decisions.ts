@@ -12,6 +12,7 @@ import {
   PlanningResult,
   automaticPlanningApi,
   decisionsApi,
+  decisionsChanged,
   planningClaimApi,
   planningQueued,
   planningResultApi,
@@ -52,7 +53,10 @@ export function decisionRoutes(
     DB: db,
     FILE_UPLOADS: files,
   }: { DB: D1Database } & Pick<WorkerEnv, "FILE_UPLOADS">,
-  wake: (change: typeof planningQueued | typeof tasksChanged) => void,
+  wake: (
+    change:
+      typeof planningQueued | typeof tasksChanged | typeof decisionsChanged,
+  ) => void,
 ) {
   const snapshot = (write: boolean) =>
     Effect.gen(function* () {
@@ -87,6 +91,7 @@ export function decisionRoutes(
         )
           wake(planningQueued);
         if (result === "approved") wake(tasksChanged);
+        wake(decisionsChanged);
       }
       const data = yield* Effect.tryPromise(() => readDecisions(db, actor));
       return yield* HttpServerResponse.schemaJson(DecisionsSnapshot)(data, {
@@ -111,6 +116,7 @@ export function decisionRoutes(
         request.headers[planningVersionHeader] === "2",
       ),
     );
+    if (result) wake(decisionsChanged);
     return result
       ? yield* HttpServerResponse.schemaJson(PlanningClaim)(result, {
           headers: privateHeaders,
@@ -125,6 +131,7 @@ export function decisionRoutes(
     const saved = yield* Effect.tryPromise(() =>
       finishPlanning(db, token.id, input.value),
     );
+    if (saved) wake(decisionsChanged);
     return saved
       ? noContent()
       : yield* jsonError(409, "Planning lease unavailable.");
@@ -156,6 +163,8 @@ export function decisionRoutes(
     const saved = yield* Effect.tryPromise(() =>
       finishAutomaticPlanning(db, token.id, input),
     );
+    if (saved && input.action === "finish" && input.proposal)
+      wake(decisionsChanged);
     return saved
       ? noContent()
       : yield* jsonError(409, "Automatic planning lease unavailable.");
