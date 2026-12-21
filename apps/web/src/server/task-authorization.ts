@@ -12,13 +12,14 @@ const samePrerequisites = (prefix: "main." | "workspace_", scope: string) => {
       AND edge.target_id NOT IN (SELECT value FROM json_each(approval.prerequisite_ids)))`;
 };
 
+// This predicate also runs inside the queue and planning queries. A left
+// join finds any stale answer without nesting another correlated subquery.
 export const currentDirections = `NOT EXISTS (
   SELECT 1 FROM json_each(d.implementation, '$.directions') ref
-  WHERE NOT EXISTS (
-    SELECT 1 FROM decisions answer WHERE answer.id = json_extract(ref.value, '$.id')
-      AND answer.goal_id = d.goal_id AND answer.status = 'answered'
-      AND answer.revision = json_extract(ref.value, '$.revision')
-  )
+  LEFT JOIN decisions answer ON answer.id = json_extract(ref.value, '$.id')
+    AND answer.goal_id = d.goal_id AND answer.status = 'answered'
+    AND answer.revision = json_extract(ref.value, '$.revision')
+  WHERE answer.id IS NULL
 )`;
 
 // ?1 is the owning account, t the task. A planning record can narrow the

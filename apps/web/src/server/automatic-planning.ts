@@ -27,12 +27,18 @@ const authorized = `EXISTS (
   WHERE token.owner_id = ?1 AND token.id = ?3 AND scope.value = '${taskRunnerScope}'
     AND (token.expires_at IS NULL OR token.expires_at > ?4)
 ) AND ${ownsPlanningProject("?2")}`;
-const readyWork = `ready_work AS MATERIALIZED (
+// Planning evidence includes the latest run. A live lease renews it on every
+// heartbeat, so wait for that work to finish before spending the daily turn.
+const busyProject = `active_or_ready AS MATERIALIZED (
   SELECT 1 FROM workspace_tasks t JOIN workspace_items i ON i.workspace_id = t.workspace_id AND i.id = t.item_id
   WHERE t.workspace_id = (${initialWorkspace}) AND t.project_id = ?2 AND ${runnerQueueEligible(true, "?4")}
+  UNION ALL
+  SELECT 1 FROM workspace_task_runs r JOIN workspace_tasks t
+    ON t.workspace_id = r.workspace_id AND t.item_id = r.task_id
+  WHERE r.workspace_id = (${initialWorkspace}) AND t.project_id = ?2 AND r.expires_at > ?4
   LIMIT 1
 )`;
-const idle = `NOT EXISTS (SELECT 1 FROM ready_work) AND NOT ${outstandingAutomaticDecision("?2")}`;
+const idle = `NOT EXISTS (SELECT 1 FROM active_or_ready) AND NOT ${outstandingAutomaticDecision("?2")}`;
 const available = `s.enabled = 1 AND s.project_id = ?2 AND ${authorized} AND ${idle}`;
 const canStart = `${available} AND EXISTS (
   SELECT 1 FROM task_projects WHERE id = ?2 AND repository_url = ?5 AND base_branch = ?6
@@ -82,7 +88,7 @@ export async function checkAutomaticPlanning(
   const now = Date.now();
   return !!(await db
     .prepare(
-      `WITH ${readyWork}
+      `WITH ${busyProject}
     SELECT 1 FROM automatic_planning_settings s WHERE ${canStart}`,
     )
     .bind(
@@ -118,7 +124,7 @@ export async function startAutomaticPlanning(
   ] as const;
   const snapshot = await db
     .prepare(
-      `WITH ${readyWork}, ${automaticEvidence}
+      `WITH ${busyProject}, ${automaticEvidence}
     SELECT e.snapshot, s.revision FROM automatic_planning_settings s CROSS JOIN evidence e
     WHERE ${canStart} AND ${unevaluated}`,
     )
@@ -133,7 +139,7 @@ export async function startAutomaticPlanning(
   const leaseId = crypto.randomUUID();
   const reserved = await db
     .prepare(
-      `WITH ${readyWork}, ${automaticEvidence}
+      `WITH ${busyProject}, ${automaticEvidence}
     INSERT INTO automatic_planning_turns (request_id, lease_id, project_id, day, started_at, token_id,
       repository_url, base_branch, commit_sha, evidence, settings_revision)
     SELECT ?12, ?13, ?2, ?7, ?4, ?3, ?5, ?6, ?9, e.snapshot, s.revision
@@ -261,7 +267,7 @@ export async function finishAutomaticPlanning(
   const writes = [
     db
       .prepare(
-        `WITH ${readyWork}, ${automaticEvidence},
+        `WITH ${busyProject}, ${automaticEvidence},
       eligible_settings AS MATERIALIZED (
         SELECT s.revision FROM automatic_planning_settings s WHERE ${available}
       )

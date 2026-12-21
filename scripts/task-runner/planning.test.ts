@@ -110,6 +110,7 @@ async function fixture(scripts?: Record<string, string>) {
     repositoryUrl: "https://github.com/dpeek/orumai",
   };
   const availability = { idle: false };
+  const reserve = vi.fn(async () => true);
   const shutdown = new AbortController();
   const listener = Bun.serve({
     hostname: "127.0.0.1",
@@ -135,6 +136,7 @@ async function fixture(scripts?: Record<string, string>) {
           return new Response(null, { status: availability.idle ? 200 : 204 });
         if (input.action === "start" && availability.idle) {
           availability.idle = false;
+          if (!(await reserve())) return new Response(null, { status: 204 });
           return Response.json({
             project: pilot,
             commit,
@@ -255,6 +257,7 @@ async function fixture(scripts?: Record<string, string>) {
     root,
     close,
     availability,
+    reserve,
     automatic,
     automaticWorker,
     connection,
@@ -410,6 +413,37 @@ it("discovers an idle pilot on periodic reconciliation without a work notificati
   expect(f.failed).not.toHaveBeenCalled();
   expect(f.turns).toHaveLength(1);
   expect(await readdir(f.root)).toEqual([]);
+});
+
+it("only probes the published ref when a wake finds unchanged evidence", async () => {
+  await using f = await fixture();
+  f.availability.idle = true;
+  let files: string[] | undefined;
+  f.reserve.mockImplementationOnce(async () => {
+    files = await readdir(f.root, { recursive: true });
+    return false;
+  });
+  expect(await f.automaticWorker.start()).toBeUndefined();
+  expect(f.automatic.at(-1)).toMatchObject({
+    action: "start",
+    commit: f.commit,
+  });
+  expect(files).toEqual([]);
+  expect(f.turns).toHaveLength(0);
+});
+
+it("rejects a changed ref before sending an automatic turn to the planner", async () => {
+  await using f = await fixture();
+  f.availability.idle = true;
+  f.reserve.mockImplementationOnce(async () => {
+    f.advanceBase();
+    return true;
+  });
+  await (
+    await f.automaticWorker.start()
+  )?.done;
+  expect(f.automatic.at(-1)).toMatchObject({ action: "failed" });
+  expect(f.turns).toHaveLength(0);
 });
 
 it("discards an automatic result when the published base changes during the turn", async () => {

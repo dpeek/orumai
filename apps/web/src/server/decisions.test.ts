@@ -455,6 +455,47 @@ it("retains the approval after task deletion and rejects another proposal on the
   );
 });
 
+it("holds an approved task if any saved answer changes or disappears", async () => {
+  using db = new Database(":memory:");
+  const f = await fixture(db);
+  const g = (await f.snapshot(f.create)).goals[0]!;
+  const directions = [];
+  for (const question of ["Index file names?", "Index file contents?"]) {
+    const requestId = id();
+    const state = await f.snapshot({
+      ...proposal,
+      action: "propose",
+      requestId,
+      goalId: g.id,
+      question,
+    });
+    const decision = state.decisions.find((d) => d.id === requestId)!;
+    const answered = await f.snapshot({
+      action: "answer",
+      requestId: id(),
+      decisionId: decision.id,
+      revision: decision.revision,
+      choice: 0,
+      text: "",
+    });
+    directions.push(answered.decisions.find((d) => d.id === decision.id)!);
+  }
+  const { approve } = await proposeImplementation(f, g);
+  const approved = await f.snapshot(approve);
+  expect(approved.tasks[0]!.hold).toBeUndefined();
+  const first = directions[0]!;
+  const hold = async () => (await f.snapshot()).tasks[0]!.hold;
+  db.run("UPDATE decisions SET revision = ? WHERE id = ?", [id(), first.id]);
+  expect(await hold()).toBe("approval");
+  db.run("UPDATE decisions SET revision = ? WHERE id = ?", [
+    first.revision,
+    first.id,
+  ]);
+  expect(await hold()).toBeUndefined();
+  db.run("DELETE FROM decisions WHERE id = ?", [first.id]);
+  expect(await hold()).toBe("approval");
+});
+
 it("holds proposals when the goal, directions, prerequisites, repository or access change", async () => {
   using db = new Database(":memory:");
   const f = await fixture(db);
@@ -1225,6 +1266,48 @@ it("reserves one automatic turn and Decision across runners, with the blocker an
   });
   expect((await f.snapshot()).tasks).toHaveLength(2);
   expect(db.query("SELECT task_id FROM task_approvals").all()).toHaveLength(0);
+});
+
+it("preserves the daily turn until a running task's lease ends", async () => {
+  using db = new Database(":memory:");
+  const f = await automaticFixture(db);
+  await f.snapshot(f.create);
+  const task = await f.task("Running checks", { assignee: "oru" });
+  const runId = id();
+  const actor = { accountId: "owner", kind: "oru" } as const;
+  const now = Date.now();
+  await claimTaskRunWithApproval(
+    f.env.DB,
+    actor,
+    {
+      taskId: task.id,
+      revision: task.revision,
+      runId,
+      projectId: f.project.id,
+      source: "assignment",
+    },
+    now,
+  );
+  await f.toggle(true);
+  expect((await f.check()).status).toBe(204);
+  const heartbeat = await updateTaskRun(
+    f.env.DB,
+    actor,
+    task.id,
+    runId,
+    { phase: "heartbeat", activePhase: "setup" },
+    now + 20_000,
+  );
+  expect(heartbeat.lease).toBeDefined();
+  expect((await f.start()).status).toBe(204);
+  const clock = vi
+    .spyOn(Date, "now")
+    .mockReturnValue(heartbeat.lease!.expiresAt);
+  try {
+    expect((await f.start()).status).toBe(200);
+  } finally {
+    clock.mockRestore();
+  }
 });
 
 it("checks both queue sources, ignores stale approvals and rejects a result when work becomes ready", async () => {

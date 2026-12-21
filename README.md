@@ -93,6 +93,20 @@ with a base branch in their private initial workspace.
   a question and preserves earlier answers. Approved tasks keep their original
   proposal, a link to the task and the latest run when available.
 
+### Automatic planning for Orumai
+
+In **Needs you**, choose **Enable automatic planning for Orumai**. The pilot
+starts off. With at least one goal and no ready or running work in Orumai,
+the runner can use one read-only planning turn per UTC day. It checks on
+startup, after changes and reconnects, and every minute. A turn counts when
+it starts, even if it fails or finds nothing useful to ask.
+
+Oru prioritizes blockers and can offer one question at a time. Deferring it
+keeps its place. Declining it suppresses the same topic until the supporting
+evidence changes. Answering saves direction without queuing work. **Pause
+automatic planning for Orumai** also discards an in-flight result. You can
+still ask Oru directly while paused or after the daily turn.
+
 ### From a goal to one task
 
 1. Choose **Ask Oru for a task proposal** from the goal in Plan or from a

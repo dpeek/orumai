@@ -5,8 +5,9 @@
 The [current workflow](../README.md#from-a-goal-to-one-task) supports
 private goals, on-demand planning, approval of one task and its latest run.
 [How Orumai represents work](work-model.md) keeps Goal as a name in Plan
-and proposes a Task role for the underlying outcome. Proactive planning,
-delegated approvals and durable evidence across attempts remain future work.
+and proposes a Task role for the underlying outcome. Orumai now pilots
+[automatic planning](../README.md#automatic-planning-for-orumai) with one
+read-only turn per UTC day. Each implementation still requires approval.
 
 Oru should be able to answer four questions after every Codex session has
 been deleted. What are we trying to achieve? What have we agreed? What

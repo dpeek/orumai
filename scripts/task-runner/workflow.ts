@@ -89,11 +89,10 @@ const failure = (message: string, exitCode = 1): WorkflowResult => ({
 });
 const success = (message: string): WorkflowResult => ({ exitCode: 0, message });
 
-export async function remoteBranchMatches(
+export async function remoteBranchHead(
   cwd: string,
   remote: string,
   branch: string,
-  sha: string,
   signal: AbortSignal,
 ) {
   const ref = `refs/heads/${branch}`;
@@ -109,7 +108,18 @@ export async function remoteBranchMatches(
       },
     ),
   );
-  return refs === `${sha}\t${ref}`;
+  const [commit, name] = refs.split("\t");
+  return name === ref ? Schema.decodeUnknownSync(GitSha)(commit) : undefined;
+}
+
+export async function remoteBranchMatches(
+  cwd: string,
+  remote: string,
+  branch: string,
+  sha: string,
+  signal: AbortSignal,
+) {
+  return (await remoteBranchHead(cwd, remote, branch, signal)) === sha;
 }
 
 async function failureDetails(
