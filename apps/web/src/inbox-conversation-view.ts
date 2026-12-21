@@ -7,9 +7,10 @@ import {
   nativeSelect,
   outlineIcon,
   PopoverPanel,
+  DetailToolbar,
+  ToolbarAction,
 } from "@orumai/ui";
-import { Effect, Schema, Struct } from "effect";
-import { Component, Mount } from "effect/ui";
+import { Schema, Struct } from "effect";
 import * as Attachments from "./inbox-attachments.ts";
 import * as Compose from "./inbox-compose.ts";
 import {
@@ -22,11 +23,7 @@ import {
   type InvitationEventDetails,
   SenderRule,
 } from "./inbox-contract.ts";
-import {
-  collapsibleMiddleCount,
-  conversationPeople,
-  conversationSubject,
-} from "./inbox-display.ts";
+import { collapsibleMiddleCount, conversationPeople } from "./inbox-display.ts";
 import * as QuickReply from "./inbox-inline-reply.ts";
 import {
   findProfiles,
@@ -38,7 +35,6 @@ import { senderOptions } from "./inbox-send.ts";
 import * as Inbox from "./inbox.ts";
 import {
   actionMenu,
-  groupParticipants,
   interact,
   participantAvatars,
   profileAvatar,
@@ -46,11 +42,12 @@ import {
 } from "./inbox-view-shared.ts";
 import { mailEditor } from "./mail-editor-contract.ts";
 import { mailboxUrl } from "./mail-settings-contract.ts";
+import { groupParticipants } from "./mail-avatar.ts";
 import { normalizePersonEmail } from "./people-contract.ts";
 import { calendarEventPath, defaultCalendarId } from "./calendar-contract.ts";
 import { calendarDays } from "./calendar-time.ts";
 import { fileSize } from "./file-display.ts";
-import { isWorkspaceSplit } from "./workspace.ts";
+import { detailNavigation } from "./workspace.ts";
 
 const { Message } = Inbox;
 
@@ -70,30 +67,60 @@ export const conversationActionsProjection = (
     ? Boolean(model.thread?.archived)
     : null,
   busy: model.archiveRequest !== null,
-  senderRule: model.readOnly ? null : (model.thread?.senderRule ?? null),
+  senderRule:
+    model.readOnly || model.folder === "trash"
+      ? null
+      : (model.thread?.senderRule ?? null),
   senderRuleBusy: model.senderRuleRequest !== null,
 });
 
-export const conversationActions = (
+export const conversationToolbar = (
   screen: typeof ConversationActions.Type,
+  split: boolean,
   h: H,
-) =>
-  actionMenu(h, {
-    id: screen.menu.id,
-    open: screen.menu.isOpen,
-    label: "Conversation actions",
-    disabled: screen.busy,
-    items: [
-      ...(screen.archived === null
-        ? []
-        : [Inbox.archiveItem(screen.archived, false)]),
-      ...Inbox.senderPriorityItems(
-        screen.senderRule ?? undefined,
-        screen.senderRuleBusy,
+) => {
+  const primary =
+    screen.archived === null
+      ? undefined
+      : Inbox.archiveItem(screen.archived, screen.busy);
+  return DetailToolbar(
+    {
+      label: "Conversation actions",
+      navigation: detailNavigation(
+        split,
+        "Back to messages",
+        interact(Message.RequestedBack()),
+        h,
       ),
-    ],
-    emit: Inbox.toConversationMenuMessage,
-  });
+      primary:
+        primary &&
+        ToolbarAction(
+          {
+            key: "archive",
+            label: primary.label,
+            iconPaths: primary.iconPaths ?? [],
+            variant: "primary",
+            pending: screen.busy,
+            onPress: interact(Message.RequestedConversationArchive()),
+          },
+          h,
+        ),
+      more: actionMenu(h, {
+        id: screen.menu.id,
+        open: screen.menu.isOpen,
+        label: "More conversation actions",
+        fullSize: true,
+        disabled: screen.busy,
+        items: Inbox.senderPriorityItems(
+          screen.senderRule ?? undefined,
+          screen.senderRuleBusy,
+        ),
+        emit: Inbox.toConversationMenuMessage,
+      }),
+    },
+    h,
+  );
+};
 
 export const Reader = Schema.Struct({
   ...Inbox.Model.mapFields(
@@ -122,7 +149,6 @@ export const Reader = Schema.Struct({
     ]),
   ).fields,
   composeReplyId: Inbox.Model.fields.selected,
-  actions: Schema.NullOr(ConversationActions),
   unread: Schema.Boolean,
   readPending: Schema.Boolean,
   deletePending: Schema.Boolean,
@@ -157,10 +183,6 @@ export const readerProjection = (model: Inbox.Model): Reader => ({
   quickReply: model.quickReply,
   senders: model.senders,
   composeReplyId: model.compose.reply?.originalId ?? null,
-  actions:
-    model.folder === "trash" || isWorkspaceSplit(model.layout)
-      ? null
-      : conversationActionsProjection(model),
   unread: Inbox.entryUnread(model),
   readPending: Boolean(model.entry && model.readRequests[model.entry.id]),
   deletePending: model.deleteRequest !== null,
@@ -176,13 +198,6 @@ export const readerProjection = (model: Inbox.Model): Reader => ({
     model.entry.id === model.active?.id,
   ),
 });
-
-const FocusReader = Mount.make("FocusMailReader", {}, (element: HTMLElement) =>
-  Effect.sync(() => {
-    element.focus({ preventScroll: true });
-    return Component.noop;
-  }),
-);
 
 const downloadAttachment = (
   attachment: InboxAttachment,
@@ -783,8 +798,14 @@ export const readerView = (model: Reader, h: H) => {
     {
       key: selected,
       label: "Message",
-      mount: FocusReader(),
       messages,
+      participants: participantAvatars(
+        h,
+        "conversation",
+        participants,
+        model.readOnly,
+        noiseSender,
+      ),
       before: [
         !model.thread &&
           Boolean(model.threadRequest) &&
@@ -802,25 +823,6 @@ export const readerView = (model: Reader, h: H) => {
                 .children("Retry conversation"),
             ]
           : []),
-        messages.length > 0 &&
-          h.header
-            .class("inbox-conversation-heading")
-            .children(
-              h.div
-                .class("inbox-conversation-title")
-                .children(
-                  h.h1.children(conversationSubject(messages)),
-                  model.actions && conversationActions(model.actions, h),
-                ),
-              participants.length > 0 &&
-                participantAvatars(
-                  h,
-                  "conversation",
-                  participants,
-                  model.readOnly,
-                  noiseSender,
-                ),
-            ),
       ],
       active: active && {
         id: active.id,

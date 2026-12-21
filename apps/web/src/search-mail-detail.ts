@@ -19,10 +19,7 @@ import {
   mailMessageApi,
   mailMessageLink,
 } from "./inbox-contract.ts";
-import {
-  collapsibleMiddleCount,
-  conversationSubject,
-} from "./inbox-display.ts";
+import { collapsibleMiddleCount, conversationPeople } from "./inbox-display.ts";
 import {
   findProfiles,
   mailReader,
@@ -30,7 +27,11 @@ import {
   readerMessages,
 } from "./inbox-reader.ts";
 import { loadMailConversation } from "./inbox-thread.ts";
-import { mailAvatar } from "./mail-avatar.ts";
+import {
+  groupParticipants,
+  mailAvatar,
+  mailParticipantAvatars,
+} from "./mail-avatar.ts";
 import { mailboxUrl } from "./mail-settings-contract.ts";
 import { normalizePersonEmail } from "./people-contract.ts";
 import { focus } from "./route-dom.ts";
@@ -317,7 +318,11 @@ export const pane = <ParentMessage>(
     ? 0
     : collapsibleMiddleCount(messages, [model.id, active?.id]);
   return {
-    title: messages.length ? conversationSubject(messages) : "Mail",
+    key: readerKey(model),
+    openInMail:
+      thread || entry
+        ? mailboxUrl(mailMessageLink(model.id), model.mailboxId)
+        : null,
     detail: mailReader(
       {
         key: readerKey(model),
@@ -325,22 +330,17 @@ export const pane = <ParentMessage>(
         attributes: [attribute("data-search-mail-reader", readerKey(model))],
         mount: RestoreSearchScroll({ pane: "detail" }),
         messages,
+        participants: mailParticipantAvatars(
+          h,
+          "conversation",
+          groupParticipants(conversationPeople(messages), profiles),
+        ),
         before: [
-          thread || entry
-            ? h.div.class("inbox-conversation-heading").children(
-                h.a
-                  .attr(
-                    "href",
-                    mailboxUrl(mailMessageLink(model.id), model.mailboxId),
-                  )
-                  .children("Open in Mail"),
-                thread &&
-                  h.span
-                    .key("match")
-                    .attr("hidden", "")
-                    .onMount(ShowMatch({ id: model.id })),
-              )
-            : null,
+          thread &&
+            h.span
+              .key("match")
+              .attr("hidden", "")
+              .onMount(ShowMatch({ id: model.id })),
           Boolean(entry && model.threadRequest) &&
             h.p.attr("role", "status").children("Opening conversation…"),
           ...(model.threadFailed

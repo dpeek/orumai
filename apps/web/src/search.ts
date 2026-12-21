@@ -2,8 +2,8 @@ import { matchMessage } from "@orumai/ui/match-message";
 import { Effect, Option, Schema } from "effect";
 import * as Command from "./route-command.ts";
 import * as Update from "./route-update.ts";
-import { focus } from "./route-dom.ts";
 import { UiSchema as MessageSchema } from "effect/ui";
+import { afterCommit } from "./route-dom.ts";
 import { includesWorkspace } from "./active-workspaces.ts";
 import * as Soup from "./soup.ts";
 import {
@@ -356,14 +356,17 @@ const FocusResult = Command.define("FocusSearchResult", {
   args: { selection: SearchSelection },
   messages: [Message.FocusUpdated],
   execute: ({ selection }) =>
-    focus(
-      `.search-workspace .workspace-results a[href$="${searchSelectionHash(selection)}"]`,
-      {
-        preventScroll: true,
-      },
-    ).pipe(
-      Effect.catch(() => focus("#workspace-search-input")),
-      Effect.ignore,
+    afterCommit.pipe(
+      Effect.andThen(
+        Effect.sync(() => {
+          const row = document.querySelector<HTMLElement>(
+            `.search-workspace .workspace-results a[href$="${searchSelectionHash(selection)}"]`,
+          );
+          (row ?? document.getElementById("workspace-search-input"))?.focus({
+            preventScroll: true,
+          });
+        }),
+      ),
       Effect.as(Message.FocusUpdated()),
     ),
 });

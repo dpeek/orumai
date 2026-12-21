@@ -54,7 +54,28 @@ it("renders only the expanded message's actions and keeps hidden messages out of
   expect(html).not.toContain("Preview of last");
   expect(html).toContain("Show 1 hidden message");
   expect(html).toContain("Formatted body");
+  expect(html.match(/Plans/g)).toHaveLength(1);
   expect(html.match(/Reply/g)).toHaveLength(1);
+});
+
+it("renders a heading before participant avatars when the conversation has no subject", () => {
+  const reader = mailReader(
+    {
+      key: entry.id,
+      label: "Message",
+      messages: [messageFromEntry({ ...entry, subject: "Re: " })],
+      participants: h.span.children("Participant avatars"),
+      active: null,
+      sender: () => ({ name: "Sender", picture: null }),
+    },
+    h,
+  );
+  const html = JSON.stringify(reader);
+  expect(html).toContain('"tag":"h1"');
+  expect(html).toContain("(No subject)");
+  expect(html.indexOf("(No subject)")).toBeLessThan(
+    html.indexOf("Participant avatars"),
+  );
 });
 
 it("applies the mail reader's display state to the same message body", () => {

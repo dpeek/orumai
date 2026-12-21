@@ -14,6 +14,9 @@ import {
   backIconPaths,
   buttonElement as button,
   buttonClassName,
+  DetailToolbar,
+  ToolbarAction,
+  mailIconPaths,
   Checkbox,
   Combobox,
   ComboboxConfig,
@@ -52,6 +55,7 @@ import * as Search from "./search.ts";
 import { RestoreSearchScroll } from "./search-scroll.ts";
 import { clearTagChoice } from "./tag-picker.ts";
 import {
+  detailNavigation,
   isWorkspaceSplit,
   observeListEnd,
   screenHeader,
@@ -824,6 +828,7 @@ const SearchView = Html.component({
               .class(inputClassName)
               .attrs({
                 id: "workspace-search-input",
+                "data-search-query": "",
                 type: "search",
                 "data-slot": "input",
                 "aria-label": "Search workspace",
@@ -897,7 +902,14 @@ export const view = <Parent>(
   options: ResultList & {
     type?: Search.CollectionType;
     screenSwitcher: ScreenSwitcherSlot;
-    pane?: { title: string; detail: ShellHtml };
+    pane?:
+      | { title: string; detail: ShellHtml }
+      | {
+          key: string;
+          detail: ShellHtml;
+          openInMail: string | null;
+          back: Parent;
+        };
     editor?: (navigation: () => readonly ShellHtml[]) => ShellHtml;
     backToDetail?: Parent;
   },
@@ -919,6 +931,8 @@ export const view = <Parent>(
   const split = isWorkspaceSplit(model.layout);
   const catalog = Search.visibleWorkspaces(model);
   const selected = options.selection !== null;
+  const mail =
+    options.pane && "openInMail" in options.pane ? options.pane : undefined;
   const layoutButton = () =>
     model.layout.wide
       ? hosted(View.Layout({ split: model.layout.split }), "layout")
@@ -950,7 +964,10 @@ export const view = <Parent>(
               screenSwitcher: options.screenSwitcher,
               endControls: [layoutButton()],
             }),
-        title: options.pane?.title,
+        title:
+          options.pane && "title" in options.pane
+            ? options.pane.title
+            : undefined,
         navigation: selected ? navigation() : undefined,
       },
       h,
@@ -994,7 +1011,7 @@ export const view = <Parent>(
                       model.privateRelation
                     ? "Search related items"
                     : "Search workspace",
-              focus: options.type === undefined,
+              focus: options.type === undefined && !mail,
             }),
             "query",
           ),
@@ -1046,8 +1063,40 @@ export const view = <Parent>(
         : undefined,
       sheet: savedViews.sheet,
       dialog: savedViews.dialog,
-      header: selected && !split ? detailHeader() : listHeader(),
-      detailHeader: detailHeader("detail"),
+      header: selected && !split && !mail ? detailHeader() : listHeader(),
+      detailHeader: mail ? undefined : detailHeader("detail"),
+      detailToolbar: mail
+        ? {
+            key: mail.key,
+            view: DetailToolbar(
+              {
+                label: "Conversation actions",
+                navigation: detailNavigation(
+                  split,
+                  options.backToDetail === undefined
+                    ? "Back to results"
+                    : "Back to previous result",
+                  mail.back,
+                  h,
+                ),
+                secondary: [
+                  mail.openInMail &&
+                    ToolbarAction(
+                      {
+                        key: "open-in-mail",
+                        href: mail.openInMail,
+                        label: "Open in Mail",
+                        iconPaths: mailIconPaths,
+                        variant: "outline",
+                      },
+                      h,
+                    ),
+                ],
+              },
+              h,
+            ),
+          }
+        : undefined,
       list: h.div
         .key("search-list")
         .class("workspace-list")

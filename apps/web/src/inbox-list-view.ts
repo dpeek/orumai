@@ -1,3 +1,4 @@
+import { groupParticipants } from "./mail-avatar.ts";
 import {
   ItemActionMenu,
   mailIconPaths,
@@ -24,7 +25,6 @@ import { findProfiles } from "./inbox-reader.ts";
 import * as Inbox from "./inbox.ts";
 import {
   actionMenu,
-  groupParticipants,
   interact,
   participantAvatars,
   profileAvatar,

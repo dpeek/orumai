@@ -14,7 +14,11 @@ import {
   timestamp,
 } from "@orumai/ui";
 import type { ConversationMessage, MailEntry } from "./inbox-contract.ts";
-import { formatMailTimestamp, splitMailQuote } from "./inbox-display.ts";
+import {
+  conversationSubject,
+  formatMailTimestamp,
+  splitMailQuote,
+} from "./inbox-display.ts";
 import type { PersonMatch } from "./people-contract.ts";
 import { mailHtmlDocument, mailHtmlSandbox } from "./inbox-html.ts";
 
@@ -158,6 +162,7 @@ export const mailReader = <Message>(
     attributes = [],
     mount,
     messages,
+    participants,
     active,
     before = [],
     after = [],
@@ -170,6 +175,7 @@ export const mailReader = <Message>(
     attributes?: readonly Attribute<Message>[];
     mount?: Mount.Issued<Component.Noop, never, HTMLElement, never>;
     messages: readonly ConversationMessage[];
+    participants?: Html;
     active: { id: string; content: readonly Html[]; actions?: Html } | null;
     before?: readonly Html[];
     after?: readonly Html[];
@@ -184,6 +190,10 @@ export const mailReader = <Message>(
 ) => {
   const now = Date.now();
   const content = h.div.class("inbox-reader-content").children([
+    messages.length > 0 &&
+      h.header
+        .class("inbox-conversation-heading")
+        .children([h.h1.children(conversationSubject(messages)), participants]),
     ...before,
     ...(messages.length
       ? [

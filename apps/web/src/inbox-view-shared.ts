@@ -1,8 +1,6 @@
 import {
   DropdownMenu as Menu,
   ellipsisIconPaths,
-  avatar,
-  avatarGroup,
   ActionMenu as DropdownMenu,
 } from "@orumai/ui";
 import { Schema } from "effect";
@@ -10,7 +8,12 @@ import { UiSchema } from "effect/ui";
 import type { Html } from "effect/ui/html";
 import type { MailPerson } from "./inbox-contract.ts";
 import { Message } from "./inbox.ts";
-import { mailAvatarAppearance } from "./mail-avatar.ts";
+import {
+  mailAvatar,
+  participantTooltip,
+  mailParticipantAvatars,
+  type groupParticipants,
+} from "./mail-avatar.ts";
 import {
   normalizePersonEmail,
   PersonEmail,
@@ -31,6 +34,7 @@ export const actionMenu = (
     items,
     disabled,
     rowLinkId,
+    fullSize,
     emit,
   }: {
     id: string;
@@ -39,6 +43,7 @@ export const actionMenu = (
     items: readonly Menu.Item<string>[];
     disabled?: boolean;
     rowLinkId?: string;
+    fullSize?: boolean;
     emit: (message: typeof Menu.Message.Type) => Message;
   },
 ) =>
@@ -52,8 +57,14 @@ export const actionMenu = (
           contextLabel: null,
           rowLinkId: rowLinkId ?? null,
           hideRowTrigger: rowLinkId !== undefined,
-          triggerSize: rowLinkId ? "icon" : "icon-sm",
-          triggers: [{ label, iconPaths: ellipsisIconPaths }],
+          triggerSize: rowLinkId || fullSize ? "icon" : "icon-sm",
+          triggers: [
+            {
+              label,
+              iconPaths: ellipsisIconPaths,
+              ...(fullSize ? { title: label } : {}),
+            },
+          ],
           content: {
             items,
             options: { side: "bottom", align: "end", disabled },
@@ -69,45 +80,6 @@ export const actionMenu = (
         },
       })
     : undefined;
-
-export const participantTooltip = (
-  name: string,
-  address: string,
-  aliases: readonly string[],
-) => [name, address, ...aliases].filter(Boolean).join("\n") || "Unknown sender";
-
-export const groupParticipants = (
-  participants: readonly MailPerson[],
-  profiles: ReadonlyMap<string, PersonSummary>,
-) => {
-  const groups = new Map<
-    string,
-    {
-      addresses: [string, ...string[]];
-      name: string;
-      person: PersonSummary | undefined;
-      appearance: MailPerson["appearance"];
-    }
-  >();
-  for (const { address, name, appearance } of participants) {
-    const email = normalizePersonEmail(address);
-    const person = profiles.get(email);
-    const key = person?.id ?? email;
-    const participant = groups.get(key);
-    if (participant) {
-      participant.addresses.push(address);
-      if (!participant.appearance && appearance)
-        participant.appearance = appearance;
-    } else
-      groups.set(key, {
-        addresses: [address],
-        name: person?.name || name,
-        person,
-        appearance,
-      });
-  }
-  return [...groups];
-};
 
 const isPersonEmail = Schema.is(PersonEmail);
 
@@ -134,13 +106,10 @@ export const profileAvatar = (
   },
 ) => {
   const tooltip = participantTooltip(name, address, aliases);
-  const picture = avatar(
+  const picture = mailAvatar(
     h,
-    mailAvatarAppearance(person, {
-      address,
-      name,
-      ...(appearance ? { appearance } : {}),
-    }),
+    person,
+    { address, name, ...(appearance ? { appearance } : {}) },
     key,
   );
   return editLabel && isPersonEmail(address)
@@ -186,34 +155,22 @@ export const participantAvatars = (
   noiseSender?: string,
   limit?: number,
 ) =>
-  avatarGroup(
-    groups.map(
-      ([
-        key,
-        {
-          addresses: [address, ...aliases],
-          name,
-          person,
-          appearance,
-        },
-      ]) => ({
-        key,
-        label: participantTooltip(name, address, aliases),
-        picture: profileAvatar(h, {
-          key: `${groupId}/${key}`,
-          address,
-          person,
-          name,
-          aliases,
-          appearance,
-          editLabel: readOnly
-            ? undefined
-            : `Edit participant profile for ${address}`,
-          canLinkSender: normalizePersonEmail(address) === noiseSender,
-        }),
-      }),
-    ),
+  mailParticipantAvatars(
     h,
-    "Participant profiles",
+    groupId,
+    groups,
+    ({ address, aliases, name, person, appearance, key }) =>
+      profileAvatar(h, {
+        key,
+        address,
+        person,
+        name,
+        aliases,
+        appearance,
+        editLabel: readOnly
+          ? undefined
+          : `Edit participant profile for ${address}`,
+        canLinkSender: normalizePersonEmail(address) === noiseSender,
+      }),
     limit,
   );

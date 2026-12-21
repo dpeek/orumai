@@ -143,8 +143,12 @@ const SenderRuleRequest = Schema.Struct({
 const messageFolder = (id: string): MailFolder =>
   isSentMessageId(id) ? "sent" : "inbox";
 
-type ConversationAction = "archive" | typeof SenderPriority.Type;
-type RowAction = ConversationAction | "toggleUnread" | "delete" | "restore";
+type RowAction =
+  | typeof SenderPriority.Type
+  | "archive"
+  | "toggleUnread"
+  | "delete"
+  | "restore";
 type MessageAction =
   | "toggleUnread"
   | "download"
@@ -152,7 +156,7 @@ type MessageAction =
   | "loadBlockedImages"
   | "retryImages"
   | "togglePlainText";
-const conversationMenu = DropdownMenu.create<ConversationAction>();
+const conversationMenu = DropdownMenu.create<typeof SenderPriority.Type>();
 const messageMenu = DropdownMenu.create<MessageAction>();
 const rowMenu = ItemActionMenu.create<RowAction>();
 const rowActions = ItemActionMenu.init("mail-row-actions");
@@ -351,6 +355,7 @@ export const Message = MessageSchema.TaggedEnum({
   ToggledMessage: MessageLocation.fields,
   RevealedMiddle: { firstMessageId: MailMessageId },
   RequestedBack: {},
+  RequestedConversationArchive: {},
   RequestedPerson: {
     address: Schema.String,
     name: Schema.String,
@@ -607,11 +612,16 @@ const FocusList = Command.define("FocusInboxConversationList", {
   messages: [Message.FocusUpdated],
   execute: ({ id }) => {
     const list = ".inbox:not([data-panel]) .inbox-list";
-    return focus(`${list} [data-message-id="${CSS.escape(id)}"]`, {
-      preventScroll: true,
-    }).pipe(
-      Effect.catch(() => focus(list, { preventScroll: true })),
-      Effect.ignore,
+    return Render.afterCommit.pipe(
+      Effect.andThen(
+        Effect.sync(() => {
+          const panel = document.querySelector<HTMLElement>(list);
+          const row = panel?.querySelector<HTMLElement>(
+            `[data-message-id="${CSS.escape(id)}"]`,
+          );
+          (row ?? panel)?.focus({ preventScroll: true });
+        }),
+      ),
       Effect.as(Message.FocusUpdated()),
     );
   },
@@ -1665,26 +1675,10 @@ const foldConversationMenu = Update.foldChild({
   toParentMessage: toConversationMenuMessage,
   foldOutMessage:
     ({ value }) =>
-    (model) => {
-      if (value === "archive") {
-        const newest = conversationArchiveTarget(model);
-        return newest && model.thread && !model.archiveRequest
-          ? changeArchive(
-              model,
-              {
-                id: newest.id,
-                ...(newest.mailboxId ? { mailboxId: newest.mailboxId } : {}),
-                archived: !model.thread.archived,
-              },
-              model.selected,
-              conversationSubject(model.thread.messages),
-            )
-          : { model };
-      }
-      return model.readOnly
+    (model) =>
+      model.readOnly
         ? { model }
-        : changeSenderPriority(model, model.thread?.senderRule, value);
-    },
+        : changeSenderPriority(model, model.thread?.senderRule, value),
 });
 
 const foldMessageMenu = Update.foldChild({
@@ -2312,6 +2306,21 @@ const transition = (model: Model, message: Message): Result =>
       commands: [FocusMessageSummary({ id: firstMessageId })],
     }),
     RequestedBack: () => ({ model }),
+    RequestedConversationArchive: () => {
+      const newest = conversationArchiveTarget(model);
+      return newest && model.thread && !model.archiveRequest
+        ? changeArchive(
+            model,
+            {
+              id: newest.id,
+              ...(newest.mailboxId ? { mailboxId: newest.mailboxId } : {}),
+              archived: !model.thread.archived,
+            },
+            model.selected,
+            conversationSubject(model.thread.messages),
+          )
+        : { model };
+    },
     RequestedPerson: () => ({ model }),
     RequestedReply: () => openReply(model, false),
     RequestedReplyAll: () => openReply(model, true),

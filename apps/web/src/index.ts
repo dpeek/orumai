@@ -481,6 +481,7 @@ const Message = MessageSchema.TaggedEnum({
   PrivateMailRelationsRefreshed: {},
   RecheckedMailSearch: {},
   ReturnedToSearchDetail: {},
+  ReturnedFromSearchMail: { href: Schema.String },
   GotDependenciesMessage: { message: Dependencies.Message },
   GotPeopleMessage: { message: People.Message },
   GotCalendarMessage: { message: Calendar.Message },
@@ -1506,24 +1507,31 @@ const Navigate = Command.define("Navigate", {
     searchReturn: Schema.optionalKey(Search.MailReturn),
     collectionReturn: Schema.optionalKey(Schema.String),
     searchDetailBack: Schema.optionalKey(Schema.Boolean),
+    searchMailListBack: Schema.optionalKey(Schema.Boolean),
+    mailListDistance: Schema.optionalKey(Schema.Natural),
   },
   messages: [Message.NavigationFinished],
-  execute: ({ href, mode, searchReturn, collectionReturn, searchDetailBack }) =>
+  execute: ({
+    href,
+    mode,
+    searchReturn,
+    collectionReturn,
+    searchDetailBack,
+    searchMailListBack,
+    mailListDistance,
+  }) =>
     Effect.sync(() => {
       if (mode === "load") {
         if (searchReturn)
           history.replaceState({ ...history.state, searchReturn }, "");
         window.location.assign(href);
       } else {
-        changeLocation(
-          mode,
-          href,
-          collectionReturn
-            ? { collectionReturn }
-            : searchDetailBack
-              ? { searchDetailBack }
-              : {},
-        );
+        changeLocation(mode, href, {
+          ...(collectionReturn ? { collectionReturn } : {}),
+          ...(searchDetailBack ? { searchDetailBack } : {}),
+          ...(searchMailListBack ? { searchMailListBack } : {}),
+          ...(mailListDistance ? { mailListDistance } : {}),
+        });
       }
       return Message.NavigationFinished();
     }),
@@ -3115,6 +3123,24 @@ const update = (
         const searchDetailBack =
           Boolean(model.searchSelection && route.searchSelection) &&
           sameSearchList(route, model);
+        const searchMailListBack =
+          !model.searchSelection &&
+          route.searchSelection &&
+          "mailboxId" in route.searchSelection &&
+          sameSearchList(route, model);
+        const mail = route.mailRoute;
+        const previousMail = model.mailRoute;
+        const mailListDistance =
+          mail?.id &&
+          previousMail &&
+          previousMail.folder === mail.folder &&
+          previousMail.mailboxId === mail.mailboxId
+            ? previousMail.id
+              ? (history.state?.mailListDistance ?? 0) > 0
+                ? history.state.mailListDistance + 1
+                : undefined
+              : 1
+            : undefined;
         return {
           model: from.model,
           commands: [
@@ -3124,6 +3150,8 @@ const update = (
               mode: "push",
               ...(collectionReturn ? { collectionReturn } : {}),
               ...(searchDetailBack ? { searchDetailBack } : {}),
+              ...(searchMailListBack ? { searchMailListBack } : {}),
+              ...(mailListDistance ? { mailListDistance } : {}),
             }),
           ],
         };
@@ -4532,6 +4560,17 @@ const update = (
         history.back();
       return { model };
     },
+    ReturnedFromSearchMail: ({ href }) => {
+      if (!model.searchMail) return { model };
+      if (
+        history.state?.searchDetailBack === true ||
+        history.state?.searchMailListBack === true
+      ) {
+        history.back();
+        return { model };
+      }
+      return { model, commands: [Navigate({ href, mode: "replace" })] };
+    },
     GotDependenciesMessage: ({ message }) => {
       const dependency = model.dependencies;
       if (!dependency) return { model };
@@ -4583,8 +4622,11 @@ const update = (
         return { model };
       const { pathname, search, hash } = window.location;
       const href = pathname + search + (closeDetail ? "" : hash);
-      const { searchDetailBack: _searchDetailBack, ...state } =
-        history.state ?? {};
+      const {
+        searchDetailBack: _searchDetailBack,
+        searchMailListBack: _searchMailListBack,
+        ...state
+      } = history.state ?? {};
       // Filtering replaces this entry. Loading another page keeps its selection.
       history.replaceState(
         closeDetail ? state : history.state,
@@ -5008,12 +5050,17 @@ const update = (
         model.account &&
         model.mailRoute?.id
       ) {
+        const distance = history.state?.mailListDistance;
+        if (Number.isSafeInteger(distance) && distance > 0) {
+          history.go(-distance);
+          return { model };
+        }
         return {
           model,
           commands: [
             Navigate({
               href: selectedMailboxUrl(folderPath(model.mailRoute.folder)),
-              mode: "push",
+              mode: "replace",
             }),
           ],
         };
@@ -5502,7 +5549,10 @@ const workspaceView = (
           selectionHref,
         )
       : model.searchMail
-        ? SearchMail.pane(model.searchMail, toSearchMailMessage, h)
+        ? {
+            ...SearchMail.pane(model.searchMail, toSearchMailMessage, h),
+            back: Message.ReturnedFromSearchMail({ href: listHref }),
+          }
         : undefined;
     return SearchView.view(
       searchContext(model),

@@ -621,6 +621,42 @@ const reader = (): typeof Inbox.Model.Type => ({
     senderRule: { address: "alex@example.com", priority: "automatic" },
   },
 });
+
+it.each([false, true])(
+  "runs the conversation toolbar archive action once for a manageable mailbox (archived=%s)",
+  (archived) => {
+    const state = reader();
+    const mailboxId = "personal";
+    const allowed = {
+      ...state,
+      folder: archived ? ("archive" as const) : ("inbox" as const),
+      manageableMailboxIds: [mailboxId],
+      thread: {
+        ...state.thread,
+        archived,
+        messages: [{ ...state.thread!.messages[0]!, mailboxId }],
+      },
+    };
+    const action = Inbox.Message.RequestedConversationArchive();
+    const pending = Inbox.update(allowed, action);
+    expect(pending.model.archiveRequest).toMatchObject({
+      id: first,
+      mailboxId,
+      archived: !archived,
+    });
+    expect(pending.commands).toHaveLength(1);
+    expect(Inbox.update(pending.model, action).commands).toBeUndefined();
+    for (const unavailable of [
+      { ...allowed, manageableMailboxIds: [] },
+      { ...allowed, folder: "sent" as const },
+      { ...allowed, folder: "trash" as const },
+    ]) {
+      expect(Inbox.conversationArchiveTarget(unavailable)).toBeUndefined();
+      expect(Inbox.update(unavailable, action).commands).toBeUndefined();
+    }
+  },
+);
+
 const menuAction = (item: string) =>
   Inbox.Message.GotMessageMenuMessage({
     message: DropdownMenu.Message.SelectedItem({ item }),

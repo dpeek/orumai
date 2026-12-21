@@ -8,16 +8,18 @@ import {
 } from "@orumai/ui/view-attributes";
 import {
   backIcon,
+  backIconPaths,
   button,
   buttonClassName,
   outlineIcon,
   skeleton,
   toolbar,
+  ToolbarAction,
 } from "@orumai/ui";
 import { Effect, Queue, Schema, Stream } from "effect";
 import * as Command from "./route-command.ts";
 import { UiSchema as MessageSchema } from "effect/ui";
-import { Mount as ElementMount } from "effect/ui";
+import { Component, Mount as ElementMount } from "effect/ui";
 
 type Html = View.Content<any> | string | false | null | undefined;
 type HtmlBuilder<Message> = BrowserHtml.H<Message>;
@@ -175,6 +177,35 @@ export const screenHeaderBack = <Message>(
     ...(props.attributes ?? []),
   ]).children([backIcon(h)]);
 
+export const detailNavigation = <Message>(
+  split: boolean,
+  label: string,
+  onPress: Message,
+  h: HtmlBuilder<Message>,
+) =>
+  ToolbarAction(
+    {
+      key: "navigation",
+      label: split ? "Close conversation" : label,
+      iconPaths: split ? ["m6 6 12 12M18 6 6 18"] : backIconPaths,
+      iconOnly: true,
+      onPress,
+    },
+    h,
+  );
+
+const FocusDetailNavigation = ElementMount.make(
+  "FocusDetailNavigation",
+  {},
+  (pane: HTMLElement) =>
+    Effect.sync(() => {
+      pane
+        .querySelector<HTMLElement>('[data-slot="toolbar-start"] button')
+        ?.focus({ preventScroll: true });
+      return Component.noop;
+    }),
+);
+
 export const workspaceSidebarHeader = <Message>(
   switcher: ScreenSwitcherSlot,
   h: HtmlBuilder<Message>,
@@ -191,6 +222,7 @@ export const workspace = <Message>(
     layout?: "stacked" | "split";
     header: Html;
     detailHeader?: Html;
+    detailToolbar?: { key: string; view: Html };
     sidebar?: {
       switcher: ScreenSwitcherSlot;
       content: Html;
@@ -227,7 +259,17 @@ export const workspace = <Message>(
       ? [h.div.class("workspace-sidebar").children([props.sidebar.content])]
       : []),
     props.list,
-    ...(props.detail ? [props.detail] : []),
+    ...(props.detailToolbar
+      ? [
+          h.div
+            .key(props.detailToolbar.key)
+            .class("workspace-detail-pane")
+            .onMount(FocusDetailNavigation())
+            .children([props.detailToolbar.view, props.detail]),
+        ]
+      : props.detail
+        ? [props.detail]
+        : []),
     ...(props.sheet ? [props.sheet] : []),
     ...(props.dialog ? [props.dialog] : []),
   ]);

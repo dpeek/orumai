@@ -113,7 +113,12 @@ export { spinner, spinnerIcon, spinnerIconPath, spinnerRotationClassName } from 
 export { visuallyHiddenStatus } from "./status.ts";
 export { themeBoundaryClassName } from "./theme.ts";
 export { compactToggleClassName } from "./toggle.ts";
-export { toolbar, toolbarClassName } from "./toolbar.ts";
+export {
+  DetailToolbar,
+  ToolbarAction,
+  toolbar,
+  toolbarClassName,
+} from "./toolbar.ts";
 export { ToastStackEntry } from "./toast-entry.ts";
 export { Stack as ToastStack } from "./toast.ts";
 export {

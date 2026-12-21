@@ -64,6 +64,7 @@ const Trigger = Schema.TaggedUnion({
   Link: {
     href: Schema.String,
     className: Schema.optionalKey(Schema.String),
+    disabled: Schema.optionalKey(Schema.Boolean),
     current: Schema.optionalKey(Schema.Boolean),
     unreadCount: Schema.optionalKey(Schema.Number),
   },
@@ -102,6 +103,7 @@ const WatchButtonActivation = Mount.makeStream(
 
 const TooltipProps = Schema.Struct({
   label: Schema.String,
+  textClassName: Schema.optionalKey(Schema.String),
   ariaLabel: Schema.optionalKey(Schema.String),
   description: Schema.optionalKey(Schema.String),
   iconPaths: Schema.Array(Schema.String),
@@ -110,6 +112,7 @@ const TooltipProps = Schema.Struct({
   ),
   iconSize: Schema.optionalKey(Schema.Number),
   spinning: Schema.optionalKey(Schema.Boolean),
+  busy: Schema.optionalKey(Schema.Boolean),
   side: Schema.optionalKey(Positioning.Side),
   align: Schema.optionalKey(Positioning.Align),
   disabled: Schema.optionalKey(Schema.Boolean),
@@ -181,6 +184,9 @@ export const IconTooltip = EffectHtml.component({
       trigger.className === undefined
         ? buttonClassName({ variant: "ghost", size: "icon-sm" })
         : `${trigger.className} ${focusRingClassName}`;
+    const text =
+      tooltip.textClassName &&
+      h.span.class(tooltip.textClassName).children(label);
     const root = h.div.class(
       rootClassName ?? stylex.props(styles.root).className ?? "",
     );
@@ -208,13 +214,20 @@ export const IconTooltip = EffectHtml.component({
                 .trigger(
                   h.a
                     .class(triggerClassName)
-                    .attr("href", trigger.href)
+                    .attr("href", trigger.disabled ? undefined : trigger.href)
+                    .attr("role", trigger.disabled ? "link" : undefined)
                     .attr("data-slot", "tooltip-trigger")
                     .attr("aria-label", ariaLabel ?? label)
+                    .attr(
+                      "aria-disabled",
+                      trigger.disabled ? "true" : undefined,
+                    )
+                    .attr("aria-busy", tooltip.busy ? "true" : undefined)
                     .attr("aria-current", trigger.current ? "page" : undefined),
                 )
                 .children(
                   icon,
+                  text,
                   trigger.unreadCount
                     ? h.span
                         .class(unreadBadgeClassName)
@@ -241,12 +254,13 @@ export const IconTooltip = EffectHtml.component({
                       "data-slot": "button",
                       "aria-label": ariaLabel ?? label,
                       "aria-disabled": trigger.disabled ? "true" : undefined,
+                      "aria-busy": tooltip.busy ? "true" : undefined,
                       "aria-controls": trigger.dialogId,
                       "aria-haspopup": trigger.dialogId ? "dialog" : undefined,
                       "aria-keyshortcuts": shortcut?.keys,
                     }),
                 )
-                .children(icon),
+                .children(icon, text),
           parts
             .positioner(
               h.div

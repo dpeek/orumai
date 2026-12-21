@@ -729,6 +729,29 @@ a.workspace-item-label {
   overflow-wrap: anywhere;
 }
 
+.workspace-detail-pane {
+  grid-area: detail;
+  grid-row: 1 / -1;
+  display: flex;
+  flex-direction: column;
+  min-inline-size: 0;
+  min-block-size: 0;
+}
+
+.workspace-stacked .workspace-detail-pane {
+  grid-area: items;
+}
+
+.workspace-detail-pane .workspace-detail {
+  flex: 1;
+}
+
+.search-workspace.workspace-stacked:has(> .workspace-detail-pane)
+  .search-header
+  :is([data-search-query], [data-slot="toolbar-controls"]) {
+  display: none;
+}
+
 .vault-empty,
 .workspace:not([data-panel]) .workspace-detail {
   padding: 1rem;
@@ -1981,20 +2004,10 @@ button {
   overflow-wrap: anywhere;
 }
 
-.inbox-conversation-title {
-  display: flex;
-  align-items: center;
-  gap: 0.375rem;
-}
-
 .inbox-conversation-heading h1 {
   margin: 0;
   font-size: 1.375rem;
   line-height: 1.2;
-}
-
-.inbox-conversation-title > div {
-  flex: none;
 }
 
 .inbox-conversation-heading > [data-slot="avatar-group"] {

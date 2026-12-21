@@ -21,7 +21,11 @@ vi.mock("@orumai/ui", () => ({
   marker: ({ label }: { label: string }) => label,
   timestamp: (value: number) => String(value),
 }));
-vi.mock("./mail-avatar.ts", () => ({ mailAvatar: vi.fn() }));
+vi.mock("./mail-avatar.ts", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./mail-avatar.ts")>()),
+  mailAvatar: vi.fn(),
+}));
+vi.mock("./people.ts", () => ({ profileInitials: vi.fn() }));
 
 const sentId = "0-0000000000001-00000000-0000-4000-8000-000000000001";
 const id = `${sentId}.eml`;
@@ -95,7 +99,8 @@ it("expands the older matching message and opens another message without writing
   expect(html).not.toContain("Received preview");
   expect(html.indexOf(id)).toBeLessThan(html.indexOf("Sent preview"));
   const handoff = `/app/mail/all/received/${sentId}?mailbox=team#message`;
-  expect(html).toContain(handoff);
+  expect(pane(loaded.model, send, inertHtml).openInMail).toBe(handoff);
+  expect(html).not.toContain(handoff);
 
   const openingSent = update(
     loaded.model,
@@ -104,7 +109,7 @@ it("expands the older matching message and opens another message without writing
   const showingSent = update(openingSent.model, await run(openingSent));
   expect(showingSent.model.active?.id).toBe(sentId);
   expect(render(showingSent.model)).toContain("Sent agenda");
-  expect(render(showingSent.model)).toContain(handoff);
+  expect(pane(showingSent.model, send, inertHtml).openInMail).toBe(handoff);
   expect(showingSent.commands).toBeUndefined();
   expect(fetch.mock.calls.map(([url]) => url)).toEqual([
     `/api/inbox/conversations/${id}?mailbox=team`,
@@ -139,7 +144,9 @@ it("shows a single sent match using the Mail sandbox without message actions", a
   expect(html).not.toMatch(
     /Delete message|Message actions|Reply|data-thread-message-id/,
   );
-  expect(html).toContain(`/app/mail/all/${sentId}?mailbox=team#message`);
+  expect(pane(model, send, inertHtml).openInMail).toBe(
+    `/app/mail/all/${sentId}?mailbox=team#message`,
+  );
 });
 
 it("keeps the match usable after a thread failure and retries only the conversation", async () => {
@@ -254,7 +261,7 @@ it("drops late results offline and reopens the same match on reconnect", async (
   const completed = await run(pending);
   const offline = unavailable(pending.model);
   expect(update(offline, completed).model.entry).toBeNull();
-  expect(render(offline)).not.toContain("Open in Mail");
+  expect(pane(offline, send, inertHtml).openInMail).toBeNull();
   const reconnected = open(offline);
   expect(update(reconnected.model, completed).model.entry).toBeNull();
   expect(update(reconnected.model, await run(reconnected)).model.entry).toEqual(

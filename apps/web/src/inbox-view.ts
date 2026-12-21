@@ -11,7 +11,6 @@ import { renderSection } from "./render-section.ts";
 import {
   Dialog,
   AlertDialog,
-  backIconPaths,
   buttonElement as button,
   NavigationDrawer,
   pillLinks,
@@ -26,7 +25,7 @@ import { map as mapMount } from "effect/ui/Mount";
 import * as Attachments from "./inbox-attachments.ts";
 import { composeView } from "./inbox-compose-view.ts";
 import {
-  conversationActions,
+  conversationToolbar,
   ConversationActions,
   conversationActionsProjection,
   Reader,
@@ -77,7 +76,7 @@ const Trash = Schema.Struct({
 const Screen = UiSchema.TaggedEnum({
   Sidebar: { navigation: Navigation },
   Drawer: { navigation: Navigation },
-  NavigationControls: { visible: Schema.Boolean, drawer: model.folderSheet },
+  NavigationControls: { drawer: model.folderSheet },
   ListControls: {
     filters: Schema.NullOr(model.filters),
     readOnly: model.readOnly,
@@ -90,7 +89,7 @@ const Screen = UiSchema.TaggedEnum({
   },
   Loading: { label: Schema.String },
   Layout: { split: Schema.Boolean },
-  ConversationActions: { actions: ConversationActions },
+  ConversationToolbar: { actions: ConversationActions, split: Schema.Boolean },
   Messages: { list: List },
   Reader: { reader: Reader },
   Composer: { compose: model.compose },
@@ -188,16 +187,8 @@ const InboxView = Html.component({
         Screen.match(h.props.screen, {
           Sidebar: ({ navigation }) => folderNavigation(navigation, h),
           Drawer: ({ navigation }) => drawerView(navigation, h),
-          NavigationControls: ({ visible, drawer }) =>
+          NavigationControls: ({ drawer }) =>
             h.div.class("inbox-navigation-controls").children(
-              !visible &&
-                button(h, {
-                  variant: "ghost",
-                  size: "icon-sm",
-                  onPress: interact(Message.RequestedBack()),
-                })
-                  .attr("aria-label", "Back")
-                  .children(outlineIcon(h, backIconPaths)),
               h.div.class("workspace-drawer-trigger").children(
                 button(h, {
                   variant: "ghost",
@@ -264,7 +255,8 @@ const InboxView = Html.component({
               .attr("aria-label", label)
               .children(outlineIcon(h, paths));
           },
-          ConversationActions: ({ actions }) => conversationActions(actions, h),
+          ConversationToolbar: ({ actions, split }) =>
+            conversationToolbar(actions, split, h),
           Messages: ({ list }) => listView(list, h),
           Reader: ({ reader }) => readerView(reader, h),
           Composer: ({ compose }) =>
@@ -386,9 +378,7 @@ export const view = <Parent>(
             ? `${mailbox.name} · ${Inbox.mailboxLabels[folder]}`
             : Inbox.mailboxLabels[folder],
           navigation: [
-            hosted(
-              Screen.NavigationControls({ visible, drawer: model.folderSheet }),
-            ),
+            hosted(Screen.NavigationControls({ drawer: model.folderSheet })),
           ],
           controls: [
             hosted(
@@ -419,24 +409,17 @@ export const view = <Parent>(
         },
         h,
       ),
-      detailHeader: split
-        ? screenHeader(
-            {
-              pane: "detail",
-              endControls:
-                selected && folder !== "trash"
-                  ? [
-                      hosted(
-                        Screen.ConversationActions({
-                          actions: conversationActionsProjection(model),
-                        }),
-                      ),
-                    ]
-                  : [],
-            },
-            h,
-          )
-        : null,
+      detailToolbar: selected
+        ? {
+            key: selected,
+            view: hosted(
+              Screen.ConversationToolbar({
+                actions: conversationActionsProjection(model),
+                split,
+              }),
+            ),
+          }
+        : undefined,
       sidebar: {
         switcher: screenSwitcher,
         content: hosted(Screen.Sidebar({ navigation })),
