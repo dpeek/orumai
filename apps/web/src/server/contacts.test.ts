@@ -1124,10 +1124,26 @@ it("opens and mutates a Search contact only in its private workspace grant", asy
     },
     filters,
   );
-  expect(local?.toSorted(compareSearchResults("title"))).toEqual([
-    ...first.results,
-    ...second.results,
-  ]);
+  const remote = [...first.results, ...second.results];
+  expect(remote).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({
+        id: person.id,
+        metadata: { kind: "contact", contactKind: "person", address },
+      }),
+      expect.objectContaining({
+        id: company.id,
+        metadata: {
+          kind: "contact",
+          contactKind: "company",
+          address: "company.example.com",
+        },
+      }),
+    ]),
+  );
+  expect(local?.toSorted(compareSearchResults("title"))).toEqual(
+    remote.map(({ metadata: _metadata, ...summary }) => summary),
+  );
   expect(await (await search(0, [other])).json()).toMatchObject({
     results: [],
     total: 0,

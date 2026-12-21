@@ -47,6 +47,7 @@ import {
   SearchWorkspace,
   selectedSearchTypes,
 } from "./search-contract.ts";
+import { searchResultSubtitle } from "./search-result-subtitle.ts";
 import * as Search from "./search.ts";
 import { clearTagChoice } from "./tag-picker.ts";
 import {
@@ -616,6 +617,7 @@ const resultCollection = (
   const hrefFor = searchSelectionHref(listHref);
   const selected = selection && hrefFor(selection);
   const aggregate = catalog.length > 1;
+  const groupedByWorkspace = aggregate && view.groupByWorkspace;
   const counts = new Map(
     groupCounts.map(({ workspaceId, count }) => [workspaceId, count]),
   );
@@ -643,34 +645,33 @@ const resultCollection = (
           media: outlineIcon(h, itemIcons[row.kind]),
           attributes: {
             "aria-current": ref && href === selected ? "page" : undefined,
-            "aria-description":
-              view.layout === "list" ? itemLabel(row.kind) : undefined,
           },
         };
       },
-      groupBy:
-        aggregate && view.groupByWorkspace
-          ? (row) => {
-              const workspaceId = searchResultWorkspace(row);
-              const count = counts.get(workspaceId);
-              return {
-                key: workspaceId ?? "mail",
-                label: `${labelFor(row)}${count === undefined ? "" : ` (${count})`}`,
-              };
-            }
-          : view.grouped
-            ? ({ kind }) => ({
-                key: kind,
-                label: kind === "mail" ? "Mail" : itemCatalog[kind].plural,
-              })
-            : undefined,
+      groupBy: groupedByWorkspace
+        ? (row) => {
+            const workspaceId = searchResultWorkspace(row);
+            const count = counts.get(workspaceId);
+            return {
+              key: workspaceId ?? "mail",
+              label: `${labelFor(row)}${count === undefined ? "" : ` (${count})`}`,
+            };
+          }
+        : view.grouped
+          ? ({ kind }) => ({
+              key: kind,
+              label: kind === "mail" ? "Mail" : itemCatalog[kind].plural,
+            })
+          : undefined,
       list: {
+        layout: "two-line",
         description: (row) =>
-          aggregate && !view.groupByWorkspace && row.kind !== "mail"
-            ? h.span.children(labelFor(row))
-            : view.grouped && !aggregate
-              ? date(row)
+          searchResultSubtitle(
+            row,
+            aggregate && !groupedByWorkspace && row.kind !== "mail"
+              ? labelFor(row)
               : undefined,
+          ),
       },
       table: {
         label: `${title} results`,

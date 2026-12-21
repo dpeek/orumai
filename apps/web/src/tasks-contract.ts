@@ -32,6 +32,13 @@ export const taskStatuses = [
   "canceled",
 ] as const;
 export const TaskStatus = Schema.Literals(taskStatuses);
+export const taskStatusLabels = {
+  "not-started": "Not started",
+  "in-progress": "In progress",
+  "in-review": "In review",
+  completed: "Complete",
+  canceled: "Cancelled",
+} satisfies Record<typeof TaskStatus.Type, string>;
 export const taskPriorities = ["low", "medium", "high", "urgent"] as const;
 export const TaskPriority = Schema.NullOr(Schema.Literals(taskPriorities));
 export const workspaceActorKinds = ["owner", "oru"] as const;

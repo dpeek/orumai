@@ -365,6 +365,7 @@ export const linkedCollection = <Row, Message>(
     link: (row: Row) => CollectionLinkProps<Message>;
     rowAttributes?: (row: Row) => Attributes<Message>;
     list?: {
+      layout?: ItemProps<Message>["layout"];
       description?: (row: Row) => Html | undefined;
       linkAttributes?: (row: Row) => Attributes<Message>;
       loading?: Html;
@@ -391,6 +392,7 @@ export const linkedCollection = <Row, Message>(
             href,
             title,
             media,
+            layout: list?.layout,
             description: list?.description?.(row),
             attributes: rowAttributes?.(row),
             linkAttributes: [

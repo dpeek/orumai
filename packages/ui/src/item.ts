@@ -72,6 +72,12 @@ const styles = stylex.create({
     minInlineSize: 0,
   },
   media: { flexShrink: 0 },
+  twoLineBody: { alignItems: "start" },
+  twoLineMedia: {
+    display: "flex",
+    alignItems: "center",
+    blockSize: "1.25rem",
+  },
   linkButton: {
     borderStyle: "none",
     padding: 0,
@@ -87,6 +93,10 @@ const styles = stylex.create({
     minInlineSize: 0,
     gap: "0.25rem",
   },
+  twoLineContent: {
+    gridTemplateColumns: "minmax(0, 1fr)",
+    gap: 0,
+  },
   title: {
     fontSize: "0.9375rem",
     fontWeight: 500,
@@ -96,6 +106,13 @@ const styles = stylex.create({
     color: controls.mutedForeground,
     fontSize: "0.8125rem",
   },
+  truncate: {
+    overflow: "hidden",
+    textOverflow: "ellipsis",
+    whiteSpace: "nowrap",
+  },
+  twoLineTitle: { lineHeight: "1.25rem" },
+  twoLineDescription: { lineHeight: "1.125rem" },
   actions: {
     position: "relative",
     zIndex: 1,
@@ -165,6 +182,7 @@ export type ItemProps<Message> = Readonly<{
   // Keep interactive media and descriptions outside the stretched row link.
   linkTitleOnly?: boolean;
   variant?: ItemVariant;
+  layout?: "two-line";
   target?: "_blank";
   media?: View.Input<NoInfer<Message>>;
   title: string;
@@ -180,10 +198,15 @@ export const item = <Message>(
 ): Html => {
   const descriptionId = `item-description-${props.key}`;
   const { variant = "default" } = props;
+  const twoLine = props.layout === "two-line";
   const link = (children: Html[]) =>
     applyAttributes(h.a, [
       attribute("data-slot", "item-link"),
-      attribute("class", stylex.props(styles.link).className ?? ""),
+      attribute(
+        "class",
+        stylex.props(styles.link, twoLine && styles.twoLineBody).className ??
+          "",
+      ),
       attribute("href", props.href!),
       attribute("aria-label", props.title),
       ...(props.description
@@ -199,15 +222,32 @@ export const item = <Message>(
     ]).children(children);
   const title = h.div
     .attr("data-slot", "item-title")
-    .class(itemClassNames.title)
+    .class(
+      stylex.props(
+        styles.title,
+        twoLine && styles.truncate,
+        twoLine && styles.twoLineTitle,
+      ).className ?? "",
+    )
     .children([props.title]);
   const content = [
     ...(props.media
-      ? [h.div.attr("data-slot", "item-media").class(itemClassNames.media).children(props.media)]
+      ? [
+          h.div
+            .attr("data-slot", "item-media")
+            .class(
+              stylex.props(styles.media, twoLine && styles.twoLineMedia)
+                .className ?? "",
+            )
+            .children(props.media),
+        ]
       : []),
     h.div
       .attr("data-slot", "item-content")
-      .class(itemClassNames.content)
+      .class(
+        stylex.props(styles.content, twoLine && styles.twoLineContent)
+          .className ?? "",
+      )
       .children([
         props.href && props.linkTitleOnly ? link([title]) : title,
         ...(props.description
@@ -215,7 +255,13 @@ export const item = <Message>(
               h.div
                 .attr("id", descriptionId)
                 .attr("data-slot", "item-description")
-                .class(itemClassNames.description)
+                .class(
+                  stylex.props(
+                    styles.description,
+                    twoLine && styles.truncate,
+                    twoLine && styles.twoLineDescription,
+                  ).className ?? "",
+                )
                 .children(props.description),
             ]
           : []),
@@ -226,12 +272,16 @@ export const item = <Message>(
       ? link(content)
       : h.div
           .attr("data-slot", "item-body")
-          .class(itemClassNames.body)
+          .class(
+            stylex.props(styles.body, twoLine && styles.twoLineBody)
+              .className ?? "",
+          )
           .children(content);
   return applyAttributes(h.li, [
     key(props.key),
     attribute("data-slot", "item"),
     attribute("data-variant", variant),
+    ...(props.layout ? [attribute("data-layout", props.layout)] : []),
     attribute("class", itemClassName(variant)),
     ...attributeList(props.attributes),
   ]).children([
@@ -299,7 +349,9 @@ export const itemDisclosure = <Message>(
                 listen("click", toggle.onClick),
                 ...attributeList(toggle.attributes),
               ]).children(props.summary)
-            : h.div.class(stylex.props(styles.summary).className ?? "").children(props.summary),
+            : h.div
+                .class(stylex.props(styles.summary).className ?? "")
+                .children(props.summary),
           ...(props.trailing
             ? [
                 h.div

@@ -38,7 +38,12 @@ import {
   type PickerTarget,
   propertyLabels,
 } from "./task-properties.ts";
-import { type Task, taskPriorities, taskStatuses } from "./tasks-contract.ts";
+import {
+  type Task,
+  taskPriorities,
+  taskStatusLabels,
+  taskStatuses,
+} from "./tasks-contract.ts";
 import { Message, type Model } from "./tasks.ts";
 import { workspaceSourceLabel } from "./workspace.ts";
 
@@ -49,13 +54,13 @@ export type ViewInputs = {
 };
 export type TaskRowValue = { label: string; icon: readonly string[] };
 
-const statusDisplay = {
-  "not-started": { label: "Not started", icon: circleDotDashedIconPaths },
-  "in-progress": { label: "In progress", icon: clockIconPaths },
-  "in-review": { label: "In review", icon: userCheckIconPaths },
-  completed: { label: "Complete", icon: circleCheckIconPaths },
-  canceled: { label: "Cancelled", icon: circleXIconPaths },
-} satisfies Record<Task["status"], TaskRowValue>;
+const statusIcons = {
+  "not-started": circleDotDashedIconPaths,
+  "in-progress": clockIconPaths,
+  "in-review": userCheckIconPaths,
+  completed: circleCheckIconPaths,
+  canceled: circleXIconPaths,
+} satisfies Record<Task["status"], readonly string[]>;
 const priorityDisplay = {
   "": { label: "No priority", icon: circleDashedIconPaths },
   low: { label: "Low", icon: signalLowIconPaths },
@@ -73,8 +78,8 @@ export const taskAssigneeLabel = (
 
 export const statusOptions = taskStatuses.map((value) => ({
   value,
-  label: statusDisplay[value].label,
-  iconPaths: statusDisplay[value].icon,
+  label: taskStatusLabels[value],
+  iconPaths: statusIcons[value],
   iconClassName: `task-property-icon task-status-${value}`,
 }));
 export const priorityOptions = (["", ...taskPriorities] as const).map(

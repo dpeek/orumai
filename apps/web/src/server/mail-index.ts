@@ -538,6 +538,39 @@ const withPeople = <
   };
 };
 
+export const mailSearchPeopleColumns =
+  'm.folder, m.sender AS "from", m.recipient AS "to", m.people';
+export type MailSearchPeople = {
+  folder: string | null;
+  from: string | null;
+  to: string | null;
+  people: string | null;
+};
+
+export const mailSearchCorrespondent = ({
+  folder,
+  from,
+  to,
+  people,
+}: MailSearchPeople) => {
+  const message = withPeople({ from: from ?? "", to: to ?? "", people });
+  const recipient =
+    folder === "sent" && mailPeople(() => undefined, "", message.to).members[0];
+  const person =
+    folder === "sent"
+      ? recipient &&
+        (message.people.members.find(
+          ({ address }) =>
+            address.toLowerCase() === recipient.address.toLowerCase(),
+        ) ??
+          recipient)
+      : message.people.sender;
+  const correspondent =
+    (person && (person.name.trim() || person.address)) ||
+    (folder === "sent" ? message.to : message.from).trim();
+  return correspondent ? { correspondent } : {};
+};
+
 type MailCursor = NonNullable<ReturnType<typeof conversationCursor>>;
 type MailSearch = {
   view: Exclude<MailboxView, "trash">;
@@ -615,7 +648,7 @@ export const searchIndexedMailSubjects = async (
 ) => {
   const { results } = await db
     .prepare(
-      `SELECT m.id, m.subject, m.timestamp, m.thread_id AS threadId
+      `SELECT m.id, m.subject, m.timestamp, m.thread_id AS threadId, ${mailSearchPeopleColumns}
        FROM mail_index_messages m
        WHERE m.mailbox_id = ${mailboxSql(db)} AND m.deleted = 0
          AND ${scopedMailboxAccess(db, "m.mailbox_id")}
@@ -623,12 +656,14 @@ export const searchIndexedMailSubjects = async (
        ORDER BY ${sort === "title" ? "m.subject COLLATE NOCASE, m.id" : "m.timestamp DESC, m.id DESC"} LIMIT ?2`,
     )
     .bind(JSON.stringify(words), limit)
-    .all<{
-      id: string;
-      subject: string;
-      timestamp: number;
-      threadId: string;
-    }>();
+    .all<
+      MailSearchPeople & {
+        id: string;
+        subject: string;
+        timestamp: number;
+        threadId: string;
+      }
+    >();
   return results;
 };
 

@@ -46,14 +46,21 @@ import { privateHeaders } from "./api-response.ts";
 import { readableItemReference, validItemId } from "./items-store.ts";
 import { privateMailMatches } from "./private-mail-relations.ts";
 import { titleWordsSql, searchOrderSql } from "./search-sql.ts";
-import { initialSoup } from "./soup-scope.ts";
+import { initialSoup, initialWorkspace } from "./soup-scope.ts";
 import {
   mailIndexCoverage,
+  mailSearchCorrespondent,
   mailSearchCounts,
+  mailSearchPeopleColumns,
+  type MailSearchPeople,
   newestMatchingMailSubject,
   searchIndexedMailSubjects,
 } from "./mail-index.ts";
 import { mailboxAccess, mailDatabase, readableMailboxes } from "./mailbox.ts";
+import {
+  searchItemMetadata,
+  searchItemMetadataColumn,
+} from "./search-item-metadata.ts";
 import {
   readableWorkspaceIndexes,
   type WorkspaceActor,
@@ -85,9 +92,14 @@ const searchItems = async (
   format: string | null | undefined,
 ) => {
   const visible = readableItemReference(format);
+  const order =
+    sort === "title"
+      ? "title COLLATE NOCASE, id"
+      : "timestamp DESC, kind, id DESC";
   const { results } = await db
     .prepare(
-      `WITH ${initialSoup("items", "item_tags", "item_relations", "links")}
+      `WITH ${initialSoup("items", "item_tags", "item_relations", "links")},
+       page AS MATERIALIZED (
        SELECT i.id, i.title, i.kind, i.updated_at AS timestamp
        FROM items i
        WHERE i.account_id = ?1 AND i.kind IN (SELECT value FROM json_each(?2)) AND ${visible}
@@ -111,7 +123,9 @@ const searchItems = async (
                 )`
              : ""
          }
-       ORDER BY ${sort === "title" ? "i.title COLLATE NOCASE, i.id" : "i.updated_at DESC, i.kind, i.id DESC"} LIMIT ?4`,
+       ORDER BY ${order} LIMIT ?4)
+       SELECT page.*, ${searchItemMetadataColumn(`(${initialWorkspace})`)}
+       FROM page ORDER BY ${order}`,
     )
     .bind(
       account,
@@ -121,8 +135,11 @@ const searchItems = async (
       tagIds.length ? JSON.stringify(tagIds) : null,
       ...(relation ? [relation.id] : []),
     )
-    .all<ItemSearchResult>();
-  return results;
+    .all<Omit<ItemSearchResult, "metadata"> & { metadata: string | null }>();
+  return results.map(({ metadata, ...item }) => ({
+    ...item,
+    ...searchItemMetadata(metadata),
+  }));
 };
 
 const searchMail = async (
@@ -145,14 +162,17 @@ const searchMail = async (
       );
       return {
         incomplete: coverage === "incomplete",
-        results: rows.map(({ subject, id, timestamp, threadId }) => ({
-          id,
-          timestamp,
-          kind: "mail" as const,
-          title: subject,
-          mailboxId,
-          threadId,
-        })),
+        results: rows.map(
+          ({ subject, id, timestamp, threadId, ...people }) => ({
+            id,
+            timestamp,
+            kind: "mail" as const,
+            title: subject,
+            mailboxId,
+            threadId,
+            ...mailSearchCorrespondent(people),
+          }),
+        ),
       };
     }),
   );
@@ -421,6 +441,8 @@ const aggregateSearch = async (
          AND m.deleted = 0 AND ${latestMail}`
     : "SELECT * FROM matched";
   const order = searchOrderSql(sort);
+  const withMailPeople =
+    searchMailAllowed || privateReference?.source === "workspace";
   const window = searchPageWindow(offset, includePrevious);
   const sourceGaps = coverageKinds.flatMap((kind) => {
     const source = workspaceProjections[kind];
@@ -441,7 +463,15 @@ const aggregateSearch = async (
   const [catalog, page, counts, coverage, mail] = await db.batch([
     metadata,
     db
-      .prepare(`${matching} ${pageRows} ORDER BY ${order} LIMIT ? OFFSET ?`)
+      .prepare(
+        `${matching},
+        page AS MATERIALIZED (${pageRows} ORDER BY ${order} LIMIT ? OFFSET ?)
+        SELECT page.*, ${searchItemMetadataColumn("page.workspaceId")}
+          ${withMailPeople ? `, ${mailSearchPeopleColumns}` : ""}
+        FROM page
+        ${withMailPeople ? "LEFT JOIN mail_index_messages m ON m.mailbox_id = page.mailboxId AND m.id = page.id" : ""}
+        ORDER BY ${order}`,
+      )
       .bind(...bindings, window.size, window.start),
     db
       .prepare(
@@ -519,7 +549,14 @@ const aggregateSearch = async (
   }[];
   if (mailCount) groups.push({ workspaceId: null, count: mailCount });
   const items = (
-    page!.results as unknown as (typeof SearchResponse.Type)["results"]
+    page!.results as unknown as readonly (
+      | (Extract<
+          (typeof SearchResponse.Type)["results"][number],
+          { kind: "mail" }
+        > &
+          MailSearchPeople)
+      | (Omit<ItemSearchResult, "metadata"> & { metadata: string | null })
+    )[]
   ).map((row) => {
     const { id, title, timestamp } = row;
     return row.kind === "mail"
@@ -530,6 +567,7 @@ const aggregateSearch = async (
           timestamp,
           mailboxId: row.mailboxId,
           threadId: row.threadId,
+          ...mailSearchCorrespondent(row),
         }
       : {
           id,
@@ -538,6 +576,7 @@ const aggregateSearch = async (
           timestamp,
           workspaceId: row.workspaceId,
           workspaceName: row.workspaceName,
+          ...searchItemMetadata(row.metadata),
         };
   });
   return {

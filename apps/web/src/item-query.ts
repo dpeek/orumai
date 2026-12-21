@@ -14,6 +14,7 @@ import {
   itemsAccessHeader,
   itemReadHeaders,
   itemsAccountHeader,
+  type IndexedItem,
   type ItemIndex,
   type ItemSource,
 } from "./item-sync-contract.ts";
@@ -32,6 +33,7 @@ import {
   decodeWorkspaceSearchPage,
   compareSearchResults,
   itemSearchRules,
+  type ItemSearchMetadata,
   matchesTitleWords,
   pageSearchResults,
   scopedItemIds,
@@ -62,6 +64,44 @@ export type ItemQuery = {
   limit?: number;
   projectIds?: readonly string[];
   ready?: boolean;
+};
+
+const itemSearchMetadata = (
+  item: IndexedItem,
+  projects: ReadonlyMap<string, string>,
+): ItemSearchMetadata | undefined => {
+  const { kind, task, project, file, contact } = item;
+  switch (kind) {
+    case "task":
+      return (
+        task && {
+          kind,
+          status: task.status,
+          projectName: projects.get(task.projectId ?? "") ?? null,
+        }
+      );
+    case "project":
+      return project && { kind, description: project.description };
+    case "file":
+      return (
+        file && {
+          kind,
+          mediaType: file.mediaType,
+          size: file.size,
+          authored: file.authored,
+        }
+      );
+    case "contact":
+      if (!contact) return undefined;
+      return {
+        kind,
+        contactKind: contact.kind,
+        address:
+          (contact.kind === "company"
+            ? contact.domains[0]
+            : contact.addresses[0]) ?? null,
+      };
+  }
 };
 
 export const queryItemIndex = (
@@ -95,6 +135,11 @@ export const queryItemIndex = (
       )
     : null;
   const projects = new Set(projectIds);
+  const projectNames = new Map(
+    index.items
+      .filter(({ kind }) => kind === "project")
+      .map(({ id, title }) => [id, title]),
+  );
   const matches = index.items
     .filter((item) => {
       if ((kind && item.kind !== kind) || (kinds && !kinds.includes(item.kind)))
@@ -113,12 +158,17 @@ export const queryItemIndex = (
       if (blocked && !isReadyTask(item.task, item.id, blocked)) return false;
       return matchesTitleWords(item.title, words);
     })
-    .map(({ kind, id, title, updatedAt }) => ({
-      kind,
-      id,
-      title,
-      timestamp: updatedAt,
-    }));
+    .map((item) => {
+      const { kind, id, title, updatedAt } = item;
+      const metadata = itemSearchMetadata(item, projectNames);
+      return {
+        kind,
+        id,
+        title,
+        timestamp: updatedAt,
+        ...(metadata ? { metadata } : {}),
+      };
+    });
   return matches.sort(compareSearchResults(sort)).slice(0, limit);
 };
 

@@ -115,9 +115,12 @@ it("paginates globally with scoped identities, filters, readiness, and access ch
     ]);
     if (source.initial) putItem(scope, tag, "tag", "Launch");
     putItem(scope, project, "project", "Launch");
+    const description = source.initial
+      ? "Private launch plan"
+      : "Shared launch plan";
     sqlite.run(
-      "INSERT INTO workspace_task_projects (workspace_id, id, name, repository_url, base_branch, created_at) VALUES (?, ?, 'Launch', 'https://example.test/project', 'main', 1)",
-      [scope, project],
+      "INSERT INTO workspace_task_projects (workspace_id, id, name, repository_url, base_branch, created_at, description) VALUES (?, ?, 'Launch', 'https://example.test/project', 'main', 1, ?)",
+      [scope, project, description],
     );
     const items: IndexedItem[] = [
       { id: tag, kind: "tag", title: "Launch", updatedAt: 10, tagIds: [] },
@@ -127,6 +130,12 @@ it("paginates globally with scoped identities, filters, readiness, and access ch
         title: "Launch",
         updatedAt: 10,
         tagIds: [],
+        project: {
+          createdAt: 1,
+          repositoryUrl: "https://example.test/project",
+          baseBranch: "main",
+          description,
+        },
       },
     ];
     const addTask = (taskId: string, status: "not-started" | "completed") => {

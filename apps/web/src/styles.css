@@ -624,17 +624,12 @@ a.workspace-item-label {
   overflow-anchor: auto;
 }
 
-/* Keep native links in tab order and remember the height of wrapped titles. */
-.search-workspace .workspace-results [data-slot="item"]:not(:focus-within) {
-  content-visibility: auto;
-  /* Reserve the title height before rendering, excluding row padding. */
-  contain-intrinsic-block-size: auto 1.1875rem;
-}
-
+/* Reserve both lines before rendering and keep native links in tab order. */
 .search-workspace
   .workspace-results
-  [data-slot="item"]:has([data-slot="item-description"]) {
-  contain-intrinsic-block-size: auto 2.375rem;
+  [data-layout="two-line"]:not(:focus-within) {
+  content-visibility: auto;
+  contain-intrinsic-block-size: 2.375rem;
 }
 
 .search-workspace [data-column="kind"] {

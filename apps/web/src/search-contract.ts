@@ -1,6 +1,6 @@
 import { workspacePath } from "@orumai/core";
 import { Schema } from "effect";
-import { Person } from "./people-contract.ts";
+import { ContactKind, Person } from "./people-contract.ts";
 import {
   ItemReference,
   MailMessageSelection,
@@ -15,6 +15,7 @@ import {
   Tag,
 } from "./items-contract.ts";
 import { compareBinary } from "./replica-records.ts";
+import { projectDescriptionLimit } from "./task-projects-contract.ts";
 import { TaskStatus } from "./tasks-contract.ts";
 import { WorkspaceId } from "./workspaces-contract.ts";
 
@@ -262,9 +263,36 @@ export const scopedItemIds = (
   workspaceId: string,
 ) => refs.filter((ref) => ref.workspaceId === workspaceId).map(({ id }) => id);
 
+export const ItemSearchMetadata = Schema.Union([
+  Schema.Struct({
+    kind: Schema.Literal("task"),
+    status: TaskStatus,
+    projectName: Schema.NullOr(Schema.String),
+  }),
+  Schema.Struct({
+    kind: Schema.Literal("project"),
+    description: Schema.String.check(
+      Schema.isMaxLength(projectDescriptionLimit),
+    ),
+  }),
+  Schema.Struct({
+    kind: Schema.Literal("file"),
+    mediaType: Schema.String,
+    size: Schema.Natural,
+    authored: Schema.Boolean,
+  }),
+  Schema.Struct({
+    kind: Schema.Literal("contact"),
+    contactKind: ContactKind,
+    address: Schema.NullOr(Schema.String),
+  }),
+]);
+export type ItemSearchMetadata = typeof ItemSearchMetadata.Type;
+
 export const ItemSearchResult = Schema.Struct({
   ...ItemSummary.fields,
   timestamp: Schema.Number,
+  metadata: Schema.optionalKey(ItemSearchMetadata),
   workspaceId: Schema.optionalKey(WorkspaceId),
   workspaceName: Schema.optionalKey(Schema.String),
 });
@@ -303,6 +331,7 @@ export const SearchResult = Schema.Union([
     kind: Schema.Literal("mail"),
     ...MailMessageSelection.fields,
     threadId: Schema.optionalKey(Schema.String),
+    correspondent: Schema.optionalKey(Schema.String),
   }),
 ]);
 export type SearchResult = typeof SearchResult.Type;

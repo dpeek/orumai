@@ -172,6 +172,18 @@ it("searches scoped titles and the newest matching message per owned conversatio
     0,
     0,
   );
+  sqlite.run(
+    `UPDATE mail_index_messages
+     SET sender = 'Mailbox owner <owner@example.test>',
+       recipient = 'Sam Rivera <sam@example.test>'
+     WHERE mailbox_id = 'personal' AND id = ?`,
+    [messageId(2)],
+  );
+  sqlite.run(
+    `UPDATE mail_index_messages SET folder = 'inbox', sender = 'Avery Chen <avery@example.test>'
+     WHERE mailbox_id = 'work' AND id = ?`,
+    [messageId(2)],
+  );
 
   const search = async (parameters: string, cookie = owner) => {
     const response = await call(
@@ -198,8 +210,18 @@ it("searches scoped titles and the newest matching message per owned conversatio
     canceled,
   ]);
   expect(all.results.filter(({ kind }) => kind === "mail")).toMatchObject([
-    { mailboxId: "personal", title: "Re: Atlas Project" },
-    { mailboxId: "work", title: "Fwd: Atlas Project" },
+    {
+      mailboxId: "personal",
+      title: "Re: Atlas Project",
+      correspondent: "Sam Rivera",
+      timestamp: 60,
+    },
+    {
+      mailboxId: "work",
+      title: "Fwd: Atlas Project",
+      correspondent: "Avery Chen",
+      timestamp: 30,
+    },
   ]);
   expect(all.mailIncomplete).toBe(true);
   const browse = await search("workspace=all");
@@ -219,6 +241,7 @@ it("searches scoped titles and the newest matching message per owned conversatio
       threadId: "thread",
       title: "Fwd: Atlas Project",
       timestamp: 30,
+      correspondent: "Avery Chen",
     },
   ]);
   expect(browse.mailIncomplete).toBe(true);
@@ -761,7 +784,13 @@ it("filters direct links in both directions before sorting and limiting results"
     tagIds: [],
   });
   expect(projects).toEqual([
-    { id: project.id, kind: "project", title: project.name, timestamp: 1200 },
+    {
+      id: project.id,
+      kind: "project",
+      title: project.name,
+      timestamp: 1200,
+      metadata: { kind: "project", description: "" },
+    },
   ]);
   expect(
     (
