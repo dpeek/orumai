@@ -2,6 +2,10 @@ import { Schema } from "effect";
 import { ItemId } from "./items-contract.ts";
 import { McpDiagnostic } from "./mcp-diagnostic.ts";
 import { runnerRepositoryName } from "./project-chat-contract.ts";
+import {
+  requirementCheckIds,
+  requirementChecks,
+} from "./requirement-checks.ts";
 import { Project } from "./task-projects-contract.ts";
 import {
   DeliveryAttempt,
@@ -58,12 +62,22 @@ export const ReviewedRequirements = Schema.Array(
   Schema.Struct(requirementTarget),
 ).check(Schema.isMaxLength(30));
 export type ReviewedRequirements = typeof ReviewedRequirements.Type;
-// Inspection reads immutable Git objects. It never runs a check or certifies
-// delivery. The runner confirms the exact cited lines were shown to Codex.
-const sourceLine = Schema.Struct({
-  path: text(500),
-  line: Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 256_000 })),
+// Codex can only inspect source. Only the runner may supply a fixture result,
+// after matching the cited assertion to a case it ran on this commit.
+const lineNumber = Schema.Int.check(
+  Schema.isBetween({ minimum: 1, maximum: 256_000 }),
+);
+const sourceLine = Schema.Struct({ path: text(500), line: lineNumber });
+const fixtureCheck = Schema.Struct({
+  id: Schema.Literals(requirementCheckIds),
+  result: Schema.Literals(["passed", "failed", "unavailable"]),
 });
+const checkedCase = Schema.Struct({
+  ...fixtureCheck.fields,
+  firstLine: lineNumber,
+  lastLine: lineNumber,
+});
+export type CheckedCase = typeof checkedCase.Type;
 const inspection = {
   status: Schema.Literals(["supported", "gap", "uncertain"]),
   summary: text(500),
@@ -80,6 +94,12 @@ const inspectionResult = Schema.Struct({
 const inspectionResults = Schema.Array(inspectionResult).check(
   Schema.isMaxLength(inspectionLimit),
 );
+const runnerInspections = Schema.Array(
+  Schema.Struct({
+    ...inspectionResult.fields,
+    check: Schema.optionalKey(checkedCase),
+  }),
+).check(Schema.isMaxLength(inspectionLimit));
 const inspectionTarget = Schema.Struct({
   goalId: ItemId,
   ...requirementTarget,
@@ -88,11 +108,26 @@ export type InspectionTarget = typeof inspectionTarget.Type;
 export const RequirementInspection = Schema.Struct({
   ...requirementTarget,
   ...inspection,
+  check: Schema.optionalKey(fixtureCheck),
   commit,
   at: Schema.Int,
   current: Schema.Boolean,
 });
 export type RequirementInspection = typeof RequirementInspection.Type;
+export const validInspectionCheck = ({
+  check,
+  test,
+}: Pick<RequirementInspection, "check" | "test">) =>
+  !check || (test !== null && requirementChecks[check.id]?.file === test.path);
+export const citesCheckedCase = (
+  test: RequirementInspection["test"],
+  check: CheckedCase,
+) =>
+  test !== null &&
+  validInspectionCheck({ test, check }) &&
+  test.line > check.firstLine &&
+  test.line < check.lastLine;
+
 const sourcePath = (path: string) =>
   path
     .split("/")
@@ -396,7 +431,7 @@ export const AutomaticPlanningRequest = Schema.Union([
     action: Schema.Literal("finish"),
     commit,
     ...AutomaticAnswer.fields,
-    inspections: Schema.optionalKey(inspectionResults),
+    inspections: Schema.optionalKey(runnerInspections),
   }),
   Schema.Struct({ ...lease, action: Schema.Literal("failed") }),
 ]);

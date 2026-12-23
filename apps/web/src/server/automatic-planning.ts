@@ -203,7 +203,8 @@ export async function finishAutomaticPlanning(
   const { requestId, leaseId } = input;
   const turn = await db
     .prepare(
-      `SELECT project_id AS projectId, evidence, inspections, commit_sha AS "commit", outcome, subject_id AS subjectId
+      `SELECT project_id AS projectId, evidence, inspections, commit_sha AS "commit", outcome, subject_id AS subjectId,
+      repository_url AS repositoryUrl, base_branch AS baseBranch
     FROM automatic_planning_turns WHERE request_id = ? AND lease_id = ? AND token_id = ?`,
     )
     .bind(requestId, leaseId, tokenId)
@@ -213,6 +214,8 @@ export async function finishAutomaticPlanning(
       commit: string;
       outcome: string | null;
       subjectId: string | null;
+      repositoryUrl: string;
+      baseBranch: string;
       inspections: string | null;
     }>();
   if (!turn || (input.action === "finish" && turn.commit !== input.commit))
@@ -248,6 +251,11 @@ export async function finishAutomaticPlanning(
   }
 
   const evidence: AutomaticEvidence = JSON.parse(turn.evidence);
+  if (
+    input.inspections?.some((r) => r.check) &&
+    (!automaticPlanningPilot(turn) || turn.baseBranch !== "main")
+  )
+    return false;
   const inspections = recordInspections(turn.inspections, input, evidence);
   if (inspections === false) return false;
   const draft = input.proposal;

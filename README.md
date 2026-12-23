@@ -122,8 +122,20 @@ During the same daily turn Oru can inspect up to five requirements missing
 evidence after an implementation. It checks previously unreviewed requirements
 first. In **Plan → Requirements**, expand a finding to see the reviewed commit,
 summary and exact lines Oru read. A supported finding needs both implementation
-code and a separate test. These are source readings only. Test execution and
-delivery records stay in History.
+code and a separate test.
+
+For Orumai on `main`, the runner can also run four fixed Worker tests during
+that turn. They cover concurrent planners, deferred and declined decisions,
+pausing and daily limits, and delivery history. The runner uses a disposable
+copy of the published commit, cached dependencies, an in-memory database and
+a sandbox with no network access. Setup and tests share a 45-second budget.
+Oru cannot select commands or supply test results.
+
+Plan shows a **Worker test** result only when Oru cites a line inside that
+test. **Passed** covers the named scenario. **Failed** flags an assertion
+failure for review. **Unavailable** means the runner could identify the
+scenario but could not confirm a result. Other findings show source evidence
+alone. Only History records whether an approved task shipped.
 
 A finding can be saved without adding anything to **Needs you**. Gaps and
 inconclusive findings remain visible in Plan. The latest completed automatic

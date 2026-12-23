@@ -5,7 +5,10 @@ import {
   type Goal,
   type ReviewFinding,
 } from "./decisions-contract.ts";
-import { requirementEvidence } from "./requirement-evidence.ts";
+import {
+  hasCurrentSupport,
+  requirementEvidence,
+} from "./requirement-evidence.ts";
 import type { TaskRun, DeliveryAttempt } from "./task-run-contract.ts";
 
 export type { ReviewFinding };
@@ -212,12 +215,29 @@ export function reviewGoal(
       b.at - a.at ||
       a.decisionId.localeCompare(b.decisionId),
   );
+  const evidence = requirementEvidence(goal, decisions);
+  // A failed fixture is actionable even when a past delivery covers the wording.
+  const failures = evidence.filter(
+    ({ inspection }) =>
+      inspection?.current && inspection.check?.result === "failed",
+  );
+  if (failures.length)
+    findings.push({
+      kind: "evidence",
+      title:
+        failures.length === 1
+          ? "Worker test failed"
+          : `Worker tests failed for ${failures.length} requirements`,
+      detail: failures
+        .slice(0, 3)
+        .map(({ text }) => text)
+        .join(" · "),
+    });
   if (latest) {
-    const missing = requirementEvidence(goal, decisions)
+    const missing = evidence
       .filter(
         ({ status, inspection }) =>
-          status !== "delivered" &&
-          !(inspection?.current && inspection.status === "supported"),
+          status !== "delivered" && !hasCurrentSupport(inspection),
       )
       .map((r) => r.text);
     const finding = deliveryFinding({ ...latest, missing });

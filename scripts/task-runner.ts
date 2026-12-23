@@ -22,6 +22,7 @@ import {
 } from "./task-runner/planning.ts";
 import { PublishQueue } from "./task-runner/publish-queue.ts";
 import { withTaskQueue } from "./task-runner/queue.ts";
+import { runRequirementHarness } from "./task-runner/requirement-harness.ts";
 import { gitOrigin, resolveBunCache } from "./task-runner/run.ts";
 import { lockRunner } from "./task-runner/runner-lock.ts";
 import { loadProjectSettings } from "./task-runner/settings.ts";
@@ -304,6 +305,7 @@ async function run(
         targets,
         join(runnerStateDirectory, "planning"),
         (error) => reportFailure("Automatic planning", error),
+        (options) => runRequirementHarness({ ...options, bunCache }),
       ),
       projectChatWorker(
         connection,

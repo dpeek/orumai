@@ -59,7 +59,11 @@ import {
   visibleGoals,
 } from "./decisions.ts";
 import { runnerRepositoryName } from "./project-chat-contract.ts";
-import { requirementEvidence } from "./requirement-evidence.ts";
+import { requirementChecks } from "./requirement-checks.ts";
+import {
+  hasCurrentSupport,
+  requirementEvidence,
+} from "./requirement-evidence.ts";
 import { searchPath } from "./search-contract.ts";
 import { runDisplay } from "./task-run-display.ts";
 import { latestRunDetails } from "./task-run-view.ts";
@@ -709,8 +713,9 @@ const backlogReview = (model: Model, data: Data, goal: Goal, h: H) => {
     const count = findings.filter((finding) => finding.kind === kind).length;
     if (count) summary.push(`${count} ${label}${count === 1 ? "" : "s"}`);
   }
-  if (findings.some(({ kind }) => kind === "evidence"))
-    summary.push("Check delivery evidence");
+  for (const { kind, decisionId, title } of findings)
+    if (kind === "evidence")
+      summary.push(decisionId ? "Check delivery evidence" : title);
   return h.details.attr("aria-label", "Backlog review").children(
     h.summary.children(summary.join(" · ")),
     h.ol.class("decision-activity").children(
@@ -747,7 +752,13 @@ const inspectionDetails = (
   now: number,
   h: H,
 ) => {
-  const { status, current, commit, summary, at, code, test } = inspection;
+  const { status, current, commit, summary, at, code, test, check } =
+    inspection;
+  const sourceLabel =
+    check && status === "supported"
+      ? "Supported in code"
+      : inspectionLabels[status];
+  const checkLabel = check && `Worker test ${check.result}`;
   const citation = (label: string, { path, line }: typeof code) => {
     const title = `${label} · ${path}#L${line}`;
     if (!repository) return h.span.children(title);
@@ -765,12 +776,21 @@ const inspectionDetails = (
     .attr("aria-label", `Code review · ${inspection.text}`)
     .children(
       h.summary.children(
-        current ? inspectionLabels[status] : "Earlier code review",
+        current ? sourceLabel : "Earlier code review",
+        checkLabel && ` · ${checkLabel}`,
         " · ",
         h.code.children(commit.slice(0, 8)),
       ),
-      !current && h.strong.children(inspectionLabels[status]),
+      !current && h.strong.children(sourceLabel),
       h.p.children(summary),
+      check &&
+        h.p
+          .attr("title", requirementChecks[check.id].title)
+          .children(
+            h.strong.children(checkLabel),
+            " · ",
+            requirementChecks[check.id].label,
+          ),
       h.div
         .class("decision-meta")
         .children(citation("Code", code), test && citation("Test", test)),
@@ -779,7 +799,11 @@ const inspectionDetails = (
         .children(
           "Oru reviewed the source ",
           timestamp(at, now, h),
-          " without running tests or checking a deployment.",
+          !check
+            ? ". No test result or deployment is linked to this review."
+            : check.result === "unavailable"
+              ? ". The test result was unavailable. No deployment was checked."
+              : ". The runner tested the Worker with an in-memory database. No deployment was checked.",
         ),
     );
 };
@@ -874,9 +898,7 @@ const goalDetail = (model: Model, data: Data, goal: Goal, h: H) => {
                       .class("decision-muted")
                       .children(
                         " · ",
-                        status === "stale" &&
-                          inspection?.current &&
-                          inspection.status === "supported"
+                        status === "stale" && hasCurrentSupport(inspection)
                           ? "No delivery linked to this version"
                           : evidenceLabels[status],
                       ),

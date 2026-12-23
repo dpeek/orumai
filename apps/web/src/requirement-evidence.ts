@@ -2,10 +2,16 @@ import {
   type Decision,
   type Goal,
   type RequirementInspection,
+  validInspectionCheck,
   validInspectionSources,
 } from "./decisions-contract.ts";
 
 type Status = "delivered" | "awaiting" | "stale" | "unreviewed";
+
+export const hasCurrentSupport = (inspection?: RequirementInspection) =>
+  inspection?.current === true &&
+  inspection.status === "supported" &&
+  (!inspection.check || inspection.check.result === "passed");
 
 // Delivery evidence only covers the wording and version reviewed at approval.
 export const requirementEvidence = (
@@ -50,7 +56,8 @@ export const requirementEvidence = (
       (item) =>
         item.text === text &&
         item.version === (versions.get(text) ?? goal.id) &&
-        validInspectionSources(item),
+        validInspectionSources(item) &&
+        validInspectionCheck(item),
     ),
   }));
 };

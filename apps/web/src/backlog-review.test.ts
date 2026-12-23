@@ -233,6 +233,48 @@ it("clears a gap only for current source and test evidence on the exact requirem
   );
 });
 
+it("keeps missing evidence open when a fixture fails or has no result", () => {
+  const inspected: RequirementInspection = {
+    ...requirement,
+    commit: "a".repeat(40),
+    current: true,
+    at: 6,
+    status: "supported",
+    summary: "The source supports the requirement.",
+    code: { path: "apps/web/src/server/automatic-planning.ts", line: 15 },
+    test: { path: "apps/web/src/server/decisions.test.ts", line: 1684 },
+    check: { id: "planning-race", result: "passed" },
+  };
+  const findings = (
+    patch: Partial<RequirementInspection>,
+    decision = approved,
+  ) =>
+    review([done], [decision], {
+      ...goal,
+      inspections: [{ ...inspected, ...patch }],
+    });
+  expect(findings({})).toEqual([]);
+  const missing = { kind: "evidence", decisionId: approved.id };
+  expect(findings({ current: false })).toMatchObject([missing]);
+  expect(findings({ status: "gap" })).toMatchObject([missing]);
+  expect(
+    findings({ test: { path: "other.test.ts", line: 1684 } }),
+  ).toMatchObject([missing]);
+  expect(
+    findings({ check: { id: "planning-race", result: "unavailable" } }),
+  ).toMatchObject([missing]);
+  const check = { id: "planning-race", result: "failed" } as const;
+  const failure = {
+    kind: "evidence",
+    title: "Worker test failed",
+    detail: requirement.text,
+  };
+  expect(findings({ check })).toMatchObject([failure, missing]);
+  expect(findings({ check }, receipt(delivered))).toMatchObject([failure]);
+  expect(findings({ check, current: false }, receipt(delivered))).toEqual([]);
+  expect(findings({ check, version: id() }, receipt(delivered))).toEqual([]);
+});
+
 it("surfaces outstanding risks and clears them after a successful recovery", () => {
   const risk = "Mobile flow untested";
   const unresolved = { ...delivered, unresolvedRisks: [risk] };

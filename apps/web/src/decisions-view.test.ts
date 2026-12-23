@@ -364,7 +364,7 @@ it.effect(
         .toHaveText(/Code and tests support this requirement/);
       scene
         .expect(details)
-        .toHaveText(/without running tests or checking a deployment/);
+        .toHaveText(/No test result or deployment is linked to this review/);
       const blob = `https://github.com/dpeek/orumai/blob/${inspection.commit}/src/`;
       scene
         .expect(HtmlLocator.role("link", { name: /Code · src/ }))
@@ -390,6 +390,81 @@ it.effect(
       earlier
         .expect(HtmlLocator.role("link", { name: /Test · src/, hidden: true }))
         .toBeAbsent();
+    }),
+);
+
+it.effect(
+  "separates source support, the pinned Worker test and deployment evidence",
+  () =>
+    Effect.gen(function* () {
+      const text = "Only one runner reserves the daily planning turn.";
+      const details = HtmlLocator.role("group", {
+        name: `Code review · ${text}`,
+      });
+      const review = HtmlLocator.role("group", { name: "Backlog review" });
+      for (const [result, current] of [
+        ["passed", true],
+        ["failed", true],
+        ["unavailable", true],
+        ["failed", false],
+      ] as const) {
+        const inspection: RequirementInspection = {
+          text,
+          version: goalId,
+          status: "supported",
+          summary: "The claim reserves a single daily turn.",
+          code: { path: "apps/web/src/server/automatic-planning.ts", line: 15 },
+          test: { path: "apps/web/src/server/decisions.test.ts", line: 1684 },
+          check: { id: "planning-race", result },
+          commit: "d".repeat(40),
+          at: 3,
+          current,
+        };
+        const scene = yield* routeScene(route, {
+          ...plan,
+          data: {
+            ...data,
+            goals: [
+              {
+                ...data.goals[0]!,
+                requirements: [text],
+                inspections: [inspection],
+              },
+            ],
+            projects: [
+              {
+                ...data.projects[0]!,
+                repositoryUrl: "git@github.com:dpeek/orumai.git",
+              },
+            ],
+          },
+        });
+        const source = current ? "Supported in code" : "Earlier code review";
+        scene
+          .expect(details)
+          .toHaveText(
+            new RegExp(`${source} · Worker test ${result} · dddddddd`),
+          );
+        scene.expect(details).toHaveText(/Concurrent planning by two runners/);
+        scene
+          .expect(details)
+          .toHaveText(
+            result === "unavailable"
+              ? /The test result was unavailable. No deployment was checked/
+              : /tested the Worker with an in-memory database. No deployment was checked/,
+          );
+        scene
+          .expect(
+            HtmlLocator.role("link", { name: /Test · apps/, hidden: true }),
+          )
+          .toHaveAttribute(
+            "href",
+            `https://github.com/dpeek/orumai/blob/${inspection.commit}/apps/web/src/server/decisions.test.ts#L1684`,
+          );
+        if (current && result === "failed")
+          scene.expect(review).toHaveText(/Worker test failed/);
+        else scene.expect(review).toBeAbsent();
+      }
     }),
 );
 

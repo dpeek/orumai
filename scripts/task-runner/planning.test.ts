@@ -9,10 +9,12 @@ import {
   planningVersionHeader,
   type AutomaticPlanningClaim,
   type AutomaticPlanningRequest,
+  type CheckedCase,
   type InspectionTarget,
   type PlanningClaim,
   type PlanningResult,
 } from "../../apps/web/src/decisions-contract.ts";
+import { requirementChecks } from "../../apps/web/src/requirement-checks.ts";
 import { taskRunnerEventsPath } from "../../apps/web/src/workspace-change-contract.ts";
 import type { openAppServer } from "./codex-server.ts";
 import { automaticPlanningWorker, planningWorker } from "./planning.ts";
@@ -63,6 +65,7 @@ function claim(): PlanningClaim {
   };
 }
 
+const race = requirementChecks["planning-race"];
 async function fixture(scripts?: Record<string, string>) {
   const dir = await mkdtemp(join(tmpdir(), "oru-planning-"));
   const remote = join(dir, "origin");
@@ -102,6 +105,16 @@ async function fixture(scripts?: Record<string, string>) {
   await writeFile(
     join(remote, "search.test.ts"),
     "expect(unique([1,1])).toEqual([1]);",
+  );
+  await mkdir(join(remote, "apps/web/src/server"), { recursive: true });
+  await writeFile(
+    join(remote, race.file),
+    [
+      `it("${race.title}", async () => {`,
+      "  expect(unique([1,1])).toEqual([1]);",
+      "});",
+      'it("other", () => {});',
+    ].join("\n"),
   );
   const manifest = join(remote, "package.json");
   if (scripts) await writeFile(manifest, JSON.stringify({ scripts }));
@@ -255,11 +268,14 @@ async function fixture(scripts?: Record<string, string>) {
     token,
     signal: shutdown.signal,
   };
+  const target = { project: pilot, remote, orumaiRelease: true };
+  const harness = vi.fn(async (): Promise<readonly CheckedCase[]> => []);
   const automaticWorker = automaticPlanningWorker(
     connection,
-    [{ project: pilot, remote }],
+    [target],
     root,
     failed,
+    harness,
     open,
   );
   return {
@@ -282,6 +298,8 @@ async function fixture(scripts?: Record<string, string>) {
     reads,
     subjects,
     automaticWorker,
+    target,
+    harness,
     connection,
     failed,
     shutdown,
@@ -497,6 +515,7 @@ it("investigates delivery evidence read-only and keeps review metadata out of pr
   });
   const turn = f.turns[0] as { input: [{ text: string }] };
   expect(JSON.parse(turn.input[0].text).subjects).toEqual(f.subjects);
+  expect(f.harness).not.toHaveBeenCalled();
   expect(f.tools[0]).toMatchObject({
     result: { success: true, contentItems: [{ text: "1: Published." }] },
   });
@@ -605,6 +624,93 @@ it("records only requirement citations read from the published code and tests in
   const count = f.turns.length;
   expect(await run(uncertain)).toEqual(failed);
   expect(f.turns).toHaveLength(count);
+  expect(await readdir(f.root)).toEqual([]);
+}, 15_000);
+
+it("only attaches the runner's own result to a read citation inside the checked case", async () => {
+  await using f = await fixture();
+  f.subjects[0] = {
+    goalId: goal.id,
+    taskId: null,
+    review: {
+      kind: "evidence",
+      title: "Deduplicate",
+      detail: "Missing proof.",
+    },
+  };
+  f.inspectionTargets.push({
+    goalId: goal.id,
+    text: "Deduplicate matches.",
+    version: goal.id,
+  });
+  f.reads.push({ path: "search.ts" }, { path: race.file });
+  const check: CheckedCase = {
+    id: "planning-race",
+    result: "passed",
+    firstLine: 1,
+    lastLine: 3,
+  };
+  f.harness.mockResolvedValue([check]);
+  const report = {
+    target: 0,
+    status: "supported",
+    summary: "The test expects one match.",
+    code: { path: "search.ts", line: 3 },
+    test: { path: race.file, line: 2 },
+  };
+  const inspect = async (inspection: object) => {
+    f.availability.idle = true;
+    f.replies.push({ proposal: null, inspections: [inspection] });
+    await (await f.automaticWorker.start())!.done;
+    return f.automatic.at(-1);
+  };
+  expect(await inspect(report)).toMatchObject({
+    action: "finish",
+    commit: f.commit,
+    inspections: [{ ...report, check }],
+  });
+  expect(f.harness).toHaveBeenCalledOnce();
+  expect(f.harness).toHaveBeenCalledWith({
+    checkout: expect.any(String),
+    commit: f.commit,
+    directory: expect.any(String),
+    signal: expect.any(AbortSignal),
+  });
+  const turn = f.turns[0] as { input: [{ text: string }] };
+  expect(JSON.parse(turn.input[0].text).fixtureChecks).toEqual([
+    {
+      file: race.file,
+      title: race.title,
+      firstLine: 1,
+      lastLine: 3,
+      result: "passed",
+    },
+  ]);
+  for (const line of [1, 3, 4]) {
+    const outside = { ...report, test: { path: race.file, line } };
+    expect(await inspect(outside)).toEqual(
+      expect.objectContaining({ action: "finish", inspections: [outside] }),
+    );
+  }
+  expect(await inspect({ ...report, check })).toMatchObject({
+    action: "failed",
+  });
+  for (const result of ["failed", "unavailable"] as const) {
+    f.harness.mockResolvedValueOnce([{ ...check, result }]);
+    expect(await inspect(report)).toMatchObject({
+      action: "finish",
+      inspections: [{ ...report, check: { ...check, result } }],
+    });
+  }
+  f.target.orumaiRelease = false;
+  f.harness.mockClear();
+  expect(await inspect(report)).toEqual(
+    expect.objectContaining({ action: "finish", inspections: [report] }),
+  );
+  expect(f.harness).not.toHaveBeenCalled();
+  f.target.orumaiRelease = true;
+  f.beforeReply.mockImplementationOnce(f.advanceBase);
+  expect(await inspect(report)).toMatchObject({ action: "failed" });
   expect(await readdir(f.root)).toEqual([]);
 }, 15_000);
 

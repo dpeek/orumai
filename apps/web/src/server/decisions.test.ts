@@ -2477,3 +2477,166 @@ it("continues a bounded inspection at the same commit and rechecks a new publish
     clock.mockRestore();
   }
 });
+
+const pauseRequirement = "Pausing automatic planning preserves manual planning";
+const pauseFinding = {
+  status: "supported",
+  summary: "The pilot setting gates the automatic turn only.",
+  code: { path: "apps/web/src/server/automatic-planning.ts", line: 41 },
+  test: { path: "apps/web/src/server/decisions.test.ts", line: 55 },
+};
+const pauseCheck = {
+  id: "planning-pause",
+  result: "passed",
+  firstLine: 50,
+  lastLine: 60,
+};
+const pauseQuestion = (goalId: string) => ({
+  goalId,
+  taskId: null,
+  question: "How should we verify planning while paused?",
+  rationale: "The source looks right but the fixture did not pass.",
+  options: ["Investigate the fixture", "Review manually"],
+  recommended: 0,
+});
+
+it("rejects malformed fixture checks and citations outside the named test", async () => {
+  using db = new Database(":memory:");
+  const f = await inspectionFixture(db, [pauseRequirement]);
+  const turn = await f.decode(await f.start());
+  const submit = async (overrides: object) =>
+    (
+      await f.auto({
+        ...inspectionResult(turn),
+        inspections: [
+          { target: 0, ...pauseFinding, check: pauseCheck, ...overrides },
+        ],
+      })
+    ).status;
+  for (const check of [
+    { ...pauseCheck, id: "custom" },
+    { ...pauseCheck, result: "skipped" },
+    { ...pauseCheck, firstLine: 0 },
+    { ...pauseCheck, lastLine: 256_001 },
+    { ...pauseCheck, lastLine: undefined },
+  ])
+    expect(await submit({ check })).toBe(400);
+  // An uncertain source finding alone permits a missing test. A check cannot.
+  expect(await submit({ status: "uncertain", test: null })).toBe(409);
+  expect(
+    await submit({
+      test: { ...pauseFinding.test, path: "other/decisions.test.ts" },
+    }),
+  ).toBe(409);
+  for (const line of [49, 50, 60, 61])
+    expect(await submit({ test: { ...pauseFinding.test, line } })).toBe(409);
+  expect((await f.snapshot()).goals[0]!.inspections ?? []).toEqual([]);
+  expect(await submit({})).toBe(204);
+});
+
+it("shares a fixture result across citations only when the outcomes and ranges agree", async () => {
+  using db = new Database(":memory:");
+  const f = await inspectionFixture(db, [
+    pauseRequirement,
+    "Honor the daily turn limit",
+  ]);
+  const turn = await f.decode(await f.start());
+  const submit = (check: typeof pauseCheck) =>
+    f.auto({
+      ...inspectionResult(turn),
+      inspections: [
+        { target: 0, ...pauseFinding, check: pauseCheck },
+        { target: 1, ...pauseFinding, check },
+      ],
+    });
+  for (const conflict of [
+    { result: "failed" },
+    { firstLine: 49 },
+    { id: "planning-race" },
+  ])
+    expect((await submit({ ...pauseCheck, ...conflict })).status).toBe(409);
+  expect((await submit(pauseCheck)).status).toBe(204);
+});
+
+it("pins a passed fixture check to the reserved requirement version and commit without releasing work", async () => {
+  using db = new Database(":memory:");
+  const f = await inspectionFixture(db);
+  const original = (await f.snapshot()).goals[0]!;
+  const before = await f.snapshot({
+    ...goal,
+    action: "updateGoal",
+    requestId: id(),
+    goalId: original.id,
+    revision: original.revision,
+    requirements: [pauseRequirement],
+  });
+  const version = before.goals[0]!.requirementVersions![0]!.version;
+  expect(version).not.toBe(original.id);
+  const sha = "c".repeat(40);
+  const turn = await f.decode(await f.start(undefined, sha));
+  const finish = (check: typeof pauseCheck) => ({
+    ...inspectionResult(turn),
+    inspections: [{ target: 0, ...pauseFinding, check }],
+  });
+  const result = finish(pauseCheck);
+  expect((await f.auto({ ...result, commit })).status).toBe(409);
+  expect(
+    (await f.auto({ ...result, proposal: pauseQuestion(original.id) })).status,
+  ).toBe(409);
+  for (let i = 0; i < 2; i++) expect((await f.auto(result)).status).toBe(204);
+  expect(
+    (await f.auto(finish({ ...pauseCheck, result: "failed" }))).status,
+  ).toBe(409);
+  const after = await f.snapshot();
+  expect(after.goals[0]!.inspections).toEqual([
+    {
+      ...pauseFinding,
+      text: pauseRequirement,
+      version,
+      commit: sha,
+      at: expect.any(Number),
+      current: true,
+      check: { id: pauseCheck.id, result: "passed" },
+    },
+  ]);
+  expect(after.tasks).toEqual(before.tasks);
+  expect(after.decisions).toEqual(before.decisions);
+  expect(after.planning).toEqual([]);
+  expect(db.query("SELECT * FROM task_approvals").all()).toHaveLength(1);
+  expect(db.query("SELECT * FROM decision_delivery_attempts").all()).toEqual(
+    [],
+  );
+});
+
+it("keeps one decision open when a fixture check fails or is unavailable despite supporting source", async () => {
+  for (const result of ["failed", "unavailable"]) {
+    using db = new Database(":memory:");
+    const f = await inspectionFixture(db, [pauseRequirement]);
+    const before = await f.snapshot();
+    const turn = await f.decode(await f.start());
+    const finish = {
+      ...inspectionResult(turn),
+      proposal: pauseQuestion(f.create.requestId),
+      inspections: [
+        { target: 0, ...pauseFinding, check: { ...pauseCheck, result } },
+      ],
+    };
+    for (let i = 0; i < 2; i++) expect((await f.auto(finish)).status).toBe(204);
+    const after = await f.snapshot();
+    expect(after.goals[0]!.inspections).toMatchObject([
+      { status: "supported", check: { id: pauseCheck.id, result } },
+    ]);
+    expect(after.decisions.filter((d) => d.status === "open")).toMatchObject([
+      {
+        id: turn.requestId,
+        goalId: f.create.requestId,
+        question: finish.proposal.question,
+      },
+    ]);
+    expect(after.tasks).toEqual(before.tasks);
+    expect(after.planning).toEqual([]);
+    expect(db.query("SELECT * FROM decision_delivery_attempts").all()).toEqual(
+      [],
+    );
+  }
+});

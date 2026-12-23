@@ -94,7 +94,10 @@ export const reviewTables = `
 export const reviewFields = `
   'candidates', json((SELECT json_group_array(json_object(
     'goalId', id, 'text', value, 'version', version, 'lastCommit', commit_sha, 'lastStatus', status))
-    FROM (SELECT m.id, m.value, m.version, i.commit_sha, json_extract(i.finding,'$.status') AS status
+    FROM (SELECT m.id, m.value, m.version, i.commit_sha,
+        CASE WHEN json_extract(i.finding,'$.status') = 'supported'
+          AND json_extract(i.finding,'$.check.result') IN ('failed','unavailable')
+          THEN 'uncertain' ELSE json_extract(i.finding,'$.status') END AS status
       FROM missing m JOIN project_goals g ON g.id = m.id
       JOIN recent_deliveries d ON d.goal_id = m.id AND d.rank = 1
       LEFT JOIN inspected i ON i.id = m.id AND i.key = m.key AND i.rank = 1

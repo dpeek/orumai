@@ -1,5 +1,6 @@
 import { Schema } from "effect";
 import {
+  citesCheckedCase,
   inspectionLimit,
   RequirementInspection,
   validInspectionSources,
@@ -94,9 +95,30 @@ export function recordInspections(
   const targets: InspectionTarget[] = reserved ? JSON.parse(reserved) : [];
   const reports = input.inspections ?? [];
   const byTarget = new Map(reports.map((r) => [r.target, r]));
+  // One fixture run per turn. Multiple requirements may cite the same
+  // scenario, but they must agree on its bounds and outcome.
+  const checks = reports.flatMap(({ check }) => (check ? [check] : []));
+  for (const check of checks) {
+    if (
+      checks.some((other) =>
+        other.id === check.id
+          ? other.firstLine !== check.firstLine ||
+            other.lastLine !== check.lastLine ||
+            other.result !== check.result
+          : other.firstLine <= check.lastLine &&
+            other.lastLine >= check.firstLine,
+      )
+    )
+      return false;
+  }
   if (
     reports.length !== byTarget.size ||
-    reports.some((r) => !targets[r.target] || !validInspectionSources(r))
+    reports.some(
+      (r) =>
+        !targets[r.target] ||
+        !validInspectionSources(r) ||
+        (r.check && !citesCheckedCase(r.test, r.check)),
+    )
   )
     return false;
   if (!targets.length) return null;
@@ -104,8 +126,15 @@ export function recordInspections(
     const target = { goalId, text, version };
     const report = byTarget.get(index);
     if (!report) return target;
-    const { code, test, status, summary } = report;
-    return { ...target, status, summary, code, test };
+    const { code, test, status, summary, check } = report;
+    return {
+      ...target,
+      status,
+      summary,
+      code,
+      test,
+      ...(check ? { check } : {}),
+    };
   });
   // Don't open an owner question solely about a gap this review resolved.
   // Release uncertainty and outstanding failures still need attention.
@@ -129,7 +158,12 @@ export function recordInspections(
           supported.add(c.text);
       }
       for (const r of saved) {
-        if (r.goalId === goalId && "status" in r && r.status === "supported")
+        if (
+          r.goalId === goalId &&
+          "status" in r &&
+          r.status === "supported" &&
+          (!r.check || r.check.result === "passed")
+        )
           supported.add(r.text);
       }
       if (delivery.missing.every((text) => supported.has(text))) return false;
