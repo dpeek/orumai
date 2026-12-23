@@ -123,7 +123,7 @@ An offline device cannot receive a revocation or immediately erase its on-disk c
 
 ## Task view mirror retirement rehearsal
 
-**Decision: no-go for retirement.** The SQLite and Worker drills establish backup and rollback behavior on synthetic fixtures. The direct-SQL compatibility baseline and local rollback Worker come from `a7371eb`, the parent of the change that introduced `saved_views`. Retirement still requires a compatible approved rollback artifact, a production restore, and the operator checks below.
+**Decision: no-go for retirement.** The SQLite and Worker drills establish backup and rollback behavior on synthetic fixtures. The direct-SQL and legacy Tasks Worker baselines come from `a7371eb`, the parent of the change that introduced `saved_views`. The Soup-capable candidate passed the local rehearsal with the mirror and triggers in place. Retirement still requires a compatible approved rollback artifact, a production restore, and the operator checks below.
 
 | Dependency | What to check before retirement |
 | --- | --- |
@@ -148,7 +148,7 @@ The retirement test skips when the archive tools are absent. Check that it ran. 
 - The other copy shows that a bare mirror drop breaks legacy reads, writes and account cleanup. Current reads still work, but writes through the dangling triggers fail, including a Files view update. With the dangling trigger references removed in that copy, current writes succeed and the older writer and mirror audits still fail.
 - On that latest copy, the test rebuilds only the mirror from canonical rows using the backup's schema. The older writer sees a view created after the simulated cutover, honors a deletion receipt accepted after cutover, and can write again. The rebuild preserves the existing feed page and creates no new feed entries. Restoring the original snapshot as the live database would lose the intervening writes.
 
-### Reproduce the Worker swap
+### Reproduce the legacy Tasks Worker baseline
 
 From the repository root, run the following commands with Bun, `sqlite3`, `age` and `age-keygen` installed.
 
@@ -172,7 +172,7 @@ Both post-run audits must show zero mirror integrity gaps, and the mirror DDL an
 
 For work approved through Decisions, include the aggregate result, source and bundle identifiers, migration, and any failed or unverified gate in the runner’s Publish summary. Decisions History associates that delivery evidence with the approval’s reviewed requirement wording and versions. Record a failed check with the phase that blocked it and the affected coverage. Keep account data, record contents, cookies, receipts, archive credentials and the audit key out of the summary. The local rehearsal leaves retirement blocked while the historical paths and production restore gates remain open.
 
-### Recorded Worker rehearsal
+### Recorded legacy Tasks Worker rehearsal
 
 The run at 2026-12-21 12:43 UTC restored through migration `20261221120454_decision_delivery_evidence`. It used Miniflare 5.20261208.1 and workerd 1.20261208.1 with compatibility date `2026-11-01` and flag `global_fetch_strictly_public`. The two builds shared the local `DB` binding (`soup-rehearsal`) and five R2 bindings. All nine objects were in `FILE_UPLOADS`.
 
@@ -183,7 +183,39 @@ The run at 2026-12-21 12:43 UTC restored through migration `20261221120454_decis
 
 The immutable baseline, SQLite integrity, keyed parity and nine object checks passed. Undo and the rollback rename survived the swap. The resumed current build replayed both accounts’ cursors and verified the returning view and Related link. Files and Search edits survived. The audits reported five saved views, three Task mirrors, one hidden view without a publication key and zero mirror integrity gaps. Workspace audit exited 0. The combined Soup audit exited 1 with the same unrelated legacy findings as the baseline.
 
-The rollback build returned HTTP 404 for Files and Search saved-view writes and for Soup cursor and Related requests from both accounts. Those gates and the production restore gate remain open. Retirement remains blocked.
+The pre-Soup rollback build returned HTTP 404 for Files and Search saved-view writes and for Soup cursor and Related requests from both accounts. These gates are unverified for the legacy build.
+
+### Reproduce the Soup-capable Worker swap
+
+Use a checkout with the same migration files as the pinned current revision and the same prerequisites as the legacy drill. Pass both full Git SHAs to build the artifacts from their frozen lockfiles.
+
+```sh
+bun install --frozen-lockfile
+bun --no-env-file scripts/rehearse-saved-view-rollback.ts \
+  0ab436147a4e682c112892786be2aa693e295afa \
+  c713f5d96364392d0350f78b6c8e74efb686e6dc
+```
+
+The first SHA selects the current Worker and the second selects an earlier candidate. The report identifies the exact module bundles loaded by workerd. It uses a single writable restore for current, candidate and the original current bundle on restart. The separate parity database and keyed report stay read-only and are checked again at the end.
+
+The run at 2026-12-23 00:13 UTC restored through migration `20261221131848_requirement_inspections` in Miniflare 5.20261208.1 and workerd 1.20261208.1. It used loopback, compatibility date `2026-11-01` and flag `global_fetch_strictly_public`. The local D1 binding was `DB` (`soup-rehearsal`). The local R2 bindings were `FILE_UPLOADS`, `INBOX_MESSAGES`, `SENT_MESSAGES`, `PROFILE_PHOTOS` and `VAULT_FILES`. The nine fixture objects were all in `FILE_UPLOADS`. The JSON report lists the bucket identifiers and other local bindings.
+
+| Build | Source revision | Bundle SHA-256 |
+| --- | --- | --- |
+| Current and resumed | `0ab436147a4e682c112892786be2aa693e295afa` | `e49d6aaacd319503c346b952ca7161fdc632d92dfc9290738b89fd5f3fe4b14e` |
+| Soup candidate | `c713f5d96364392d0350f78b6c8e74efb686e6dc` | `066cabfd6e57a42c66fa1ec7a9ad54485eba5e50f013b5c76956c8e2380ec4d6` |
+
+| Phase | Result | Coverage |
+| --- | --- | --- |
+| Restore | 5 passed | Distinct artifacts, SQLite integrity, foreign keys, reference checks, nine object checksums and keyed parity on the restore and writable copy. |
+| Current | 7 passed | Authenticated attachment, Tasks, Files and Search writes, colliding-ID isolation, stale revisions and receipts, Delete and both tombstones. |
+| Candidate | 7 passed | Authenticated attachment, colliding-ID isolation, Tasks Undo and edit, Files and Search definition reads and edits, existing cursor advancement and Related reappearance. |
+| Resumed current | 6 passed | Candidate definitions and revisions, continued replay for both accounts, authenticated Related and attachment reads, nine matching R2 checksums. |
+| Final | 2 passed | Immutable parity database and report, unchanged mirror table and triggers, zero saved-view integrity gaps and unchanged unrelated legacy findings. |
+
+All 27 synthetic gates passed. Workspace audit exited 0. Soup audit exited 1 with the same unrelated legacy findings as the baseline. After the archive verification messages, the JSON report gives each gate's phase, build and result. The two-SHA command exits nonzero if any synthetic gate fails or remains unverified, including when a required artifact, binding or route is unavailable.
+
+Include these aggregate results and identifiers in the runner's Publish summary so the existing Decisions History delivery entry can show them alongside the reviewed requirement wording and versions. Confirm the entry through History when available. The managed local History fixture did not contain the approval, so confirmation of this run's History entry is unverified. Production restore remains open and retirement remains blocked.
 
 ### Operator go/no-go checks
 

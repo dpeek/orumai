@@ -48,6 +48,7 @@ export const bindingEvidence = {
 };
 
 export class RehearsalError extends Error {}
+export class Unavailable extends RehearsalError {}
 
 export function command(args: string[], cwd = root) {
   const result = Bun.spawnSync(args, { cwd, stderr: "pipe" });
@@ -160,7 +161,11 @@ export async function withWorker<T>(
     }),
   );
   try {
-    await worker.ready;
+    await worker.ready.catch(() => {
+      throw new Unavailable(
+        "Could not start the Worker with isolated bindings.",
+      );
+    });
     return await run(worker);
   } finally {
     await worker.dispose();
