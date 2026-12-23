@@ -8,6 +8,12 @@ import {
   validProject,
 } from "../apps/web/src/server/item-sync.ts";
 import { validItemId } from "../apps/web/src/server/items-store.ts";
+import {
+  checkLocalSavedViews,
+  retiredViewsSql,
+  viewsAudit,
+} from "./audit-saved-views.ts";
+import { hasTaskViewMirror } from "./task-view-mirror-schema.ts";
 import { auditContacts, contactsAuditHasGaps } from "./audit-contacts.ts";
 import { countAudit } from "./audit-counts.ts";
 import { filesAudit } from "./audit-files.ts";
@@ -51,82 +57,6 @@ const projectsAudit = countAudit(
     "missingItemKeys",
     "legacyIds",
     "invalidMetadata",
-  ],
-);
-
-// Hidden task views migrated from the original table may never have had
-// a published item key. They still need a mirror with the same receipt.
-const viewsAudit = countAudit(
-  `WITH definitions AS (
-    SELECT account_id, item_id, deleted_receipt,
-      CASE WHEN json_valid(definition) THEN definition END AS doc
-    FROM saved_views
-  ), views AS (
-    SELECT *, json_extract(doc, '$.source') AS source FROM definitions
-  )
-  SELECT count(*) AS views,
-    (SELECT count(*) FROM items WHERE kind = 'view') AS items,
-    count(*) FILTER (WHERE v.source = 'tasks') AS taskViews,
-    (SELECT count(*) FROM task_views) AS mirrors,
-    count(*) FILTER (WHERE v.deleted_receipt IS NOT NULL) AS hiddenViews,
-    count(*) FILTER (WHERE v.source = 'tasks' AND v.deleted_receipt IS NOT NULL
-      AND NOT EXISTS (
-        SELECT 1 FROM item_changes k WHERE k.account_id = v.account_id AND k.id = v.item_id
-          AND k.resource = 'item' AND k.second_id = ''
-      )) AS hiddenTaskViewsWithoutItemKey,
-    count(*) FILTER (WHERE i.id IS NULL) AS missingItems,
-    (SELECT count(*) FROM items x WHERE x.kind = 'view' AND NOT EXISTS (
-      SELECT 1 FROM saved_views s WHERE s.account_id = x.account_id AND s.item_id = x.id
-    )) AS orphanItems,
-    count(*) FILTER (WHERE v.deleted_receipt IS NULL AND c.id IS NULL) AS missingItemKeys,
-    count(*) FILTER (WHERE EXISTS (
-      SELECT 1 FROM item_changes k WHERE k.account_id = v.account_id AND k.id = v.item_id
-        AND k.resource = 'item' AND (k.second_id <> '' OR typeof(k.version) <> 'integer'
-          OR k.version NOT BETWEEN 1 AND ${Number.MAX_SAFE_INTEGER})
-    )) AS invalidItemKeys,
-    count(*) FILTER (WHERE NOT ${validItemId("v.item_id")}) AS legacyIds,
-    count(*) FILTER (WHERE v.source IS NULL OR v.source NOT IN ('tasks','files','search')
-      OR (v.source <> 'tasks' AND v.deleted_receipt IS NOT NULL)
-      OR (i.id IS NOT NULL AND (NOT ${validItemId("i.revision")}
-        OR typeof(i.updated_at) <> 'integer' OR typeof(i.created_at) <> 'integer'))) AS invalidMetadata,
-    count(*) FILTER (WHERE v.source = 'tasks' AND t.id IS NULL) AS missingMirrors,
-    (SELECT count(*) FROM task_views m WHERE NOT EXISTS (
-      SELECT 1 FROM views s WHERE s.account_id = m.account_id AND s.item_id = m.id AND s.source = 'tasks'
-    )) AS orphanMirrors,
-    count(*) FILTER (WHERE v.source = 'tasks' AND t.id IS NOT NULL
-      AND (t.deleted_receipt IS NULL) <> (v.deleted_receipt IS NULL)) AS mismatchedVisibility,
-    count(*) FILTER (WHERE v.source = 'tasks' AND t.id IS NOT NULL AND (
-      t.name IS NOT i.title OR t.created_at IS NOT i.created_at
-      OR t.deleted_receipt IS NOT v.deleted_receipt
-      OR t.sort IS NOT json_extract(v.doc, '$.sort')
-      OR json_type(v.doc, '$.query.filters') IS NOT 'object'
-      OR CASE WHEN json_valid(t.filters) THEN json(t.filters) IS NOT json_extract(v.doc,'$.query.filters') ELSE 1 END
-    )) AS mismatchedMirrors
-  FROM views v
-  LEFT JOIN items i ON i.account_id = v.account_id AND i.id = v.item_id AND i.kind = 'view'
-  LEFT JOIN item_changes c ON c.account_id = v.account_id AND c.id = v.item_id
-    AND c.resource = 'item' AND c.second_id = ''
-    AND typeof(c.version) = 'integer' AND c.version BETWEEN 1 AND ${Number.MAX_SAFE_INTEGER}
-  LEFT JOIN task_views t ON t.account_id = v.account_id AND t.id = v.item_id;`,
-  [
-    "views",
-    "items",
-    "taskViews",
-    "mirrors",
-    "hiddenViews",
-    "hiddenTaskViewsWithoutItemKey",
-  ],
-  [
-    "missingItems",
-    "orphanItems",
-    "missingItemKeys",
-    "invalidItemKeys",
-    "legacyIds",
-    "invalidMetadata",
-    "missingMirrors",
-    "orphanMirrors",
-    "mismatchedVisibility",
-    "mismatchedMirrors",
   ],
 );
 
@@ -175,7 +105,10 @@ const groups = Object.entries(audits);
 
 // A single statement gives the counts the same snapshot, even while
 // writers are active. Only fixed, aggregate columns can leave the database.
-const auditSql = (contactsSql: string) => `SELECT ${groups
+const auditSql = (
+  contactsSql: string,
+  viewsSql = viewsAudit.sql,
+) => `SELECT ${groups
   .flatMap(([name, audit]) =>
     audit.fields.map((key) => `${name}.${key} AS ${name}_${key}`),
   )
@@ -183,17 +116,17 @@ const auditSql = (contactsSql: string) => `SELECT ${groups
 FROM ${groups
   .map(
     ([name, audit]) =>
-      `(${(name === "contacts" ? contactsSql : audit.sql).replace(/;$/, "")}) AS ${name}`,
+      `(${(name === "contacts" ? contactsSql : name === "views" ? viewsSql : audit.sql).replace(/;$/, "")}) AS ${name}`,
   )
   .join("\nCROSS JOIN ")};`;
 export const soupAuditSql = auditSql(contactsAudit.sql);
 
 // The populated upgrade rehearsal also audits the pre-publication database.
-const beforeContactsSql = auditSql(`SELECT
+const beforeContactsSql = `SELECT
   count(*) AS directoryRecords, 0 AS eligible, 0 AS items,
   count(DISTINCT directory_owner_id) AS incompleteAccounts,
   0 AS orphanItems, 0 AS orphanMarkers
-FROM people WHERE account_id IS NULL AND directory_owner_id IS NOT NULL`);
+FROM people WHERE account_id IS NULL AND directory_owner_id IS NOT NULL`;
 
 const counts = (row: unknown) => {
   if (!row || typeof row !== "object")
@@ -217,14 +150,21 @@ const counts = (row: unknown) => {
   ) as Report;
 };
 
-export const auditSoup = (db: Database) => {
-  const hasContacts = db
-    .query(
-      "SELECT 1 FROM sqlite_schema WHERE type = 'view' AND name = 'workspace_contact_sources'",
-    )
-    .get();
-  return counts(db.query(hasContacts ? soupAuditSql : beforeContactsSql).get());
-};
+export const auditSoup = (db: Database) =>
+  db.transaction(() => {
+    const hasContacts = db
+      .query(
+        "SELECT 1 FROM sqlite_schema WHERE type = 'view' AND name = 'workspace_contact_sources'",
+      )
+      .get();
+    const sql = auditSql(
+      hasContacts ? contactsAudit.sql : beforeContactsSql,
+      hasTaskViewMirror(db) ? viewsAudit.sql : retiredViewsSql,
+    );
+    const report = counts(db.query(sql).get());
+    checkLocalSavedViews(db, report.views);
+    return report;
+  })();
 export const soupHasGaps = (report: Report, { requireDrained = false } = {}) =>
   (requireDrained &&
     (report.tasks.legacyLagAccounts > 0 ||
@@ -368,7 +308,12 @@ const auditSnapshot = <A>(
 export const auditWorkspaceSnapshot = (db: Database, key: Uint8Array) =>
   db.transaction(() => {
     const report = auditSoupWorkspaces(db, key);
-    const views = audits.views.read(db);
+    const views = db
+      .query<Report["views"], []>(
+        hasTaskViewMirror(db) ? viewsAudit.sql : retiredViewsSql,
+      )
+      .get()!;
+    checkLocalSavedViews(db, views);
     report.issues.invalidSavedViews = audits.views.gaps
       .filter((field) => field !== "legacyIds")
       .reduce((total, field) => total + views[field]!, 0);

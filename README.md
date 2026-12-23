@@ -638,9 +638,10 @@ the old Links queue cannot replay edits made since retirement.
 
 Run the combined audit against a migrated SQLite snapshot or production D1.
 It checks Tasks, Files, Tags, Links, Projects, saved views and Contacts in one
-read-only statement so all counts share a snapshot. This includes hidden views,
-task-view mirror parity, deletion receipts and orphaned Contact change markers.
-The output contains counts only. Use `--sql` to inspect the query.
+read-only snapshot. Local audits validate saved-view definitions and publication
+keys on mirrored and fully retired schemas. When the mirror is present, the
+audits also check its parity. The output contains counts only. Use `--sql` to
+inspect the aggregate query used for mirrored production databases.
 
 ```sh
 bun --no-env-file scripts/audit-soup.ts /path/to/migrated.sqlite

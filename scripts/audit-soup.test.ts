@@ -9,10 +9,13 @@ import { auditFiles } from "./audit-files.ts";
 import { auditLinks } from "./audit-links.ts";
 import {
   auditSoup,
+  auditWorkspaceSnapshot,
   runSoupAudit,
   soupAuditSql,
   soupHasGaps,
 } from "./audit-soup.ts";
+import { workspaceAuditHasGaps } from "./audit-soup-workspaces.ts";
+import { retireTaskViewMirror } from "./fixtures/retire-task-view-mirror.ts";
 import { auditTags } from "./audit-tags.ts";
 import { auditTasks } from "./audit-tasks.ts";
 
@@ -179,6 +182,182 @@ it("checks every mirrored field on a hidden view, including one with no publishe
     invalidItemKeys: 1,
   });
   expect(soupHasGaps(report)).toBe(true);
+});
+
+it("audits mirror drift and partial retirement without hiding other findings", async () => {
+  using db = new Database(":memory:");
+  await fixture(db);
+  const key = new Uint8Array(32);
+  const workspace = () => auditWorkspaceSnapshot(db, key);
+
+  db.transaction(() => {
+    const { sql } = db
+      .query<{ sql: string }, []>(
+        "SELECT sql FROM sqlite_schema WHERE name = 'legacy_task_views_update'",
+      )
+      .get()!;
+    db.exec("DROP TRIGGER legacy_task_views_update");
+    db.exec(
+      "UPDATE task_views SET name = 'Stale title' WHERE account_id = 'owner'",
+    );
+    db.exec(sql);
+  })();
+  const drift = auditSoup(db);
+  expect(drift.views).toMatchObject({
+    mismatchedMirrors: 1,
+    mirrorSchemaGaps: 0,
+  });
+  expect(soupHasGaps(drift)).toBe(true);
+  expect(workspace().issues.invalidSavedViews).toBe(1);
+
+  db.exec("INSERT INTO task_changes VALUES ('owner', 1, 2)");
+  for (const ddl of [
+    "DROP TRIGGER task_views_account_required",
+    "DROP TABLE task_views",
+  ]) {
+    db.exec("SAVEPOINT partial");
+    db.exec(ddl);
+    const counts = auditSoup(db);
+    const report = workspace();
+    expect(counts.views.mirrorSchemaGaps).toBe(1);
+    expect(counts.tasks.invalidCounters).toBe(1);
+    expect(soupHasGaps(counts)).toBe(true);
+    expect(report.issues.invalidSavedViews).toBeGreaterThan(0);
+    expect(report.issues.invalidReplicaCounters).toBe(1);
+    expect(workspaceAuditHasGaps(report)).toBe(true);
+    expect(() => retireTaskViewMirror(db)).toThrow("complete task view mirror");
+    db.exec("ROLLBACK TO partial; RELEASE partial");
+  }
+});
+
+it("checks canonical definitions, metadata, Related and active publication keys after retirement", async () => {
+  using db = new Database(":memory:");
+  const { view } = await fixture(db);
+  const key = new Uint8Array(32);
+  const workspace = () => auditWorkspaceSnapshot(db, key);
+  db.run(
+    `INSERT INTO item_relations
+    SELECT 'owner', min(id, ?1), max(id, ?1) FROM items WHERE account_id = 'owner' AND kind = 'task'`,
+    [view],
+  );
+  retireTaskViewMirror(db);
+  const clean = auditSoup(db);
+  expect(clean.views).toMatchObject({
+    mirrorPresent: 0,
+    mirrors: 0,
+    hiddenTaskViewsWithoutItemKey: 1,
+  });
+  expect(soupHasGaps(clean)).toBe(false);
+  expect(workspaceAuditHasGaps(workspace())).toBe(false);
+  for (const [field, sql] of [
+    [
+      "invalidDefinitions",
+      "UPDATE saved_views SET definition = 'private invalid JSON' WHERE account_id = 'owner'",
+    ],
+    [
+      "invalidDefinitions",
+      "UPDATE saved_views SET definition = json_set(definition, '$.layout', 'list') WHERE account_id = 'owner'",
+    ],
+    [
+      "invalidMetadata",
+      "UPDATE items SET revision = 'invalid' WHERE account_id = 'owner' AND kind = 'view'",
+    ],
+    [
+      "missingItemKeys",
+      "DELETE FROM item_changes WHERE account_id = 'owner' AND resource = 'item' AND id = ?1",
+    ],
+    [
+      "missingRelatedKeys",
+      "DELETE FROM item_changes WHERE account_id = 'owner' AND resource = 'related' AND ?1 IN (id, second_id)",
+    ],
+    [
+      "workspaceKeyGaps",
+      "DELETE FROM workspace_item_changes WHERE resource = 'item' AND id = ?1",
+    ],
+  ] as const) {
+    db.exec("SAVEPOINT corruption");
+    db.run(sql, sql.includes("?1") ? [view] : []);
+    const counts = auditSoup(db);
+    const report = workspace();
+    expect(counts.views[field]).toBeGreaterThan(0);
+    expect(report.savedViews[field]).toBe(counts.views[field]);
+    expect(soupHasGaps(counts)).toBe(true);
+    expect(workspaceAuditHasGaps(report)).toBe(true);
+    db.exec("ROLLBACK TO corruption; RELEASE corruption");
+  }
+});
+
+it("validates independent workspace views even when their IDs also exist on the account feed", async () => {
+  using db = new Database(":memory:");
+  const { view } = await fixture(db);
+  retireTaskViewMirror(db);
+  const workspace = crypto.randomUUID();
+  const related = crypto.randomUUID();
+  db.run(
+    "INSERT INTO teams (id, name, owner_id) VALUES (?, 'Independent', 'owner')",
+    [workspace],
+  );
+  db.run(
+    `INSERT INTO workspace_items VALUES
+    (?1, ?2, 'view', 'Workspace view', ?3, 1, 1),
+    (?1, ?4, 'task', 'Related task', ?3, 1, 1)`,
+    [workspace, view, crypto.randomUUID(), related],
+  );
+  db.run("INSERT INTO workspace_saved_views VALUES (?, ?, ?)", [
+    workspace,
+    view,
+    JSON.stringify({
+      source: "search",
+      query: { query: "", type: "all", tagIds: [], workspaceIds: [workspace] },
+      sort: "default",
+      layout: "list",
+      grouped: false,
+      columns: ["title"],
+    }),
+  ]);
+  db.run(
+    "INSERT INTO workspace_item_relations VALUES (?1, min(?2, ?3), max(?2, ?3))",
+    [workspace, view, related],
+  );
+  expect(auditSoup(db).views).toMatchObject({
+    invalidWorkspaceViews: 0,
+    missingRelatedKeys: 0,
+  });
+  db.run("DELETE FROM workspace_item_changes WHERE workspace_id = ?", [
+    workspace,
+  ]);
+  expect(auditSoup(db).views).toMatchObject({
+    invalidWorkspaceViews: 1,
+    missingRelatedKeys: 1,
+    missingItemKeys: 0,
+  });
+  const report = auditWorkspaceSnapshot(db, new Uint8Array(32));
+  expect(report.savedViews).toMatchObject({
+    invalidWorkspaceViews: 1,
+    missingRelatedKeys: 1,
+  });
+  expect(report.issues.invalidSavedViews).toBe(2);
+});
+
+it("rolls back all mirror DDL if a post-drop integrity check fails", async () => {
+  using db = new Database(":memory:");
+  await fixture(db);
+  db.exec("PRAGMA foreign_keys = OFF");
+  db.run("INSERT INTO workspace_saved_views VALUES (?, ?, '{}')", [
+    crypto.randomUUID(),
+    crypto.randomUUID(),
+  ]);
+  const before = db
+    .query("SELECT * FROM sqlite_schema ORDER BY type, name")
+    .all();
+  expect(() => retireTaskViewMirror(db)).toThrow("broken foreign keys");
+  expect(
+    db.query("SELECT * FROM sqlite_schema ORDER BY type, name").all(),
+  ).toEqual(before);
+  expect(auditSoup(db).views).toMatchObject({
+    mirrors: 2,
+    mirrorSchemaGaps: 0,
+  });
 });
 
 it("flags omitted legacy tags and item keys unreachable from a fresh cursor", async () => {

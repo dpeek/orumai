@@ -3,6 +3,7 @@ import { createHmac } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { normalizedLinkSql } from "../apps/web/src/server/item-sync.ts";
 import { validItemId } from "../apps/web/src/server/items-store.ts";
+import { hasTaskViewMirror } from "./task-view-mirror-schema.ts";
 
 const checksSql = readFileSync(
   new URL("./audit-soup-workspaces.sql", import.meta.url),
@@ -55,7 +56,6 @@ const mailRelation = mailboxEndpoint("s.first_id, s.second_id");
 const inventory = {
   items: account("items", "s.kind <> 'mail-conversation'"),
   saved_views: account("saved_views"),
-  task_views: account("task_views"),
   tags: account("tags"),
   item_tags: account("item_tags", `NOT ${mailTag}`),
   item_relations: account("item_relations", `NOT ${mailRelation}`),
@@ -422,7 +422,9 @@ export function auditSoupWorkspaces(db: Database, key: Uint8Array) {
     )))`,
       )
     : 0;
+  const mirrored = hasTaskViewMirror(db);
   const relatedTables = [
+    ...(mirrored ? ["task_views"] : []),
     ...new Set([...sourceTables, ...destinations.values()]),
     ...Object.keys(privatePlanning),
     ...(personalViewsMigrated ? ["personal_views"] : []),
@@ -510,6 +512,7 @@ export function auditSoupWorkspaces(db: Database, key: Uint8Array) {
   const retainedScopes = new Map<string, Fingerprints>();
   const auditedInventory: Record<string, InventoryEntry> = {
     ...inventory,
+    ...(mirrored ? { task_views: account("task_views") } : {}),
     ...privatePlanning,
     ...(privateMailMigrated
       ? {
@@ -582,7 +585,7 @@ export function auditSoupWorkspaces(db: Database, key: Uint8Array) {
     schema.update(encode(row));
 
   return {
-    version: 2,
+    version: 3,
     keyId: mac(key, "audit key").digest("hex"),
     schemaDigest: schema.digest("hex"),
     linkOutboxSequenceDigest: mac(key, "link outbox sequence")

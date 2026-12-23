@@ -4,11 +4,19 @@ import { Schema } from "effect";
 import { chmod, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { runSoupAudit } from "../../../../scripts/audit-soup.ts";
+import {
+  auditSoup,
+  auditWorkspaceSnapshot,
+  runSoupAudit,
+} from "../../../../scripts/audit-soup.ts";
 import {
   fileDigest,
   restoreSnapshot,
 } from "../../../../scripts/backup/snapshot.ts";
+import { retireRestoredFixture } from "../../../../scripts/fixtures/retire-task-view-mirror.ts";
+import { deleteAccountPath } from "../account-invitation-contract.ts";
+import { taskRouteFor, taskViewPath } from "../tasks-route.ts";
+import { workspaceIdHeader } from "../workspaces-contract.ts";
 import {
   archiveSoupWorkspaceFixture,
   soupFixture as f,
@@ -18,6 +26,11 @@ import {
 import {
   catalogItemsFormat,
   itemChangesApi,
+  itemCursor,
+  ItemSources,
+  itemSourcesApi,
+  type ItemSource,
+  workspaceDirectoryItemsFormat,
   ItemPage,
   itemsAccountHeader,
   itemsFormatHeader,
@@ -67,6 +80,58 @@ const otherDefinitions = [
   },
 ] as const;
 
+const canonicalRows = (db: Database) => ({
+  items: db
+    .query("SELECT * FROM items WHERE kind = 'view' ORDER BY account_id, id")
+    .all(),
+  views: db
+    .query("SELECT * FROM saved_views ORDER BY account_id, item_id")
+    .all(),
+  related: db
+    .query(
+      "SELECT * FROM item_relations ORDER BY account_id, first_id, second_id",
+    )
+    .all(),
+  accountKeys: db
+    .query("SELECT * FROM item_changes ORDER BY account_id, version")
+    .all(),
+  workspaceItems: db
+    .query(
+      "SELECT * FROM workspace_items WHERE kind = 'view' ORDER BY workspace_id, id",
+    )
+    .all(),
+  workspaceViews: db
+    .query("SELECT * FROM workspace_saved_views ORDER BY workspace_id, item_id")
+    .all(),
+  workspaceRelated: db
+    .query(
+      "SELECT * FROM workspace_item_relations ORDER BY workspace_id, first_id, second_id",
+    )
+    .all(),
+  workspaceKeys: db
+    .query(
+      "SELECT * FROM workspace_item_changes ORDER BY workspace_id, version",
+    )
+    .all(),
+});
+
+const closeoutBindings = () => {
+  const namespace = {
+    getByName: () => ({
+      disconnectAccount: async () => {},
+      publish: async () => {},
+      eraseAccount: async () => {},
+    }),
+  };
+  return {
+    FILE_UPLOADS: { list: async () => ({ objects: [], truncated: false }) },
+    INBOX_UPDATES: namespace,
+    SAVED_LINKS: namespace,
+    FILES_INDEX: namespace,
+    TASKS_REPLICA: namespace,
+  };
+};
+
 const connect = async (db: Database, restoredCookie?: string) => {
   const fixture = await connectWorkerFixture(db);
   db.exec("PRAGMA recursive_triggers = ON");
@@ -90,15 +155,32 @@ const connect = async (db: Database, restoredCookie?: string) => {
   return {
     ...fixture,
     cookie,
-    views: async () => {
-      const response = await fixture.request(taskViewsApi, { headers });
+    views: async (path = taskViewsApi) => {
+      const response = await fixture.request(path, { headers });
       expect(response.status).toBe(200);
       return response.json();
     },
-    page: async (after = 0) => {
+    initialSource: async () => {
+      const response = await fixture.request(itemSourcesApi, { headers });
+      expect(response.status).toBe(200);
+      const source = Schema.decodeUnknownSync(ItemSources)(
+        await response.json(),
+      ).find(({ initial }) => initial);
+      expect(source).toBeDefined();
+      return source!;
+    },
+    page: async (after = 0, source?: ItemSource) => {
       const response = await fixture.request(
-        `${itemChangesApi}?after=${after}`,
-        { headers },
+        `${itemChangesApi}?after=${source ? itemCursor(source, after) : after}`,
+        {
+          headers: source
+            ? {
+                ...headers,
+                [workspaceIdHeader]: source.workspaceId,
+                [itemsFormatHeader]: workspaceDirectoryItemsFormat,
+              }
+            : headers,
+        },
       );
       expect(response.status).toBe(200);
       return Schema.decodeUnknownSync(ItemPage)(await response.json());
@@ -139,6 +221,8 @@ it.skipIf(
       let cookie: string;
       let cursor: number;
       let original: SavedView;
+      let initialSource: ItemSource;
+      let workspaceCursor: number;
       let untouchedAccount: ItemPage;
       {
         using db = new Database(database);
@@ -151,6 +235,7 @@ it.skipIf(
         const other = legacyTaskViews(d1, f.teammate);
         await other.create(id);
         await other.rename(id, "Other account");
+        await legacyTaskViews(d1, f.invitee).create(id);
         untouchedAccount = await readItemPage(
           d1,
           f.teammate,
@@ -175,6 +260,8 @@ it.skipIf(
         const page = await current.page();
         expect(page.changes).toContainEqual(expect.objectContaining({ id }));
         cursor = page.version;
+        initialSource = await current.initialSource();
+        workspaceCursor = (await current.page(0, initialSource)).version;
       }
 
       const identity = join(dir, "identity");
@@ -195,8 +282,8 @@ it.skipIf(
       const result = await audit(database);
       expect(result.code, result.output).toBe(0);
       expect(JSON.parse(result.output).savedViews).toMatchObject({
-        taskViews: 3,
-        mirrors: 3,
+        taskViews: 4,
+        mirrors: 4,
         hiddenTaskViewsWithoutItemKey: 1,
       });
       await Bun.write(baseline, result.output);
@@ -339,116 +426,263 @@ it.skipIf(
       expect((await audit(restored, baseline)).code).toBe(1);
 
       const absent = await restore("absent-mirror");
+      const baselineKey = await Bun.file(key).bytes();
+      const { canonical, beforeSoup, beforeWorkspace, schema } = (() => {
+        using before = new Database(absent, { readonly: true });
+        return {
+          canonical: canonicalRows(before),
+          beforeSoup: auditSoup(before),
+          beforeWorkspace: auditWorkspaceSnapshot(before, baselineKey),
+          schema: before
+            .query<{ type: string; name: string }, []>(
+              "SELECT * FROM sqlite_schema ORDER BY type, name",
+            )
+            .all(),
+        };
+      })();
+
+      await retireRestoredFixture(join(dir, "absent-mirror"));
+
       {
         using db = new Database(absent);
-        const current = await connect(db, cookie);
-        db.exec("DROP TABLE task_views");
-        const old = legacyTaskViews(current.env.DB);
-        await expect(old.list()).rejects.toThrow("no such table");
-        await expect(old.create(crypto.randomUUID())).rejects.toThrow(
-          "no such table",
+        const retiredSchema = db
+          .query<{ type: string; name: string }, []>(
+            "SELECT * FROM sqlite_schema ORDER BY type, name",
+          )
+          .all();
+        const removed = schema.filter(
+          (row) => !retiredSchema.some(({ name }) => name === row.name),
         );
-        expect(() =>
-          db.run("DELETE FROM task_views WHERE account_id = ?", [f.teammate]),
-        ).toThrow("no such table");
-        expect(await current.views()).toEqual([
-          expect.objectContaining({ id }),
+        expect(removed.filter(({ type }) => type === "trigger")).toHaveLength(
+          8,
+        );
+        expect(
+          removed
+            .filter(({ type }) => type === "table")
+            .map(({ name }) => name),
+        ).toEqual(["task_views"]);
+        expect(retiredSchema).toEqual(
+          schema.filter((row) => !removed.includes(row)),
+        );
+        expect(
+          db
+            .query(
+              "SELECT name FROM sqlite_schema WHERE instr(sql, 'task_views') > 0",
+            )
+            .all(),
+        ).toEqual([]);
+        expect(db.query("PRAGMA integrity_check").all()).toEqual([
+          { integrity_check: "ok" },
         ]);
-        const create = {
-          _tag: "Create",
-          id: crypto.randomUUID(),
-          name: "After cutover",
-          definition: taskDefinition,
-        };
-        expect((await current.write(create)).status).toBe(503);
-        const [fileView] = otherViews;
-        const blockedUpdate = await current.write({
-          ...fileView,
-          _tag: "Update",
-          name: "Blocked by dangling trigger",
+        expect(db.query("PRAGMA foreign_key_check").all()).toEqual([]);
+        expect(canonicalRows(db)).toEqual(canonical);
+        expect(auditSoup(db)).toEqual({
+          ...beforeSoup,
+          views: { ...beforeSoup.views, mirrors: 0, mirrorPresent: 0 },
         });
-        expect(blockedUpdate.status).toBe(503);
+        const afterWorkspace = auditWorkspaceSnapshot(db, baselineKey);
+        expect(afterWorkspace.issues).toEqual(beforeWorkspace.issues);
+        expect(afterWorkspace.savedViews).toMatchObject({
+          mirrorPresent: 0,
+          hiddenTaskViewsWithoutItemKey: 1,
+        });
+        expect((await audit(absent)).code).toBe(0);
+
+        const current = await connect(db, cookie);
+        expect(await current.views()).toEqual([
+          expect.objectContaining({ id, name: original.name }),
+        ]);
+        expect(await current.views(revisionedTaskViewsApi)).toEqual([original]);
+        for (const [path, route] of [
+          [taskViewPath(id), { id: null, list: null, viewId: id }],
+          [
+            taskViewPath(id, f.sharedTask),
+            { id: f.sharedTask, list: null, viewId: id },
+          ],
+        ] as const) {
+          expect(taskRouteFor(path)).toEqual(route);
+          const response = await current.call(path, undefined, cookie);
+          expect(response.status).toBe(200);
+          expect(await response.text()).toBe("/workspace");
+        }
+
         expect(await current.page(cursor)).toMatchObject({
           version: cursor,
           changes: [],
         });
-        // Model removal of the dangling trigger references on this disposable copy.
-        db.exec(`
-          DROP TRIGGER saved_views_legacy_insert;
-          DROP TRIGGER saved_views_legacy_update;
-          DROP TRIGGER saved_views_legacy_delete;
-          DROP TRIGGER view_items_legacy_title;
-        `);
-        const accepted = await readView(await current.write(create));
-        await expect(old.rename(id, "Unavailable rollback")).rejects.toThrow(
-          "no such table",
-        );
-        await checkOtherViews(db);
         expect(
-          await listItemRelations(
-            current.env.DB,
-            f.owner,
-            id,
-            catalogItemsFormat,
-          ),
-        ).toEqual([expect.objectContaining({ id: f.file })]);
-        const hide = await current.taskWrite({
+          await current.page(workspaceCursor, initialSource),
+        ).toMatchObject({ version: workspaceCursor, changes: [] });
+        const hide = {
           _tag: "Delete",
           id,
           revision: original.revision,
           receipt,
-        });
-        expect(hide.status).toBe(200);
-        const after = await current.page(cursor);
-        expect(after.changes).toEqual(
-          expect.arrayContaining([
-            expect.objectContaining({ id: accepted.id }),
-            tombstone,
-            { ...related, linked: false },
-          ]),
+        };
+        expect(
+          (await current.taskWrite({ ...hide, revision: crypto.randomUUID() }))
+            .status,
+        ).toBe(409);
+        expect((await current.taskWrite(hide)).status).toBe(200);
+        const afterDelete = await current.page(cursor);
+        const workspaceDelete = await current.page(
+          workspaceCursor,
+          initialSource,
         );
-        expect((await audit(absent)).code).toBe(2);
+        for (const page of [afterDelete, workspaceDelete])
+          expect(page.changes).toEqual(
+            expect.arrayContaining([tombstone, { ...related, linked: false }]),
+          );
+        expect(await current.views()).toEqual([]);
 
-        // Recover only the mirror on the latest copy. The backup supplies
-        // schema; current canonical rows supply data, including accepted writes.
-        using backup = new Database(database, { readonly: true });
-        const ddl = backup
-          .query<{ type: string; sql: string }, []>(
-            `
-          SELECT type, sql FROM sqlite_schema WHERE name = 'task_views'
-            OR (type = 'trigger' AND instr(sql, 'task_views') > 0)
-          ORDER BY type, name
-        `,
-          )
-          .all();
-        db.transaction(() => {
-          db.exec(ddl.find(({ type }) => type === "table")!.sql);
-          db.exec(`
-            INSERT INTO task_views (account_id, id, name, created_at, filters, sort, deleted_receipt)
-            SELECT i.account_id, i.id, i.title, i.created_at,
-              json_extract(v.definition, '$.query.filters'), json_extract(v.definition, '$.sort'), v.deleted_receipt
-            FROM saved_views v JOIN items i ON i.account_id = v.account_id AND i.id = v.item_id
-            WHERE i.kind = 'view' AND json_extract(v.definition, '$.source') = 'tasks'
-          `);
-          for (const entry of ddl.filter(({ type }) => type === "trigger"))
-            db.exec(entry.sql);
-        })();
-        expect(await old.list()).toEqual([
-          expect.objectContaining({ id: accepted.id, name: accepted.name }),
-        ]);
-        expect(await old.restore(id, crypto.randomUUID())).toBeNull();
-        expect(await current.page(cursor)).toEqual(after);
-        expect(await current.page(after.version)).toMatchObject({
-          version: after.version,
-          changes: [],
+        const undo = { _tag: "Restore", id, receipt };
+        expect(
+          (await current.taskWrite({ ...undo, receipt: crypto.randomUUID() }))
+            .status,
+        ).toBe(404);
+        const restoredView = await readView(await current.taskWrite(undo));
+        expect(restoredView).toMatchObject({
+          id,
+          name: original.name,
+          definition: original.definition,
         });
-        await old.rename(accepted.id, "Recovered writer");
-        expect((await current.page(after.version)).changes).toMatchObject([
-          { id: accepted.id, value: { title: "Recovered writer" } },
-        ]);
-        expect(await old.restore(id, receipt)).toMatchObject({ id });
+        expect(restoredView.revision).not.toBe(original.revision);
+        expect((await current.taskWrite(undo)).status).toBe(409);
+        for (const page of [
+          await current.page(afterDelete.version),
+          await current.page(workspaceDelete.version, initialSource),
+        ]) {
+          expect(page.changes).toEqual(
+            expect.arrayContaining([
+              expect.objectContaining({
+                id,
+                value: expect.objectContaining({ kind: "view" }),
+              }),
+              { ...related, linked: true },
+            ]),
+          );
+        }
+
+        const neverPublished = db
+          .query<{ deleted_receipt: string }, [string, string]>(
+            "SELECT deleted_receipt FROM saved_views WHERE account_id = ? AND item_id = ?",
+          )
+          .get(f.owner, f.hiddenView)!;
+        const beforeHiddenUndo = (await current.page()).version;
+        await readView(
+          await current.taskWrite({
+            _tag: "Restore",
+            id: f.hiddenView,
+            receipt: neverPublished.deleted_receipt,
+          }),
+        );
+        expect((await current.page(beforeHiddenUndo)).changes).toContainEqual(
+          expect.objectContaining({
+            id: f.hiddenView,
+            value: expect.objectContaining({ kind: "view" }),
+          }),
+        );
+        await checkOtherViews(db);
+
+        const renamed = await current.write(
+          { _tag: "Rename", id, name: "Compatibility rename" },
+          taskViewsApi,
+        );
+        expect(renamed.status).toBe(200);
+        expect(await renamed.json()).toMatchObject({
+          id,
+          name: "Compatibility rename",
+        });
+        const update = {
+          ...restoredView,
+          _tag: "Update",
+          name: "Current writer",
+        };
+        expect((await current.write(update)).status).toBe(409);
+        expect(
+          (await current.write(update, savedViewsApi, f.teammate)).status,
+        ).toBe(403);
+        for (const view of otherViews) {
+          const definition = {
+            ...view.definition,
+            grouped: !view.definition.grouped,
+          };
+          const edited = await readView(
+            await current.write({
+              ...view,
+              _tag: "Update",
+              name: "Edited " + definition.source,
+              definition,
+            }),
+          );
+          expect(edited.definition).toEqual(definition);
+          expect(
+            await listSavedViews(current.env.DB, f.owner, definition.source),
+          ).toEqual([edited]);
+        }
+        const accepted = await readView(
+          await current.write({
+            _tag: "Create",
+            id: crypto.randomUUID(),
+            name: "After retirement",
+            definition: taskDefinition,
+          }),
+        );
+        await current.finishWork();
+
+        const otherWorkspace = (account: string) =>
+          db
+            .query<{ workspace_id: string }, [string]>(
+              "SELECT workspace_id FROM account_initial_workspaces WHERE account_id = ?",
+            )
+            .get(account)!.workspace_id;
+        const scopedRows = (workspace: string) => ({
+          items: db
+            .query(
+              "SELECT * FROM workspace_items WHERE workspace_id = ? ORDER BY id",
+            )
+            .all(workspace),
+          keys: db
+            .query(
+              "SELECT * FROM workspace_item_changes WHERE workspace_id = ? ORDER BY version",
+            )
+            .all(workspace),
+        });
+        const memberWorkspace = otherWorkspace(f.teammate);
+        const removedWorkspace = otherWorkspace(f.invitee);
+        const memberRows = scopedRows(memberWorkspace);
+        const ownerRows = scopedRows(initialSource.workspaceId);
+        expect(memberRows.items).toContainEqual(
+          expect.objectContaining({ id, title: "Other account" }),
+        );
+        expect(scopedRows(removedWorkspace).items).toContainEqual(
+          expect.objectContaining({ id }),
+        );
+        Object.assign(current.env, closeoutBindings());
+        expect(
+          (
+            await current.call(
+              deleteAccountPath,
+              { accountId: f.invitee },
+              cookie,
+            )
+          ).status,
+        ).toBe(204);
+        expect(scopedRows(removedWorkspace)).toEqual({ items: [], keys: [] });
+        expect(
+          await listSavedViews(current.env.DB, f.invitee, "tasks"),
+        ).toEqual([]);
+        expect(scopedRows(memberWorkspace)).toEqual(memberRows);
+        expect(scopedRows(initialSource.workspaceId)).toEqual(ownerRows);
+        expect(
+          await readItemPage(current.env.DB, f.teammate, 0, catalogItemsFormat),
+        ).toEqual(untouchedAccount);
+        expect(
+          (await current.views()).map((view: SavedView) => view.id),
+        ).toEqual(expect.arrayContaining([id, accepted.id]));
+        expect((await audit(absent)).code).toBe(0);
+        expect(db.query("PRAGMA foreign_key_check").all()).toEqual([]);
       }
-      expect((await audit(absent)).code).toBe(0);
       expect(await fileDigest(Bun.file(database).stream())).toEqual(frozen);
     } finally {
       await rm(dir, { recursive: true, force: true });
