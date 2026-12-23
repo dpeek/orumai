@@ -37,11 +37,13 @@ import {
   type DecisionEvent,
   type DecisionsSnapshot,
   type Goal,
+  type GoalState,
   type PlanningJob,
   type RequirementInspection,
   automaticPlanningPilot,
   goalTaskLimit,
   implementationDescription,
+  isActiveGoal,
 } from "./decisions-contract.ts";
 import {
   Message,
@@ -84,6 +86,22 @@ import {
 type H = Html.H<Message>;
 type Data = DecisionsSnapshot;
 const horizons = { now: "Now", next: "Next", later: "Later" };
+const goalStates = {
+  active: "Active",
+  blocked: "Blocked",
+  achieved: "Achieved",
+  abandoned: "Abandoned",
+  superseded: "Superseded",
+} satisfies Record<GoalState, string>;
+const goalLabel = (goal: Goal) =>
+  goal.state && goal.state !== "active"
+    ? goalStates[goal.state]
+    : horizons[goal.horizon];
+const stoppedReasons = {
+  satisfied: "Oru thinks the goal is met",
+  blocked: "Oru found a blocker",
+  "no-progress": "Oru found no useful next step",
+};
 const statusLabels = {
   open: "Needs you",
   answered: "Answered",
@@ -91,7 +109,7 @@ const statusLabels = {
   declined: "Declined",
 };
 const evidenceLabels = {
-  delivered: "Delivery evidence recorded",
+  delivered: "Delivery linked",
   awaiting: "Awaiting delivery evidence",
   stale: "Needs fresh evidence",
 };
@@ -172,6 +190,10 @@ const decisionLabel = (data: Data, decision: Decision, now: number) => {
     return task ? "Approved · " + taskProgress(task, now) : "Approved";
   }
   const status = effectiveStatus(decision, now);
+  if (status === "open") {
+    const goal = data.goals.find((g) => g.id === decision.goalId);
+    if (goal && !isActiveGoal(goal)) return "On hold · Goal " + goal.state;
+  }
   if (!decision.implementation) return statusLabels[status];
   if (status !== "open") return "Task proposal · " + statusLabels[status];
   if (approvalIssue(data, decision)) return "Task proposal · Needs revision";
@@ -308,7 +330,8 @@ const emptyList = (model: Model, data: Data, h: H) => {
       },
       h,
     );
-  const goals = new Set(visibleGoals(model).map((g) => g.id));
+  const active = visibleGoals(model).filter(isActiveGoal);
+  const goals = new Set(active.map((g) => g.id));
   const requests = data.planning.filter(
     (j) => !j.decisionId && goals.has(j.goalId),
   );
@@ -321,9 +344,11 @@ const emptyList = (model: Model, data: Data, h: H) => {
         ? "Oru has a planning request. New questions and proposals will appear here."
         : requests.length
           ? "A planning request failed. Open the goal in Plan to try again."
-          : goals.size
-            ? "Open a goal to ask Oru for a proposal."
-            : "Start with a goal, then ask Oru to propose a decision.",
+          : active.some((goal) => goal.planningNote)
+            ? "Oru left a planning note in Plan. No task was queued."
+            : goals.size
+              ? "Open a goal to ask Oru for a proposal."
+              : "Add or reactivate a goal in Plan.",
       action: button(h, {
         size: "sm",
         variant: "outline",
@@ -344,15 +369,19 @@ const list = (model: Model, data: Data, h: H) => {
   );
   const rows =
     tab === "plan"
-      ? visibleGoals(model).map(({ id, projectId, title, horizon }) =>
+      ? visibleGoals(model).map((goal) =>
           row(h, {
-            id,
-            title,
-            context: [names.get(projectId), horizons[horizon], planning.get(id)]
+            id: goal.id,
+            title: goal.title,
+            context: [
+              names.get(goal.projectId),
+              goalLabel(goal),
+              planning.get(goal.id) ?? (goal.planningNote && "Planning paused"),
+            ]
               .filter(Boolean)
               .join(" · "),
-            select: Message.Selected({ id }),
-            current: model.selectedId === id,
+            select: Message.Selected({ id: goal.id }),
+            current: model.selectedId === goal.id,
             disabled: pending,
           }),
         )
@@ -471,7 +500,16 @@ const goalForm = (
 ) => {
   const tasks = data.tasks.filter((task) => task.projectId === draft.projectId);
   const change =
-    (field: "projectId" | "title" | "horizon" | "brief" | "requirements") =>
+    (
+      field:
+        | "projectId"
+        | "title"
+        | "horizon"
+        | "brief"
+        | "requirements"
+        | "state"
+        | "stateReason",
+    ) =>
     (value: string) =>
       Message.ChangeGoal({ field, value });
   return h.form
@@ -512,6 +550,19 @@ const goalForm = (
           },
           h,
         ),
+        nativeSelect(
+          {
+            label: "Goal status",
+            value: draft.state,
+            disabled: pending,
+            options: Object.entries(goalStates).map(([value, label]) => ({
+              value,
+              label,
+            })),
+            onChange: change("state"),
+          },
+          h,
+        ),
       ),
       field(
         "What outcome do you want?",
@@ -529,6 +580,24 @@ const goalForm = (
           .on("input", ({ value }) => change("title")(value)),
         h,
       ),
+      !isActiveGoal(draft) && [
+        multiline(
+          h,
+          "Reason (optional)",
+          draft.stateReason,
+          1000,
+          pending,
+          change("stateReason"),
+          draft.state === "blocked"
+            ? "What would unblock this goal?"
+            : "Why are you closing this goal?",
+        ),
+        h.p
+          .class("decision-muted")
+          .children(
+            "Planning and new approvals pause until you set this goal to Active. Existing approvals stay in place.",
+          ),
+      ],
       multiline(
         h,
         "Brief (optional)",
@@ -593,6 +662,12 @@ const questionForm = (
     .children(
       h.p.class("decision-meta").children(goal.title),
       h.h2.children("Add question"),
+      !isActiveGoal(goal) &&
+        h.p
+          .class("decision-muted")
+          .children(
+            "This goal is no longer active. Copy your edits before canceling.",
+          ),
       field(
         "Question",
         h.input
@@ -630,7 +705,8 @@ const questionForm = (
         h,
         pending,
         "Add question",
-        !draft.question.trim() ||
+        !isActiveGoal(goal) ||
+          !draft.question.trim() ||
           !draft.rationale.trim() ||
           !draft.options.trim(),
       ),
@@ -665,7 +741,7 @@ const planning = (job: PlanningJob | undefined, pending: boolean, h: H) =>
               : job.decisionId
                 ? "Oru is writing a reply…"
                 : job.implementation
-                  ? "Oru is drafting a task proposal…"
+                  ? "Oru is looking for a useful next task…"
                   : "Oru is reviewing the project…",
           );
 
@@ -808,8 +884,30 @@ const inspectionDetails = (
     );
 };
 
+const planningNote = (goal: Goal, h: H) => {
+  const note = goal.planningNote;
+  if (!note || !isActiveGoal(goal)) return null;
+  return detailSection(
+    {
+      title: stoppedReasons[note.reason],
+      content: [
+        h.p.children(note.summary),
+        h.p
+          .class("decision-muted")
+          .children(
+            "Reviewed ",
+            h.code.children(note.commit.slice(0, 8)),
+            ". Automatic planning for this goal is paused. Edit the goal or ask Oru to review it again.",
+          ),
+      ],
+    },
+    h,
+  );
+};
+
 const goalDetail = (model: Model, data: Data, goal: Goal, h: H) => {
   const { pending } = model;
+  const active = isActiveGoal(goal);
   const project = data.projects.find((p) => p.id === goal.projectId);
   const repository =
     project && automaticPlanningPilot(project)
@@ -825,11 +923,7 @@ const goalDetail = (model: Model, data: Data, goal: Goal, h: H) => {
   return h.article.class("decision-content").children(
     h.div
       .class("decision-meta")
-      .children(
-        projectLink(data, goal.projectId, h),
-        " · ",
-        horizons[goal.horizon],
-      ),
+      .children(projectLink(data, goal.projectId, h), " · ", goalLabel(goal)),
     detailHeader(
       {
         title: h.h2.children(goal.title),
@@ -844,25 +938,34 @@ const goalDetail = (model: Model, data: Data, goal: Goal, h: H) => {
       },
       h,
     ),
+    !active && goal.stateReason && h.p.children(goal.stateReason),
     goal.brief && h.p.children(goal.brief),
-    h.div.class("decision-actions").children(
-      proposalButton(model, data, goal, job, h),
-      button(h, {
-        size: "sm",
-        variant: "outline",
-        props: { disabled: pending || !!job },
-        onPress: Message.Plan(),
-      }).children("Ask Oru to propose a decision"),
-      button(h, {
-        variant: "outline",
-        size: "sm",
-        props: { disabled: pending },
-        onPress: Message.AddQuestion(),
-      }).children(plusIcon(h, "14"), "Add question"),
-    ),
-    limit && h.p.class("decision-muted").children(limit),
-    planning(job, pending, h),
-    backlogReview(model, data, goal, h),
+    !active &&
+      h.p
+        .class("decision-muted")
+        .children(
+          "Planning is paused. To resume, edit the goal and set its status to Active.",
+        ),
+    !job && planningNote(goal, h),
+    active &&
+      h.div.class("decision-actions").children(
+        proposalButton(model, data, goal, job, h),
+        button(h, {
+          size: "sm",
+          variant: "outline",
+          props: { disabled: pending || !!job },
+          onPress: Message.Plan(),
+        }).children("Ask Oru to propose a decision"),
+        button(h, {
+          variant: "outline",
+          size: "sm",
+          props: { disabled: pending },
+          onPress: Message.AddQuestion(),
+        }).children(plusIcon(h, "14"), "Add question"),
+      ),
+    active && limit && h.p.class("decision-muted").children(limit),
+    active && planning(job, pending, h),
+    active && backlogReview(model, data, goal, h),
     decisions.length > 0 &&
       detailSection(
         {
@@ -958,20 +1061,21 @@ const events = (decision: Decision, now: number, h: H) =>
     h,
   );
 
-const decisionActions = (model: Model, h: H) => {
+const decisionActions = (model: Model, h: H, discuss = true) => {
   const { pending } = model;
   const writingNote = !!model.note.trim();
   const writingAnswer = !!model.answer.trim();
   const canDismiss = !pending && !writingNote && !writingAnswer;
   return [
-    button(h, {
-      size: "sm",
-      variant: "quiet",
-      props: { disabled: pending || writingNote },
-      onPress: Message.ToggleDiscussion(),
-    })
-      .attr("aria-expanded", model.discussing ? "true" : "false")
-      .children(outlineIcon(h, messageCircleIconPaths), "Discuss"),
+    discuss &&
+      button(h, {
+        size: "sm",
+        variant: "quiet",
+        props: { disabled: pending || writingNote },
+        onPress: Message.ToggleDiscussion(),
+      })
+        .attr("aria-expanded", model.discussing ? "true" : "false")
+        .children(outlineIcon(h, messageCircleIconPaths), "Discuss"),
     button(h, {
       size: "sm",
       variant: "ghost",
@@ -1071,7 +1175,7 @@ const choices = (model: Model, decision: Decision, h: H) => {
           writingNote
             ? "Send or discard your message before deciding."
             : draftTaskAfterAnswer(model)
-              ? "Oru will use one read-only turn. A task starts only after you approve it."
+              ? "Oru uses one read-only turn to propose a task or explain why it stopped. A task starts only after approval."
               : "Saving direction records your choice. No tasks start.",
         ),
     );
@@ -1160,7 +1264,8 @@ const implementationReview = (
           ),
           task?.hold === "approval" &&
             h.p.children(
-              "The task or its inputs have changed since approval. Oru cannot start it. Request a fresh proposal from the goal.",
+              "The task or its inputs have changed since approval. Oru cannot start it.",
+              isActiveGoal(goal) && " Request a fresh proposal from the goal.",
             ),
           task?.latestRun &&
             !decision.deliveryAttempts?.some(
@@ -1246,7 +1351,9 @@ const decisionDetail = (
   const goalJob = data.planning.find(
     (j) => j.goalId === goal.id && !j.decisionId,
   );
-  const answered = status === "answered" && !decision.implementation;
+  const active = isActiveGoal(goal);
+  const open = active && status === "open";
+  const answered = active && status === "answered" && !decision.implementation;
   const limit = answered && proposalLimit(goal);
   return h.article.class("decision-content").children(
     h.div.class("decision-meta decision-context").children(
@@ -1257,11 +1364,12 @@ const decisionDetail = (
         props: { disabled: pending },
         onPress: Message.OpenGoal({ id: goal.id }),
       }).children(goal.title),
+      !active && h.span.children(goalLabel(goal)),
     ),
     h.h2.children(decision.implementation?.title ?? decision.question),
     h.p.children(decision.rationale),
     implementationReview(model, data, decision, goal, h),
-    status !== "open" &&
+    !open &&
       !!(model.note.trim() || model.answer.trim()) &&
       detailSection(
         {
@@ -1279,7 +1387,7 @@ const decisionDetail = (
         },
         h,
       ),
-    status !== "open" &&
+    !open &&
       !decision.implementation &&
       h.details.children(
         h.summary.children("Original choices"),
@@ -1311,30 +1419,40 @@ const decisionDetail = (
           ),
       ),
     !decision.approvedTaskId &&
-      (status === "open"
+      (open
         ? decision.implementation
           ? approval(model, data, decision, goal, goalJob, h)
           : choices(model, decision, h)
         : h.div.class("decision-actions").children(
-            h.strong.children(statusLabels[status]),
+            status !== "open" && h.strong.children(statusLabels[status]),
+            status === "open" && [
+              h.p
+                .class("decision-muted")
+                .children(
+                  "Reactivate the goal in Plan to resume this decision.",
+                ),
+              ...decisionActions(model, h, false),
+            ],
             status === "deferred" &&
               decision.deferredUntil !== null &&
               timestamp(decision.deferredUntil, model.now, h),
             answered && proposalButton(model, data, goal, goalJob, h),
-            button(h, {
-              size: "sm",
-              variant: "outline",
-              props: { disabled: pending },
-              onPress: Message.Reconsider(),
-            }).children(
-              status === "deferred" ? "Return to inbox" : "Reconsider",
-            ),
+            active &&
+              button(h, {
+                size: "sm",
+                variant: "outline",
+                props: { disabled: pending },
+                onPress: Message.Reconsider(),
+              }).children(
+                status === "deferred" ? "Return to inbox" : "Reconsider",
+              ),
           )),
     limit && h.p.class("decision-muted").children(limit),
     answered && planning(goalJob, pending, h),
+    answered && !goalJob && planningNote(goal, h),
     events(decision, model.now, h),
-    status === "open" && planning(job, pending, h),
-    status === "open" &&
+    open && planning(job, pending, h),
+    open &&
       model.discussing &&
       h.form
         .class("decision-choice-form")

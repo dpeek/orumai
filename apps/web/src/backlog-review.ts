@@ -1,5 +1,6 @@
 import {
   goalTaskLimit,
+  isActiveGoal,
   type Decision,
   type DecisionsSnapshot,
   type Goal,
@@ -44,6 +45,8 @@ export function approvalIssue(data: DecisionsSnapshot, d: Decision) {
   const goal = data.goals.find(
     (g) => g.id === d.goalId && g.projectId === d.projectId,
   );
+  if (goal && !isActiveGoal(goal))
+    return "Reactivate this goal in Plan before approving new work.";
   const limit = goal && proposalLimit(goal);
   if (limit) return limit;
   if (goal?.revision !== proposal.goalRevision) return draftProblems.goal;
@@ -197,8 +200,9 @@ export function reviewGoal(
     const failedCheck =
       attempt?.checks?.find((c) => c.result === "failed")?.name ?? null;
     const risk = attempt?.unresolvedRisks?.find((r) => r.trim()) ?? null;
-    const priority =
-      outcome === "release-unconfirmed" ? 0 : failedCheck || risk ? 1 : 2;
+    // An old caveat stays in History. Only an unconfirmed release
+    // can displace newer evidence in the goal review.
+    const priority = outcome === "release-unconfirmed" ? 0 : 1;
     deliveries.push({
       at,
       decisionId: d.id,

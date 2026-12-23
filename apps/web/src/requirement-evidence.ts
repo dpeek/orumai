@@ -13,7 +13,8 @@ export const hasCurrentSupport = (inspection?: RequirementInspection) =>
   inspection.status === "supported" &&
   (!inspection.check || inspection.check.result === "passed");
 
-// Delivery evidence only covers the wording and version reviewed at approval.
+// Older approvals captured the entire goal for context. Only explicit
+// selections can link their particular wording and version to a delivery.
 export const requirementEvidence = (
   goal: Goal,
   decisions: readonly Decision[],
@@ -27,21 +28,23 @@ export const requirementEvidence = (
     goal.requirementVersions?.map(({ text, version }) => [text, version]),
   );
   const evidence = new Map<string, Status>();
-  let reviewed = false;
+  const previouslyScoped = new Set<string>();
   for (const decision of decisions) {
     const requirements = decision.implementation?.reviewedRequirements;
     if (
       decision.goalId !== goal.id ||
       decision.projectId !== goal.projectId ||
       !decision.approvedTaskId ||
-      !requirements
+      !requirements?.length ||
+      decision.implementation?.requirementIndices?.length !==
+        requirements.length
     )
       continue;
-    reviewed = true;
     const delivered = decision.deliveryAttempts?.some(
       ({ outcome }) => outcome === "branch-review" || outcome === "deployed",
     );
     for (const { text, version } of requirements) {
+      previouslyScoped.add(text);
       // Legacy goals use their own ID for each original requirement.
       if ((versions.get(text) ?? goal.id) !== version) continue;
       if (delivered) evidence.set(text, "delivered");
@@ -50,7 +53,9 @@ export const requirementEvidence = (
   }
   return goal.requirements.map((text) => ({
     text,
-    status: evidence.get(text) ?? (reviewed ? "stale" : "unreviewed"),
+    status:
+      evidence.get(text) ??
+      (previouslyScoped.has(text) ? "stale" : "unreviewed"),
     // Keep source inspections separate from the archive of actual runs.
     inspection: goal.inspections?.find(
       (item) =>

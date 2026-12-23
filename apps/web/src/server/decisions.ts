@@ -113,7 +113,7 @@ export function decisionRoutes(
         db,
         files,
         token.id,
-        request.headers[planningVersionHeader] === "2",
+        request.headers[planningVersionHeader] === "3",
       ),
     );
     if (result) wake(decisionsChanged);

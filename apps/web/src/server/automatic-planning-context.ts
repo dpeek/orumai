@@ -6,6 +6,7 @@ import {
   type ReviewContext,
 } from "./automatic-planning-review.ts";
 import type { AutomaticPlanningClaim } from "../decisions-contract.ts";
+import { automaticGoal } from "./decisions-store.ts";
 import { validItemId } from "./items-store.ts";
 import { initialWorkspace } from "./soup-scope.ts";
 import { runnerApprovalEligible } from "./task-authorization.ts";
@@ -24,7 +25,7 @@ const workspace = `(${initialWorkspace})`;
 // In these CTEs ?1 is the owner and ?2 is the project.
 export const automaticEvidence = `
   project_goals AS MATERIALIZED (
-    SELECT * FROM planning_goals WHERE project_id = ?2
+    SELECT * FROM planning_goals g WHERE g.project_id = ?2 AND ${automaticGoal}
     ORDER BY CASE json_extract(fields, '$.horizon') WHEN 'now' THEN 0 WHEN 'next' THEN 1 ELSE 2 END,
       updated_at DESC, id LIMIT 12
   ),

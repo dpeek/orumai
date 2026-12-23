@@ -235,6 +235,168 @@ const proposal: Decision = {
 const review = HtmlLocator.role("group", { name: "Backlog review" });
 const plan = { ...selected, tab: "plan" as const, selectedId: goalId };
 
+it.effect(
+  "supports blocking and resuming from Edit goal without dropping links",
+  () =>
+    Effect.gen(function* () {
+      const status = HtmlLocator.label("Goal status", { exact: false });
+      const reason = HtmlLocator.label("Reason (optional)");
+      const taskId = crypto.randomUUID();
+      const linked = { ...data.goals[0]!, taskIds: [taskId] };
+      const scene = yield* routeScene(route, {
+        ...plan,
+        data: { ...data, goals: [linked] },
+      });
+      scene
+        .click(button("Edit goal"))
+        .expectMount(FocusDecision())
+        .expect(status)
+        .toHaveValue("active");
+      scene.expect(reason).toBeAbsent();
+      scene.change(status, "blocked").type(reason, "Awaiting access.");
+      const update = {
+        action: "updateGoal" as const,
+        goalId,
+        revision: record.revision,
+        title: linked.title,
+        horizon: linked.horizon,
+        brief: "",
+        requirements: [],
+        taskIds: [taskId],
+      };
+      scene.click(button("Save goal")).emitted({
+        ...update,
+        state: "blocked",
+        stateReason: "Awaiting access.",
+      });
+      const paused = {
+        ...data,
+        goals: [
+          {
+            ...linked,
+            state: "blocked" as const,
+            stateReason: "Awaiting access.",
+          },
+        ],
+      };
+      const view = yield* routeScene(route, { ...plan, data: paused });
+      view
+        .expect(HtmlLocator.role("region", { name: "Plan details" }))
+        .toHaveText(/Awaiting access/);
+      view.expect(button("Ask Oru for a task proposal")).toBeAbsent();
+      view.expect(button("Add question")).toBeAbsent();
+      view
+        .click(button("Edit goal"))
+        .expectMount(FocusDecision())
+        .expect(reason)
+        .toHaveValue("Awaiting access.");
+      view
+        .change(status, "active")
+        .click(button("Save goal"))
+        .emitted({ ...update, state: "active" });
+    }),
+);
+
+it.effect(
+  "preserves pending decisions on closed goals for dismissal only",
+  () =>
+    Effect.gen(function* () {
+      for (const decision of [question, proposal]) {
+        const scene = yield* routeScene(route, {
+          ...selected,
+          tab: "history",
+          data: {
+            ...data,
+            decisions: [decision],
+            goals: [{ ...data.goals[0]!, state: "achieved" }],
+          },
+        });
+        scene
+          .expect(
+            HtmlLocator.role("button", { name: /On hold · Goal achieved/ }),
+          )
+          .toHaveAttribute("aria-current", "page");
+        for (const caption of [
+          "Discuss",
+          "Queue for branch review",
+          "Save direction",
+          "Reconsider",
+          "Ask Oru for a task proposal",
+        ]) {
+          scene.expect(button(caption)).toBeAbsent();
+        }
+        scene.click(button("Decline")).emitted({
+          action: "decline",
+          decisionId: decision.id,
+          revision: decision.revision,
+        });
+      }
+    }),
+);
+
+it.effect(
+  "explains a stopped draft and offers a fresh review on the active goal",
+  () =>
+    Effect.gen(function* () {
+      const note = {
+        reason: "no-progress" as const,
+        summary: "A review would repeat the existing rehearsal.",
+        commit: "b".repeat(40),
+      };
+      const scene = yield* routeScene(route, {
+        ...plan,
+        data: { ...data, goals: [{ ...data.goals[0]!, planningNote: note }] },
+      });
+      const info = HtmlLocator.role("region", {
+        name: "Oru found no useful next step",
+      });
+      scene.expect(info).toHaveText(/existing rehearsal/);
+      scene.expect(info).toHaveText(/bbbbbbbb/);
+      scene
+        .expect(info)
+        .toHaveText(/Automatic planning for this goal is paused/);
+      scene.expect(button("Try again")).toBeAbsent();
+      scene
+        .click(button("Ask Oru for a task proposal"))
+        .emitted({ action: "implement", goalId, revision: record.revision });
+    }),
+);
+
+it.effect(
+  "shows the selected requirements before approval and distinguishes an empty scope",
+  () =>
+    Effect.gen(function* () {
+      const targeted = { text: "Search linked files", version: goalId };
+      const other = { text: "Search attached files", version: goalId };
+      for (const requirements of [[targeted], []]) {
+        const implementation = {
+          ...draft,
+          reviewedRequirements: requirements,
+          requirementIndices: requirements.length ? [0] : [],
+        };
+        const snapshot = {
+          ...data,
+          goals: [
+            { ...data.goals[0]!, requirements: [targeted.text, other.text] },
+          ],
+          decisions: [{ ...proposal, implementation }],
+        };
+        const scene = yield* routeScene(route, { ...selected, data: snapshot });
+        const scope = HtmlLocator.role("region", {
+          name: "Requirements in scope",
+        });
+        scene
+          .expect(scope)
+          .toHaveText(
+            requirements.length
+              ? /Search linked files/
+              : /no specific goal requirements/,
+          );
+        scene.expect(button("Queue for branch review")).toBeDisabled(false);
+      }
+    }),
+);
+
 it.effect("shows a collapsed review only when a goal needs attention", () =>
   Effect.gen(function* () {
     const current = yield* routeScene(route, {
@@ -323,7 +485,10 @@ it.effect(
       completed.expect(HtmlLocator.label("Search history")).toHaveValue("");
       completed
         .expect(HtmlLocator.role("region", { name: "Reviewed requirements" }))
-        .toHaveText(/Needs fresh evidence/);
+        .toHaveText(/Earlier version/);
+      completed
+        .expect(HtmlLocator.role("region", { name: "Reviewed requirements" }))
+        .toHaveText(/whole goal for context/);
     }),
 );
 

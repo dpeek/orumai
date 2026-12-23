@@ -117,7 +117,7 @@ async function fixture(sqlite: Database, pilot = false) {
     return token;
   };
   const runner = issue();
-  const post = (path: string, body: object, token = runner, version = "2") =>
+  const post = (path: string, body: object, token = runner, version = "3") =>
     f.request(path, {
       method: "POST",
       headers: {
@@ -148,9 +148,10 @@ async function fixture(sqlite: Database, pilot = false) {
 }
 
 function draftResult(
-  { requestId, leaseId }: PlanningClaim,
+  { requestId, leaseId, goal }: PlanningClaim,
   prerequisiteIds: string[] = [],
   releaseMode: "review" | "deploy" = "review",
+  requirementIndices = goal.requirements.map((_, index) => index),
 ) {
   return {
     requestId,
@@ -160,6 +161,7 @@ function draftResult(
     proposal: null,
     reply: null,
     implementation: {
+      requirementIndices,
       title: "Include project files",
       scope: "Offer a switch to include directly linked files.",
       exclusions: "Keep saved searches unchanged.",
@@ -180,6 +182,7 @@ async function proposeImplementation(
   g: { id: string; revision: string },
   prerequisiteIds: string[] = [],
   releaseMode: "review" | "deploy" = "review",
+  requirementIndices?: number[],
 ) {
   const requestId = id();
   const queued = await f.snapshot({
@@ -191,7 +194,12 @@ async function proposeImplementation(
   expect(queued.planning).toMatchObject([{ implementation: true, requestId }]);
   const result = await f.post(
     planningResultApi,
-    draftResult(await f.claim(), prerequisiteIds, releaseMode),
+    draftResult(
+      await f.claim(),
+      prerequisiteIds,
+      releaseMode,
+      requirementIndices,
+    ),
   );
   expect(result.status).toBe(204);
   const offer = (await f.snapshot()).decisions.find((d) => d.id === requestId)!;
@@ -329,9 +337,16 @@ const createAttempt = async (
   f: Awaited<ReturnType<typeof fixture>>,
   goalId: string,
   releaseMode: "review" | "deploy",
+  requirementIndices?: number[],
 ) => {
   const g = (await f.snapshot()).goals.find((goal) => goal.id === goalId)!;
-  const { offer, approve } = await proposeImplementation(f, g, [], releaseMode);
+  const { offer, approve } = await proposeImplementation(
+    f,
+    g,
+    [],
+    releaseMode,
+    requirementIndices,
+  );
   const data = await f.snapshot(approve);
   const decision = data.decisions.find((d) => d.id === offer.id)!;
   const task = data.tasks.find((t) => t.id === decision.approvedTaskId)!;
@@ -1200,6 +1215,7 @@ it("binds an implementation request to its planning turn and its exact result", 
   };
   const implementation = {
     title: "Add search opt-in",
+    requirementIndices: [],
     scope: "Only directly linked documents.",
     exclusions: "No changes to existing saved searches.",
     rationale: "Keep search predictable.",
@@ -1213,6 +1229,21 @@ it("binds an implementation request to its planning turn and its exact result", 
   expect(await submit({ proposal })).toBe(409);
   expect(await submit({ reply: "OK" })).toBe(409);
   expect(await submit({ implementation, proposal })).toBe(400);
+  expect(
+    await submit({
+      implementation: { ...implementation, requirementIndices: [0, 0] },
+    }),
+  ).toBe(400);
+  expect(
+    await submit({
+      implementation: { ...implementation, requirementIndices: [1] },
+    }),
+  ).toBe(409);
+  expect(
+    await submit({
+      implementation: { ...implementation, requirementIndices: undefined },
+    }),
+  ).toBe(400);
   expect(
     await submit({
       implementation: { ...implementation, releaseMode: "automatic" },
@@ -2638,5 +2669,259 @@ it("keeps one decision open when a fixture check fails or is unavailable despite
     expect(db.query("SELECT * FROM decision_delivery_attempts").all()).toEqual(
       [],
     );
+  }
+});
+
+const editState = (g: { id: string; revision: string }, state: string) => ({
+  ...goal,
+  action: "updateGoal",
+  requestId: id(),
+  goalId: g.id,
+  revision: g.revision,
+  state,
+  stateReason:
+    state === "active" ? "" : "The migration is waiting for the owner.",
+});
+const requestWork = (g: { id: string; revision: string }) => ({
+  action: "implement",
+  requestId: id(),
+  goalId: g.id,
+  revision: g.revision,
+});
+const noWork = ({ requestId, leaseId }: PlanningClaim) => ({
+  requestId,
+  leaseId,
+  commit,
+  outcome: "completed",
+  proposal: null,
+  reply: null,
+  noTask: {
+    reason: "blocked",
+    summary: "Only the owner can select a rollback target.",
+  },
+});
+
+it("saves a no-task outcome once and lets the owner request fresh planning", async () => {
+  using db = new Database(":memory:");
+  const f = await automaticFixture(db);
+  const g = (await f.snapshot(f.create)).goals[0]!;
+  await f.toggle(true);
+  await f.snapshot(requestWork(g));
+  // The earlier planner cannot report a scoped task or a stop.
+  expect((await f.post(planningClaimApi, {}, undefined, "2")).status).toBe(204);
+  const turn = await f.claim();
+  const result = noWork(turn);
+  const save = async (body: object) =>
+    (await f.post(planningResultApi, body)).status;
+  expect(await save({ ...draftResult(turn), noTask: result.noTask })).toBe(400);
+  expect(
+    await save({ ...result, noTask: { ...result.noTask, reason: "other" } }),
+  ).toBe(400);
+  expect(await save(result)).toBe(204);
+  expect(await save(result)).toBe(204);
+  expect(await save({ ...result, commit: "b".repeat(40) })).toBe(409);
+  expect(await save(draftResult(turn))).toBe(409);
+  const state = await f.snapshot();
+  expect(state.goals[0]?.planningNote).toEqual({ ...result.noTask, commit });
+  expect(state.goals[0]?.revision).toBe(g.revision);
+  expect(state).toMatchObject({ planning: [], decisions: [], tasks: [] });
+  expect((await f.check()).status).toBe(204);
+  expect((await f.start()).status).toBe(204);
+  await f.snapshot(requestWork(g));
+  const next = await f.claim();
+  expect(next.goal.planningNote).toEqual(state.goals[0]?.planningNote);
+  expect(await save(draftResult(next))).toBe(204);
+  const after = await f.snapshot();
+  expect(after.goals[0]?.planningNote).toBeUndefined();
+  expect(after.decisions).toHaveLength(1);
+  expect(after.tasks).toEqual([]);
+});
+
+it("releases a no-task hold after a goal revision and rejects late results or a stop on a question", async () => {
+  using db = new Database(":memory:");
+  const f = await automaticFixture(db);
+  const g = (await f.snapshot(f.create)).goals[0]!;
+  await f.toggle(true);
+  await f.snapshot({ ...requestWork(g), action: "plan" });
+  const direction = await f.claim();
+  expect((await f.post(planningResultApi, noWork(direction))).status).toBe(409);
+  expect(
+    (
+      await f.post(planningResultApi, {
+        ...noWork(direction),
+        noTask: undefined,
+        proposal,
+      })
+    ).status,
+  ).toBe(204);
+  await f.snapshot(requestWork(g));
+  const first = await f.claim();
+  expect((await f.post(planningResultApi, noWork(first))).status).toBe(204);
+  const changed = (
+    await f.snapshot({
+      ...editState(g, "active"),
+      brief: "The owner has chosen the rollback build.",
+    })
+  ).goals[0]!;
+  expect(changed.planningNote).toBeUndefined();
+  expect((await f.check()).status).toBe(200);
+  await f.snapshot(requestWork(changed));
+  const late = await f.claim();
+  await f.snapshot(editState(changed, "achieved"));
+  expect((await f.post(planningResultApi, noWork(late))).status).toBe(409);
+  expect((await f.post(planningResultApi, draftResult(late))).status).toBe(409);
+  expect((await f.snapshot()).goals[0]?.planningNote).toBeUndefined();
+});
+
+it("keeps parked goals out of planning, protects against stale approvals and supports reopening", async () => {
+  using db = new Database(":memory:");
+  const f = await automaticFixture(db);
+  let g = (await f.snapshot(f.create)).goals[0]!;
+  const { offer, approve } = await proposeImplementation(f, g);
+  await f.toggle(true);
+  const status = async (input: object) => (await f.browser(input)).status;
+  for (const state of ["blocked", "achieved", "abandoned", "superseded"]) {
+    g = (await f.snapshot(editState(g, state))).goals[0]!;
+    expect(g).toMatchObject({
+      state,
+      stateReason: "The migration is waiting for the owner.",
+    });
+    expect(await status(requestWork(g))).toBe(409);
+    expect(await status({ ...requestWork(g), action: "plan" })).toBe(409);
+    expect(await status({ ...editState(g, "active"), state: undefined })).toBe(
+      409,
+    );
+    expect(await status({ ...approve, requestId: id() })).toBe(409);
+    expect((await f.check()).status).toBe(204);
+  }
+  await f.snapshot({
+    action: "decline",
+    requestId: id(),
+    decisionId: offer.id,
+    revision: offer.revision,
+  });
+  g = (await f.snapshot(editState(g, "active"))).goals[0]!;
+  expect((await f.check()).status).toBe(200);
+  expect((await f.snapshot(requestWork(g))).tasks).toEqual([]);
+  expect((await f.claim()).goal.id).toBe(g.id);
+});
+
+it("does not let an inactive open question or a no-task hold starve an unrelated active goal", async () => {
+  using db = new Database(":memory:");
+  const f = await automaticFixture(db);
+  const g = (await f.snapshot(f.create)).goals[0]!;
+  await f.toggle(true);
+  const first = await f.decode(await f.start());
+  expect((await f.finish(first, first.subjects[0])).status).toBe(204);
+  await f.snapshot(editState(g, "blocked"));
+  const another = { ...f.create, requestId: id(), title: "Paused by planner" };
+  const held = (await f.snapshot(another)).goals.find(
+    (x) => x.id === another.requestId,
+  )!;
+  await f.snapshot(requestWork(held));
+  expect(
+    (await f.post(planningResultApi, noWork(await f.claim()))).status,
+  ).toBe(204);
+  const active = { ...f.create, requestId: id(), title: "Ready to plan" };
+  await f.snapshot(active);
+  const clock = vi.spyOn(Date, "now").mockReturnValue(Date.now() + day);
+  try {
+    const fresh = await f.decode(await f.start());
+    expect(fresh.goals.map((x) => x.id)).toEqual([active.requestId]);
+    expect(fresh.subjects.map((x) => x.goalId)).toEqual([active.requestId]);
+    expect((await f.finish(fresh, fresh.subjects[0])).status).toBe(204);
+  } finally {
+    clock.mockRestore();
+  }
+});
+
+const publishedReview = {
+  phase: "finished",
+  outcome: "published",
+  reviewUrl: "https://example.test/branch",
+  delivery: { candidateCommit: commit, resultCommit: commit },
+} as const;
+
+it("credits just the selected wording and version, including explicit empty or historical unscoped approvals", async () => {
+  for (const selection of [[1], [], null]) {
+    using db = new Database(":memory:");
+    const f = await automaticFixture(db);
+    const requirements = ["Retire the mirror.", "Keep Undo."];
+    const g = (await f.snapshot({ ...f.create, requirements })).goals[0]!;
+    const attempt = await createAttempt(f, g.id, "review", selection ?? [0, 1]);
+    expect(attempt.decision.implementation?.reviewedRequirements).toEqual(
+      g.requirementVersions!.filter(
+        (_, i) => selection === null || selection.includes(i),
+      ),
+    );
+    expect((await attempt.report(publishedReview)).status).toBe("updated");
+    if (selection === null)
+      db.run(
+        "UPDATE decisions SET implementation=json_remove(implementation,'$.requirementIndices') WHERE id=?",
+        [attempt.decision.id],
+      );
+    await f.toggle(true);
+    const turn = await f.decode(await f.start());
+    expect(turn.inspectionTargets?.map((t) => t.text)).toEqual(
+      selection?.length ? requirements.slice(0, 1) : requirements,
+    );
+  }
+});
+
+it("stops proposing evidence after a clean scoped delivery without reopening an earlier caveat", async () => {
+  for (const requirements of [[], goal.requirements]) {
+    using db = new Database(":memory:");
+    const f = await automaticFixture(db);
+    const g = (await f.snapshot({ ...f.create, requirements })).goals[0]!;
+    const earlier = await createAttempt(f, g.id, "review");
+    expect((await earlier.report(publishedReview)).status).toBe("updated");
+    db.run(
+      "UPDATE decision_delivery_attempts SET evidence=json_set(evidence,'$.unresolvedRisks',json_array('Check old setup')) WHERE decision_id=?",
+      [earlier.decision.id],
+    );
+    const clean = await createAttempt(f, g.id, "review");
+    expect((await clean.report(publishedReview)).status).toBe("updated");
+    await f.toggle(true);
+    expect((await f.start()).status).toBe(204);
+  }
+});
+
+it("preserves the one routine question limit when a parked goal resumes during or after planning", async () => {
+  using db = new Database(":memory:");
+  const f = await automaticFixture(db);
+  const original = (await f.snapshot(f.create)).goals[0]!;
+  await f.toggle(true);
+  const first = await f.decode(await f.start());
+  expect((await f.finish(first, first.subjects[0])).status).toBe(204);
+  const question = (await f.snapshot()).decisions[0]!;
+  const change = async (revision: string, state: string) =>
+    (
+      await f.snapshot(editState({ id: original.id, revision }, state))
+    ).goals.find((g) => g.id === original.id)!;
+  const parked = await change(original.revision, "blocked");
+  await f.snapshot({ ...f.create, requestId: id(), title: "Another goal" });
+  const now = Date.now();
+  const clock = vi.spyOn(Date, "now").mockReturnValue(now + day);
+  try {
+    const racing = await f.decode(await f.start());
+    const resumed = await change(parked.revision, "active");
+    expect((await f.finish(racing, racing.subjects[0])).status).toBe(409);
+    const again = await change(resumed.revision, "blocked");
+    clock.mockReturnValue(now + 2 * day);
+    const next = await f.decode(await f.start());
+    expect((await f.finish(next, next.subjects[0])).status).toBe(204);
+    expect((await f.browser(editState(again, "active"))).status).toBe(409);
+    const state = await f.snapshot();
+    expect(state.goals.find((g) => g.id === again.id)).toEqual(again);
+    expect(state.decisions.find((d) => d.id === question.id)).toEqual(question);
+    await f.snapshot({
+      action: "decline",
+      requestId: id(),
+      decisionId: question.id,
+      revision: question.revision,
+    });
+    expect((await change(again.revision, "active")).state).toBe("active");
+  } finally {
+    clock.mockRestore();
   }
 });

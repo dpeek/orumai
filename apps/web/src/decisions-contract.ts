@@ -40,10 +40,31 @@ const record = {
   updatedAt: Schema.Int,
 };
 export const Horizon = Schema.Literals(["now", "next", "later"]);
+export const GoalState = Schema.Literals([
+  "active",
+  "blocked",
+  "achieved",
+  "abandoned",
+  "superseded",
+]);
+export type GoalState = typeof GoalState.Type;
+export const isActiveGoal = (goal: {
+  readonly state?: GoalState | undefined;
+}) => !goal.state || goal.state === "active";
+const noTask = Schema.Struct({
+  reason: Schema.Literals(["satisfied", "blocked", "no-progress"]),
+  summary: text(1000),
+});
+export const PlanningNote = Schema.Struct({ ...noTask.fields, commit });
+export type PlanningNote = typeof PlanningNote.Type;
 export const GoalFields = Schema.Struct({
   title: TaskTitle,
   brief: Schema.String.check(Schema.isMaxLength(8_000)),
   horizon: Horizon,
+  state: Schema.optionalKey(GoalState),
+  stateReason: Schema.optionalKey(
+    Schema.String.check(Schema.isMaxLength(1000)),
+  ),
   requirements: Schema.Array(text(500)).check(
     Schema.isMaxLength(30),
     Schema.makeFilter(unique),
@@ -155,6 +176,7 @@ export const validInspectionSources = ({
 export const Goal = Schema.Struct({
   ...record,
   ...GoalFields.fields,
+  planningNote: Schema.optionalKey(PlanningNote),
   requirementVersions: Schema.optionalKey(ReviewedRequirements),
   inspections: Schema.optionalKey(Schema.Array(RequirementInspection)),
 });
@@ -193,8 +215,17 @@ const work = {
 };
 // The model may suggest work. Only the runner reports the release mode and
 // the Worker resolves IDs, revisions and the repository for the owner.
+const requirementIndices = Schema.Array(
+  Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 29 })),
+).check(
+  Schema.isMaxLength(30),
+  Schema.makeFilter(
+    (values: readonly number[]) => new Set(values).size === values.length,
+  ),
+);
 export const ImplementationDraft = Schema.Struct({
   ...work,
+  requirementIndices,
   rationale: proposal.rationale,
   sources: proposal.sources,
   prerequisiteIds: Schema.Array(ItemId).check(
@@ -203,6 +234,16 @@ export const ImplementationDraft = Schema.Struct({
   ),
 });
 export type ImplementationDraft = typeof ImplementationDraft.Type;
+export const ImplementationAnswer = Schema.Struct({
+  implementation: Schema.NullOr(ImplementationDraft),
+  noTask: Schema.NullOr(noTask),
+}).check(
+  Schema.makeFilter(
+    ({ implementation, noTask }) =>
+      (implementation === null) !== (noTask === null),
+  ),
+);
+export type ImplementationAnswer = typeof ImplementationAnswer.Type;
 export const DirectionReference = Schema.Struct({
   id: ItemId,
   revision: ItemId,
@@ -217,6 +258,9 @@ export const Implementation = Schema.Struct({
   repositoryUrl: Schema.NonEmptyString,
   baseBranch: Schema.NonEmptyString,
   releaseMode: TaskReleaseMode,
+  // Earlier approvals archived the entire goal for context. Only explicit
+  // selection identifies versioned requirements included in the task.
+  requirementIndices: Schema.optionalKey(requirementIndices),
   reviewedRequirements: Schema.optionalKey(ReviewedRequirements),
 });
 export type Implementation = typeof Implementation.Type;
@@ -463,6 +507,7 @@ export const PlanningResult = Schema.Union([
     commit,
     proposal: Schema.NullOr(Proposal),
     reply: Schema.NullOr(text(4000)),
+    noTask: Schema.optionalKey(noTask),
     implementation: Schema.optionalKey(
       Schema.Struct({
         ...ImplementationDraft.fields,
@@ -471,8 +516,8 @@ export const PlanningResult = Schema.Union([
     ),
   }).check(
     Schema.makeFilter(
-      ({ proposal, reply, implementation }) =>
-        [proposal, reply, implementation].filter(Boolean).length === 1,
+      ({ proposal, reply, implementation, noTask }) =>
+        [proposal, reply, implementation, noTask].filter(Boolean).length === 1,
     ),
   ),
 ]);

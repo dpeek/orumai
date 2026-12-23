@@ -90,6 +90,12 @@ reconnecting checks for missed updates.
 - **Plan** groups questions and linked tasks under a goal. Add an outcome
   and choose **Now**, **Next** or **Later**. A brief and one requirement per
   line are optional. **Add question** lets you write your own choices.
+  **Edit goal** lets you change its status independently of the horizon.
+  Use **Blocked** for an external dependency, **Achieved** for a delivered
+  outcome, **Abandoned** to stop pursuing it or **Superseded** when another
+  goal replaces it. Add a reason if useful. Only **Active** goals accept
+  new planning and approvals. Changing status preserves History and does
+  not cancel approved tasks. Reopen a goal by setting it to **Active**.
 - **Needs you** shows open questions. Choose an option, write an answer,
   discuss it with Oru, defer for 24 hours or decline. **Save direction**
   records the answer without starting a task or authorizing a release.
@@ -100,7 +106,7 @@ reconnecting checks for missed updates.
 ### Automatic planning for Orumai
 
 In **Needs you**, choose **Enable automatic planning for Orumai**. The pilot
-starts off. With at least one goal and no ready or running work in Orumai,
+starts off. With an eligible active goal and no ready or running work in Orumai,
 the runner can use one read-only planning turn per UTC day. It checks on
 startup, after changes and reconnects, and every minute. A turn counts when
 it starts, even if it fails or finds nothing useful to ask.
@@ -157,8 +163,12 @@ planned for the goal, you can request a task from History when it finishes.
 ### From a goal to one task
 
 1. Choose **Ask Oru for a task proposal** from the goal in Plan or from a
-   saved direction in History. Oru drafts one change for review in **Needs you**.
-2. Review its scope, exclusions, acceptance checks, prerequisites and release
+   saved direction in History. Oru can draft one change in **Needs you**.
+   If the goal looks satisfied, progress is blocked or no useful task remains,
+   Oru leaves its reasoning and the inspected commit in Plan. This pauses
+   automatic planning for that goal. Edit the goal or request a fresh plan
+   to revisit it. Only the owner changes the goal's status.
+2. Review its scope, exclusions, requirements, acceptance checks and release
    target. The runner reads the published branch's `package.json`. Projects
    need `orumai:verify`. With `orumai:deploy` the action is **Queue and deploy
    after checks**. Otherwise it's **Queue for branch review**.
@@ -168,6 +178,12 @@ planned for the goal, you can request a task from History when it finishes.
    needs review. If the approved task or its inputs change, check the
    existing task before requesting a fresh proposal. Each approval creates
    a new task.
+
+Only the requirement versions explicitly in scope can receive a delivery
+link. An enabling task may cover none. Older approvals kept the entire
+goal as context, so History preserves those lists without giving them
+delivery credit. A link records a branch or deployment. Check the actual
+outcome before marking the goal achieved.
 
 Try both paths in a fresh seeded workspace. Save a direction on the Atlas
 search question, then approve the Pigment branch proposal and open the task

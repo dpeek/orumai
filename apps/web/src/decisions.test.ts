@@ -473,7 +473,7 @@ it("follows a live change racing an answer with a read and reports only the save
     attempt: null,
     loading: true,
   });
-  expect(reading.model.notice).toContain("draft a task for review");
+  expect(reading.model.notice).toContain("looking for a useful next task");
   expect(reading.commands).toHaveLength(1);
   const ready = receive(reading.model, proposed);
   expect(ready).toMatchObject({
@@ -506,6 +506,154 @@ it("sorts a fresh offer before a stale one without pulling the owner away from a
 const approve = M.Approve({ id: offer.id, revision: offer.revision });
 const review = (snapshot = proposed) =>
   step({ ...open(), data: snapshot }, M.OpenDecision({ id: offer.id }));
+
+it("saves a goal status and reason with its revision and links, and explicitly resumes planning", () => {
+  const linked = { ...goal, taskIds: [prerequisite.id] };
+  const current = { ...proposed, goals: [linked] };
+  const edit = step(
+    { ...open(), data: current },
+    M.OpenGoal({ id: linked.id }),
+    M.EditGoal(),
+  );
+  expect(edit.goalDraft?.state).toBe("active");
+  expect(step(edit, M.ChangeGoal({ field: "state", value: "invalid" }))).toBe(
+    edit,
+  );
+  const changed = step(
+    edit,
+    M.ChangeGoal({ field: "state", value: "blocked" }),
+    M.ChangeGoal({ field: "stateReason", value: "  Awaiting sign-off.  " }),
+  );
+  expect(dirty(changed)).toBe(true);
+  expect(discardsDraft(changed, M.Back())).toBe(true);
+  const refreshed = receive(step(changed, M.LiveChanged()), current);
+  expect(refreshed.goalDraft).toEqual(changed.goalDraft);
+  const save = step(refreshed, M.SaveGoal());
+  expect(save.attempt).toMatchObject({
+    action: "updateGoal",
+    goalId: goal.id,
+    revision: goal.revision,
+    state: "blocked",
+    stateReason: "Awaiting sign-off.",
+    taskIds: [prerequisite.id],
+  });
+  const blocked = {
+    ...linked,
+    state: "blocked" as const,
+    stateReason: "Awaiting sign-off.",
+    revision: uuid(),
+  };
+  const after = receive(save, { ...current, goals: [blocked] });
+  const editing = step(after, M.EditGoal());
+  expect(editing.goalDraft?.stateReason).toBe(blocked.stateReason);
+  expect(dirty(editing)).toBe(false);
+  const resume = step(
+    editing,
+    M.ChangeGoal({ field: "state", value: "active" }),
+    M.SaveGoal(),
+  );
+  expect(resume.attempt).toMatchObject({
+    action: "updateGoal",
+    revision: blocked.revision,
+    state: "active",
+    taskIds: blocked.taskIds,
+  });
+  expect(resume.attempt).not.toHaveProperty("stateReason");
+  const conflict = step(
+    resume,
+    M.Failed({ request: resume.request!, status: 409 }),
+  );
+  const refreshedConflict = receive(conflict, { ...current, goals: [blocked] });
+  expect(refreshedConflict.notice).toContain("pending automatic decisions");
+  expect(refreshedConflict.goalDraft).toEqual(resume.goalDraft);
+});
+
+it("moves unanswered decisions to History on pause and back on reactivation without losing live edits", () => {
+  const parked: DecisionsSnapshot = {
+    ...proposed,
+    goals: [{ ...goal, state: "blocked" }, secondGoal],
+    decisions: [other, question, offer],
+  };
+  const writing = step(
+    open(),
+    M.AnswerChanged({ text: "Include external files too." }),
+    M.LiveChanged(),
+  );
+  const moved = receive(writing, parked);
+  expect(moved).toMatchObject({
+    tab: "history",
+    detailOpen: true,
+    selectedId: question.id,
+    answer: writing.answer,
+  });
+  expect(visibleDecisions(moved)).toEqual([question, offer]);
+  expect(receive(step(moved, M.LiveChanged()), data)).toMatchObject({
+    tab: "needs",
+    selectedId: question.id,
+    answer: writing.answer,
+  });
+  const inbox = step(moved, M.Cancel(), M.Switched({ tab: "needs" }));
+  expect(visibleDecisions(inbox)).toEqual([other]);
+  expect(needsCount(inbox)).toBe(1);
+  const resumed = receive(step(inbox, M.LiveChanged()), {
+    ...parked,
+    goals: data.goals,
+  });
+  expect(needsCount(resumed)).toBe(3);
+  expect(
+    visibleDecisions(step(resumed, M.Switched({ tab: "history" }))),
+  ).toEqual([]);
+});
+
+it("only lets owners dismiss pending work for an inactive goal and keeps the history accessible", () => {
+  for (const state of [
+    "blocked",
+    "achieved",
+    "superseded",
+    "abandoned",
+  ] as const) {
+    const inactive = { ...goal, state };
+    const blocked = review({
+      ...proposed,
+      goals: [inactive, secondGoal],
+      automaticPlanning,
+    });
+    expect(blocked.tab).toBe("history");
+    expect(selectedDecision(blocked)).toBe(offer);
+    expect(visibleGoals(blocked)).toEqual([secondGoal, inactive]);
+    expect(update(blocked, approve).commands).toBeUndefined();
+    expect(step(blocked, M.Decline()).attempt).toMatchObject({
+      action: "decline",
+    });
+    expect(step(blocked, M.Defer()).attempt).toMatchObject({ action: "defer" });
+    const directionView = step(blocked, M.OpenDecision({ id: direction.id }));
+    expect(directionView.tab).toBe("history");
+    expect(step(directionView, M.Reconsider(), M.Implement())).toBe(
+      directionView,
+    );
+    const plan = step(blocked, M.OpenGoal({ id: goal.id }));
+    expect(
+      step(
+        plan,
+        M.Implement(),
+        M.Plan(),
+        M.AddQuestion(),
+        M.Retry({ jobId: uuid() }),
+      ),
+    ).toBe(plan);
+    const withQuestion = step(
+      receive(step(pilot(), M.Poll()), {
+        ...data,
+        automaticPlanning,
+        goals: [inactive, secondGoal],
+      }),
+      M.OpenDecision({ id: question.id }),
+    );
+    expect(selectedDecision(withQuestion)).toBe(question);
+    expect(canDraftTaskAfterAnswer(withQuestion)).toBe(false);
+    expect(step(withQuestion, M.Answer(), M.Discuss())).toBe(withQuestion);
+  }
+});
 
 it("pins the exact proposal, retries the same approval, and opens its task in History", () => {
   const reviewing = review();
@@ -622,6 +770,12 @@ it("surfaces a blocked task once under its existing approval and clears it on re
     blocked,
   );
   expect(visibleDecisions(showing)).toEqual([approved, other]);
+  const parked = receive(step(showing, M.LiveChanged()), {
+    ...blocked,
+    goals: [{ ...goal, state: "achieved" }, secondGoal],
+  });
+  expect(visibleDecisions(parked)).toEqual([approved, other]);
+  expect(parked.tab).toBe("needs");
   expect(needsCount(showing)).toBe(2);
   expect(needsCount(step(showing, M.ToggledProject({ id: second.id })))).toBe(
     1,

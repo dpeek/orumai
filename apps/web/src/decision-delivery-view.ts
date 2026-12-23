@@ -17,35 +17,53 @@ export const reviewedRequirements = <Message>(
   h: Html.H<Message>,
 ) => {
   const reviewed = implementation?.reviewedRequirements;
+  const scoped = implementation?.requirementIndices !== undefined;
   return detailSection(
     {
-      title: approvedTaskId
-        ? "Reviewed requirements"
-        : "Goal requirements at proposal",
+      title: scoped
+        ? "Requirements in scope"
+        : approvedTaskId
+          ? "Reviewed requirements"
+          : "Goal requirements at proposal",
       content:
         reviewed === undefined
           ? h.p.children("Requirement wording and versions were not recorded.")
           : reviewed.length === 0
-            ? h.p.children("The goal had no requirements at proposal.")
-            : h.ol.children(
-                reviewed.map(({ text, version }) => {
-                  const current = goal.requirementVersions?.some(
-                    (line) => line.text === text && line.version === version,
-                  );
-                  return h.li
-                    .key(text)
+            ? h.p.children(
+                scoped
+                  ? "This task targets no specific goal requirements."
+                  : "The goal had no requirements at proposal.",
+              )
+            : [
+                !scoped &&
+                  h.p
+                    .class("decision-muted")
                     .children(
-                      h.p.class("decision-task-text").children(text),
-                      h.small
-                        .class("decision-muted")
-                        .children(
-                          current ? "Current version" : "Needs fresh evidence",
-                          " · ",
-                          h.code.children(version),
-                        ),
-                    );
-                }),
-              ),
+                      "This older proposal recorded the whole goal for context. Its delivery cannot be attributed to individual requirements.",
+                    ),
+                h.ol.children(
+                  reviewed.map(({ text, version }) => {
+                    const current =
+                      goal.requirementVersions?.some(
+                        (line) =>
+                          line.text === text && line.version === version,
+                      ) ??
+                      (goal.requirements.includes(text) && goal.id === version);
+                    return h.li
+                      .key(text)
+                      .children(
+                        h.p.class("decision-task-text").children(text),
+                        h.small
+                          .class("decision-muted")
+                          .children(
+                            current ? "Current version" : "Earlier version",
+                            " · ",
+                            h.code.children(version),
+                          ),
+                      );
+                  }),
+                ),
+              ],
     },
     h,
   );

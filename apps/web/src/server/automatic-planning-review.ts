@@ -61,11 +61,16 @@ export const reviewTables = `
     FROM drafts d WHERE d.problem IS NULL OR NOT EXISTS (
       SELECT 1 FROM approvals a WHERE a.goal_id = d.goal_id AND a.created_at > d.created_at)
   ),
+  -- Older proposals archived every goal requirement as context. Only a
+  -- proposal with an explicit selection can credit those selected versions.
   delivered AS MATERIALIZED (
     SELECT DISTINCT a.goal_id, json_extract(req.value,'$.text') AS requirement,
       json_extract(req.value,'$.version') AS version
     FROM approvals a, json_each(a.implementation, '$.reviewedRequirements') req
-    WHERE EXISTS (SELECT 1 FROM decision_delivery_attempts x WHERE x.decision_id = a.id
+    WHERE json_type(a.implementation, '$.requirementIndices') = 'array'
+      AND json_array_length(a.implementation, '$.requirementIndices') =
+          json_array_length(a.implementation, '$.reviewedRequirements')
+      AND EXISTS (SELECT 1 FROM decision_delivery_attempts x WHERE x.decision_id = a.id
       AND x.outcome IN ('branch-review','deployed'))
   ),
   ${requirementInspections("project_goals")},
@@ -87,7 +92,7 @@ export const reviewTables = `
   ),
   recent_deliveries AS MATERIALIZED (
     SELECT *, row_number() OVER (PARTITION BY goal_id ORDER BY
-      outcome IS 'release-unconfirmed' DESC, (failed_check IS NOT NULL OR risk IS NOT NULL) DESC, at DESC, id) AS rank
+      outcome IS 'release-unconfirmed' DESC, at DESC, id) AS rank
     FROM latest_attempts
   )`;
 
@@ -163,7 +168,7 @@ export function goalReviews(
       (text) => !reviewed.some((c) => c.text === text),
     );
     const gap = deliveryFinding({ ...delivery, missing });
-    if (!gap && reviewed.length) return topics;
+    if (!gap) return topics;
     const uncertain = delivery.outcome === "release-unconfirmed";
     // Rechecking previously supported code on a new commit shouldn't
     // crowd out forward planning on an active repository.
@@ -172,7 +177,7 @@ export function goalReviews(
       !delivery.failedCheck &&
       candidates.length > 0 &&
       candidates.every((c) => c.lastStatus === "supported");
-    if (uncertain || !draft || (gap && draft.problem))
+    if (uncertain || !draft || draft.problem)
       topics.push({
         review: {
           kind: "evidence",
@@ -180,7 +185,7 @@ export function goalReviews(
           taskId: delivery.taskId,
           title: delivery.title,
           detail: [
-            gap?.detail,
+            gap.detail,
             delivery.outcome ??
               "Completed without a recorded delivery outcome.",
             delivery.commit,
@@ -192,7 +197,7 @@ export function goalReviews(
             .filter(Boolean)
             .join("\n"),
         },
-        priority: uncertain ? 0 : gap && !routine ? 2 : 3,
+        priority: uncertain ? 0 : routine ? 3 : 2,
         basis: delivery,
       });
   } else if (!draft) topics.push({ priority: 3 });

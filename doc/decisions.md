@@ -193,9 +193,10 @@ queue working independently.
    and what remains.
 3. **Let it run between visits.** Add the interview, context refresh,
    background planning, fair allocation and digest. Pilot on remaining Soup
-   work. For example, have Oru read the [mirror retirement decision](soup-workspace-rehearsal.md#task-view-mirror-retirement-rehearsal)
-   and propose a missing rollback rehearsal. Keep retirement blocked until
-   the named evidence exists. Test a missed wake, duplicate planner,
+   work. Measure progress by the legacy read paths, writes and duplicate
+   stores removed. Apply the [rollback checks](soup-workspace-rehearsal.md#operator-gono-go-checks)
+   to the actual change. If a required input is unavailable, surface that
+   blocker once and move on to another goal. Test a missed wake, duplicate planner,
    unavailable runner, exhausted budget and failed deployment.
 4. **Delegate a bounded outcome.** First record what Oru *would* have queued
    and compare it with owner choices. Then allow an expiring grant for one

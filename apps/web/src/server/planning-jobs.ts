@@ -10,6 +10,7 @@ import {
   type PlanningResult,
 } from "../decisions-contract.ts";
 import {
+  activeGoal,
   expirePlanningJobs,
   insertDecision,
   ownsPlanningProject,
@@ -28,7 +29,7 @@ const available = `${authorized}
   AND EXISTS (SELECT 1 FROM task_projects src WHERE src.id = j.project_id
     AND src.repository_url = j.repository_url AND src.base_branch = j.base_branch)
   AND EXISTS (SELECT 1 FROM planning_goals g WHERE g.id = j.goal_id
-    AND g.project_id = j.project_id AND g.revision = j.goal_revision)
+    AND g.project_id = j.project_id AND g.revision = j.goal_revision AND ${activeGoal})
   AND (j.decision_id IS NULL OR EXISTS (SELECT 1 FROM decisions d
     WHERE d.id = j.decision_id AND d.goal_id = j.goal_id AND d.revision = j.decision_revision))`;
 const leased = `j.request_id = ?4 AND j.lease_id = ?5 AND j.lease_token_id = ?2
@@ -158,18 +159,32 @@ export async function finishPlanning(
   const kind =
     outcome === "failed"
       ? "1"
-      : input.implementation
+      : input.implementation || input.noTask
         ? "j.implementation = 1 AND j.decision_id IS NULL"
         : input.proposal
           ? "j.implementation = 0 AND j.decision_id IS NULL"
           : "j.decision_id IS NOT NULL";
+  // An advisory stop is a successful, revision-scoped planning result.
+  // It never closes a goal for the owner or creates an approval.
+  const note =
+    outcome === "completed" && input.noTask
+      ? JSON.stringify({ ...input.noTask, commit: input.commit })
+      : null;
   const writes = [
-    db
-      .prepare(
-        `UPDATE planning_jobs AS j SET status = ?6, error = ?7, lease_until = NULL
+    note
+      ? db
+          .prepare(
+            `UPDATE planning_jobs AS j SET status = 'completed', error = NULL, lease_until = NULL,
+       proposal_context = json_set(proposal_context, '$.noTask', json(?6))
+       WHERE ${leased} AND ${kind} AND proposal_context IS NOT NULL`,
+          )
+          .bind(...args, note)
+      : db
+          .prepare(
+            `UPDATE planning_jobs AS j SET status = ?6, error = ?7, lease_until = NULL
          WHERE ${leased} AND ${kind}`,
-      )
-      .bind(...args, outcome, outcome === "failed" ? input.error : null),
+          )
+          .bind(...args, outcome, outcome === "failed" ? input.error : null),
   ];
 
   // A lost response can lead to concurrent redelivery. Compare the persisted
@@ -185,6 +200,10 @@ export async function finishPlanning(
 
   if (outcome === "failed") {
     writes.push(receipt("j.error = ?", input.error));
+  } else if (note) {
+    writes.push(
+      receipt("json_extract(j.proposal_context, '$.noTask') = ?", note),
+    );
   } else if (input.implementation) {
     const job = await db
       .prepare(
@@ -206,6 +225,12 @@ export async function finishPlanning(
       Schema.decodeUnknownSync(Schema.fromJsonString(ProposalContext))(context);
     const { prerequisiteIds, rationale, sources, ...work } =
       input.implementation;
+    // Select from the original lease, never from text or versions supplied
+    // by Codex. Empty scope deliberately credits no requirements.
+    const selected = work.requirementIndices.flatMap(
+      (index) => reviewedRequirements?.[index] ?? [],
+    );
+    if (selected.length !== work.requirementIndices.length) return false;
     const prerequisites = prerequisiteIds.flatMap((id) =>
       tasks.filter((t) => t.id === id),
     );
@@ -215,7 +240,7 @@ export async function finishPlanning(
       ...work,
       directions,
       prerequisites,
-      ...(reviewedRequirements ? { reviewedRequirements } : {}),
+      reviewedRequirements: selected,
     });
     const proposal = Proposal.make({
       question: work.title,

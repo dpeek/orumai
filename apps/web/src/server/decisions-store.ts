@@ -7,6 +7,7 @@ import { instanceOwnerId } from "../auth-contract.ts";
 import {
   GoalFields,
   Implementation,
+  PlanningNote,
   Proposal,
   ReviewedRequirements,
   automaticPlanningPilot,
@@ -53,14 +54,34 @@ import {
 export const ownsPlanningProject = (id: string) =>
   `${runnerProject(id)} AND ${workspaceContentAccess(`(${initialWorkspace})`, "?1", false)}`;
 
+// A missing state is an existing active goal. Only an owner edit can resume
+// a parked goal. A planner's no-task result pauses just idle planning until
+// that revision changes or a newer owner-requested plan completes.
+export const activeGoal = `coalesce(json_extract(g.fields, '$.state'), 'active') = 'active'`;
+const planningNote = `(SELECT json_extract(j.proposal_context, '$.noTask')
+  FROM planning_jobs j JOIN task_projects p ON p.id = j.project_id
+  WHERE j.project_id = g.project_id AND j.goal_id = g.id AND j.goal_revision = g.revision
+    AND j.status = 'completed' AND j.decision_id IS NULL
+    AND j.repository_url = p.repository_url AND j.base_branch = p.base_branch
+  ORDER BY j.created_at DESC, j.rowid DESC LIMIT 1)`;
+export const automaticGoal = `${activeGoal} AND ${planningNote} IS NULL`;
+
 export const outstandingAutomaticDecision = (
   projectId: string,
   exclude = "''",
 ) => `EXISTS (
   SELECT 1 FROM automatic_planning_turns turn JOIN decisions pending ON pending.id = turn.request_id
+  JOIN planning_goals g ON g.id = pending.goal_id AND ${activeGoal}
   WHERE turn.project_id = ${projectId} AND pending.id <> ${exclude}
     AND pending.status IN ('open', 'deferred')
 )`;
+
+// Parking a goal frees the project's single routine question slot without
+// discarding its question. Reopening it must respect the same limit.
+const canReactivate = `(${activeGoal} OR NOT EXISTS (
+  SELECT 1 FROM decisions d JOIN automatic_planning_turns turn ON turn.request_id = d.id
+  WHERE d.goal_id = g.id AND d.status IN ('open','deferred')
+) OR NOT ${outstandingAutomaticDecision("?2")})`;
 
 // A task can move after a goal was saved. Use the current project for
 // both rendering the links and validating them on the next edit.
@@ -107,9 +128,13 @@ type TaskRow = Omit<
   hold: "approval" | "prerequisites" | null;
   latestRun: string | null;
 };
-type GoalRow = Omit<Goal, keyof GoalFields | "requirementVersions"> & {
+type GoalRow = Omit<
+  Goal,
+  keyof GoalFields | "requirementVersions" | "planningNote"
+> & {
   fields: string;
   requirementVersions: string | null;
+  note: string | null;
 };
 type QuestionRow = Omit<
   Decision,
@@ -141,6 +166,9 @@ const decodeImplementation = Schema.decodeUnknownSync(
 );
 const decodeRequirements = Schema.decodeUnknownSync(
   Schema.fromJsonString(ReviewedRequirements),
+);
+const decodeNote = Schema.decodeUnknownSync(
+  Schema.fromJsonString(PlanningNote),
 );
 
 // Requirements are entered as unique lines. Preserve each continuously present
@@ -198,7 +226,8 @@ export async function readDecisions(
     query("SELECT * FROM projects ORDER BY name COLLATE NOCASE, id"),
     query(`SELECT id, project_id AS projectId, revision, created_at AS createdAt, updated_at AS updatedAt,
              json_set(fields, '$.taskIds', ${linkedTaskIds}) AS fields,
-             json_extract(fields, '$.requirementVersions') AS requirementVersions
+             json_extract(fields, '$.requirementVersions') AS requirementVersions,
+             ${planningNote} AS note
            FROM goals g ORDER BY updated_at DESC, id`),
     query(`SELECT d.id, g.project_id AS projectId, d.goal_id AS goalId, d.revision, d.proposal,
              d.created_at AS createdAt, d.updated_at AS updatedAt, d.status, d.deferred_until AS deferredUntil,
@@ -299,11 +328,12 @@ export async function readDecisions(
   return {
     projects,
     ...(automaticPlanning?.length ? { automaticPlanning } : {}),
-    goals: visibleGoals.map(({ fields, requirementVersions, ...g }) => {
+    goals: visibleGoals.map(({ fields, requirementVersions, note, ...g }) => {
       const current = decodeGoal(fields);
       return {
         ...g,
         ...current,
+        ...(note ? { planningNote: decodeNote(note) } : {}),
         ...(observations.has(g.id)
           ? { inspections: observations.get(g.id)! }
           : {}),
@@ -479,7 +509,7 @@ async function approveTask(
     accept(
       `EXISTS (
         SELECT 1 FROM decisions d JOIN planning_goals g ON d.goal_id = g.id
-        WHERE d.id = ?6 AND g.project_id = ?2 AND d.revision = ?
+        WHERE d.id = ?6 AND g.project_id = ?2 AND d.revision = ? AND ${activeGoal}
           AND (d.status = 'open' OR (d.status = 'deferred' AND d.deferred_until <= ?9))
           AND d.implementation = ? AND (${draftIssue("?3", "?4")}) IS NULL
       ) AND ${privateWorkspace.sql}`,
@@ -658,9 +688,17 @@ export async function applyDecision(
           .bind(requestId, project.id, fields, revision, now),
       );
     } else {
+      // Older clients omit state. Don't silently reopen a parked goal on edit.
+      const stateGuard =
+        cmd.state === undefined
+          ? activeGoal
+          : cmd.state === "active"
+            ? canReactivate
+            : "1";
       writes.push(
         accept(
-          `${taskCheck} AND EXISTS (SELECT 1 FROM planning_goals WHERE project_id = ?2 AND id = ? AND revision = ?)`,
+          `${taskCheck} AND EXISTS (SELECT 1 FROM planning_goals g
+            WHERE project_id = ?2 AND id = ? AND revision = ? AND ${stateGuard})`,
           tasks,
           cmd.goalId,
           cmd.revision,
@@ -683,7 +721,7 @@ export async function applyDecision(
   } else if (action === "propose") {
     writes.push(
       accept(
-        "EXISTS (SELECT 1 FROM planning_goals WHERE id = ? AND project_id = ?2)",
+        `EXISTS (SELECT 1 FROM planning_goals g WHERE id = ? AND project_id = ?2 AND ${activeGoal})`,
         cmd.goalId,
       ),
       insertDecision(db, requestId, cmd, now, { goalId: cmd.goalId }),
@@ -692,7 +730,7 @@ export async function applyDecision(
     writes.push(
       accept(
         `EXISTS (SELECT 1 FROM planning_goals g
-      WHERE g.id = ? AND g.revision = ? AND g.project_id = ?2 AND NOT EXISTS (
+      WHERE g.id = ? AND g.revision = ? AND g.project_id = ?2 AND ${activeGoal} AND NOT EXISTS (
         SELECT 1 FROM planning_jobs j WHERE j.goal_id = g.id AND j.decision_id IS NULL
           AND j.status IN ('queued','active')
       ))`,
@@ -703,8 +741,8 @@ export async function applyDecision(
   } else if (action === "retry") {
     writes.push(
       accept(
-        `EXISTS (SELECT 1 FROM planning_jobs j
-      WHERE j.request_id = ? AND j.project_id = ?2 AND j.status = 'failed')`,
+        `EXISTS (SELECT 1 FROM planning_jobs j JOIN planning_goals g ON g.id = j.goal_id
+      WHERE j.request_id = ? AND j.project_id = ?2 AND j.status = 'failed' AND ${activeGoal})`,
         cmd.jobId,
       ),
     );
@@ -735,6 +773,7 @@ export async function applyDecision(
       accept(
         `EXISTS (SELECT 1 FROM decisions d JOIN planning_goals g ON g.id = d.goal_id
         WHERE d.id = ?6 AND d.revision = ? AND g.project_id = ?2 AND ${state} ${check}
+        ${action === "decline" || action === "defer" ? "" : `AND ${activeGoal}`}
         ${action === "answer" ? "AND d.implementation IS NULL" : ""})`,
         cmd.revision,
         ...(action === "answer" && cmd.choice !== null ? [cmd.choice] : []),

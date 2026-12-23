@@ -133,6 +133,7 @@ async function fixture(scripts?: Record<string, string>) {
   const subjects: AutomaticPlanningClaim["subjects"][number][] = [
     { goalId: goal.id, taskId: null },
   ];
+  const goals: AutomaticPlanningClaim["goals"][number][] = [goal];
   const pilot = {
     ...project,
     repositoryUrl: "https://github.com/dpeek/orumai",
@@ -154,6 +155,7 @@ async function fixture(scripts?: Record<string, string>) {
       }
       if (
         request.headers.get("authorization") !== "Bearer " + token ||
+        request.headers.get(planningVersionHeader) !== "3" ||
         request.method !== "POST"
       )
         return new Response(null, { status: 403 });
@@ -170,7 +172,7 @@ async function fixture(scripts?: Record<string, string>) {
             commit,
             requestId: goal.id,
             leaseId: goal.revision,
-            goals: [goal],
+            goals,
             subjects,
             ...(inspectionTargets.length && { inspectionTargets }),
             tasks: [],
@@ -180,8 +182,6 @@ async function fixture(scripts?: Record<string, string>) {
         return new Response(null, { status: 204 });
       }
       if (pathname === planningClaimApi) {
-        if (request.headers.get(planningVersionHeader) !== "2")
-          return new Response(null, { status: 400 });
         const next = queue.shift();
         return next ? Response.json(next) : new Response(null, { status: 204 });
       }
@@ -297,6 +297,7 @@ async function fixture(scripts?: Record<string, string>) {
     inspectionTargets,
     reads,
     subjects,
+    goals,
     automaticWorker,
     target,
     harness,
@@ -451,6 +452,34 @@ it("rejects invalid model results and changed repositories without executing a p
   expect(JSON.stringify(f.results)).not.toContain("Secret result");
   expect(f.turns.length).toBe(1);
   expect(await readdir(f.root)).toEqual([]);
+});
+
+it("keeps inactive goals out of planning and honors automatic holds until an owner asks", async () => {
+  await using f = await fixture();
+  const achieved = { ...goal, state: "achieved" } as const;
+  const held = {
+    ...goal,
+    planningNote: {
+      reason: "blocked",
+      summary: "Needs the owner's scope decision.",
+      commit: f.commit,
+    },
+  } as const;
+  for (const paused of [achieved, held]) {
+    f.goals[0] = paused;
+    f.availability.idle = true;
+    await (await f.automaticWorker.start())!.done;
+    expect(f.automatic.at(-1)).toMatchObject({ action: "failed" });
+  }
+  f.queue.push({ ...claim(), goal: achieved }, { ...claim(), goal: held });
+  await (await f.worker.start())!.done;
+  expect(f.results[0]).toMatchObject({ outcome: "failed" });
+  expect(f.turns).toHaveLength(0);
+  f.replies.push(proposal);
+  await (await f.worker.start())!.done;
+  expect(f.results[1]).toMatchObject({ outcome: "completed", proposal });
+  expect(f.turns).toHaveLength(1);
+  expect(JSON.stringify(f.turns)).toContain(held.planningNote.summary);
 });
 
 it("discovers an idle pilot on periodic reconciliation without a work notification", async () => {
@@ -768,6 +797,7 @@ const implementation = {
   scope: "Include directly linked files.",
   exclusions: "Keep saved searches unchanged.",
   checks: ["Verify a shared file appears once."],
+  requirementIndices: [],
   prerequisiteIds: [],
   sources: ["README.md"],
 };
@@ -783,9 +813,21 @@ for (const releaseMode of ["review", "deploy"]) {
       title: "Confirm search rules",
       status: "not-started",
     };
-    const draft = { ...implementation, prerequisiteIds: [task.id] };
-    f.queue.push({ ...claim(), implementation: true, tasks: [task] });
-    f.replies.push(draft);
+    const draft = {
+      ...implementation,
+      prerequisiteIds: [task.id],
+      requirementIndices: releaseMode === "review" ? [1] : [],
+    };
+    f.queue.push({
+      ...claim(),
+      implementation: true,
+      goal: {
+        ...goal,
+        requirements: ["Keep saved searches.", "Include direct files."],
+      },
+      tasks: [task],
+    });
+    f.replies.push({ implementation: draft, noTask: null });
     await (await f.worker.start())!.done;
     expect(f.results[0]).toMatchObject({
       outcome: "completed",
@@ -797,13 +839,82 @@ for (const releaseMode of ["review", "deploy"]) {
     expect(f.turns[0]).toMatchObject({
       outputSchema: {
         additionalProperties: false,
-        required: expect.arrayContaining(Object.keys(implementation)),
+        required: ["implementation", "noTask"],
+        properties: {
+          implementation: {
+            anyOf: expect.arrayContaining([
+              expect.objectContaining({
+                required: expect.arrayContaining(Object.keys(implementation)),
+                additionalProperties: false,
+              }),
+            ]),
+          },
+        },
       },
     });
     expect(JSON.stringify(f.turns[0])).not.toContain("releaseMode");
     expect(await readdir(f.root)).toEqual([]);
   });
 }
+
+it("returns a pinned reason for stopping without a task or a decision", async () => {
+  await using f = await fixture({
+    "orumai:verify": "check",
+    "orumai:deploy": "ship",
+  });
+  for (const [reason, summary] of [
+    ["satisfied", "The published search.ts already deduplicates matches."],
+    ["blocked", "The owner must decide whether to include indirect files."],
+    ["no-progress", "An existing task covers the remaining work."],
+  ]) {
+    const request = { ...claim(), implementation: true };
+    const noTask = { reason, summary };
+    f.queue.push(request);
+    f.replies.push({ implementation: null, noTask });
+    await (await f.worker.start())!.done;
+    expect(f.results.at(-1)).toEqual({
+      outcome: "completed",
+      requestId: request.requestId,
+      leaseId: request.leaseId,
+      commit: f.commit,
+      proposal: null,
+      reply: null,
+      noTask,
+    });
+  }
+  expect(await readdir(f.root)).toEqual([]);
+}, 15_000);
+
+it("rejects ambiguous answers, invented or duplicate scope, and stale no-task notes", async () => {
+  await using f = await fixture({ "orumai:verify": "check" });
+  const noTask = { reason: "blocked", summary: "Private assessment." };
+  const inspect = async (reply: object) => {
+    f.queue.push({
+      ...claim(),
+      implementation: true,
+      goal: { ...goal, requirements: ["Include direct files."] },
+    });
+    f.replies.push(reply);
+    await (await f.worker.start())!.done;
+    expect(f.results.at(-1)).toMatchObject({ outcome: "failed" });
+  };
+  await inspect({ implementation, noTask });
+  await inspect({ implementation: null, noTask: null });
+  await inspect({
+    implementation: null,
+    noTask: { ...noTask, releaseMode: "deploy" },
+  });
+  for (const requirementIndices of [[1], [-1], [0, 0], undefined]) {
+    await inspect({
+      implementation: { ...implementation, requirementIndices },
+      noTask: null,
+    });
+  }
+  f.beforeReply.mockImplementationOnce(f.advanceBase);
+  await inspect({ implementation: null, noTask });
+  expect(JSON.stringify(f.results)).not.toContain(noTask.summary);
+  expect(await readdir(f.root)).toEqual([]);
+}, 15_000);
 
 it("rejects invented prerequisites, model-supplied release modes and unsupported repositories", async () => {
   await using f = await fixture({ "orumai:verify": "check" });
@@ -812,7 +923,7 @@ it("rejects invented prerequisites, model-supplied release modes and unsupported
     { ...implementation, releaseMode: "deploy" },
   ]) {
     f.queue.push({ ...claim(), implementation: true });
-    f.replies.push(reply);
+    f.replies.push({ implementation: reply, noTask: null });
     await (await f.worker.start())!.done;
   }
   expect(f.results).toMatchObject([

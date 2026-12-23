@@ -8,9 +8,11 @@ import {
   DecisionsSnapshot,
   decisionsApi,
   type Goal,
+  GoalState,
   goalTaskLimit,
   Horizon,
   implementationDescription,
+  isActiveGoal,
 } from "./decisions-contract.ts";
 import { DecisionTab, DecisionsRoute } from "./decisions-route.ts";
 import { itemsAccountHeader } from "./item-sync-contract.ts";
@@ -30,6 +32,8 @@ const GoalDraft = Schema.Struct({
   title: Schema.String,
   brief: Schema.String,
   horizon: Horizon,
+  state: GoalState,
+  stateReason: Schema.String,
   requirements: Schema.String,
   taskIds: Schema.Array(ItemId),
 });
@@ -129,6 +133,8 @@ export const Message = UiSchema.TaggedEnum({
       "brief",
       "requirements",
       "horizon",
+      "state",
+      "stateReason",
     ]),
     value: Schema.String,
   },
@@ -165,7 +171,9 @@ export const visibleGoals = (model: Model) =>
     .filter((g) => included(model, g.projectId))
     .sort(
       (a, b) =>
-        order[a.horizon] - order[b.horizon] || b.updatedAt - a.updatedAt,
+        Number(isActiveGoal(b)) - Number(isActiveGoal(a)) ||
+        order[a.horizon] - order[b.horizon] ||
+        b.updatedAt - a.updatedAt,
     );
 export const approvedTask = (data: DecisionsSnapshot, decision: Decision) =>
   decision.approvedTaskId
@@ -176,11 +184,15 @@ export const approvedTask = (data: DecisionsSnapshot, decision: Decision) =>
       )
     : undefined;
 
+const inactiveGoalIds = (data: DecisionsSnapshot) =>
+  new Set(data.goals.filter((goal) => !isActiveGoal(goal)).map((g) => g.id));
+
 // A blocked claim needs attention, but the approval stays answered. Reuse
 // the History record so retries can never create new inbox rows.
 const inbox = (model: Model) => {
   const { data } = model;
   if (!data) return [];
+  const inactive = inactiveGoalIds(data);
   const blocked = new Map<string, string>();
   for (const task of data.tasks) {
     if (task.claimFailure) blocked.set(task.id, task.projectId);
@@ -190,7 +202,7 @@ const inbox = (model: Model) => {
       included(model, d.projectId) &&
       (d.approvedTaskId
         ? blocked.get(d.approvedTaskId) === d.projectId
-        : effectiveStatus(d, model.now) === "open"),
+        : !inactive.has(d.goalId) && effectiveStatus(d, model.now) === "open"),
   );
 };
 export const needsCount = (model: Model) => inbox(model).length;
@@ -214,11 +226,13 @@ export const visibleDecisions = (model: Model) => {
     );
   }
   if (model.tab === "plan") return [];
+  const inactive = inactiveGoalIds(data);
   const words = model.query.toLowerCase().trim().split(/\s+/u);
   return data.decisions
     .filter((d) => {
       if (!included(model, d.projectId)) return false;
-      if (!d.events.length && !d.approvedTaskId) return false;
+      if (!d.events.length && !d.approvedTaskId && !inactive.has(d.goalId))
+        return false;
       if (!model.query.trim()) return true;
       const failure = approvedTask(data, d)?.claimFailure;
       const haystack = [
@@ -259,6 +273,7 @@ export const canDraftTaskAfterAnswer = (model: Model) => {
     !decision.approvedTaskId &&
     effectiveStatus(decision, model.now) === "open" &&
     goal &&
+    isActiveGoal(goal) &&
     goal.projectId === decision.projectId &&
     !proposalLimit(goal) &&
     data.automaticPlanning?.some(
@@ -411,21 +426,30 @@ function received(m: Model, data: DecisionsSnapshot): Model {
         notice: "This proposal was already approved.",
       };
     }
+    const goal = selectedGoal(next);
+    const unsent = m.note.trim() || m.answer.trim();
+    const parked = goal && !isActiveGoal(goal) && !decision?.approvedTaskId;
+    const open = decision && effectiveStatus(decision, next.now) === "open";
     if (
-      m.tab === "needs" &&
       decision &&
-      effectiveStatus(decision, next.now) !== "open" &&
-      (m.note.trim() || m.answer.trim())
-    )
+      included(next, decision.projectId) &&
+      (m.detailOpen || unsent) &&
+      ((m.tab === "needs" && (parked || (!open && unsent))) ||
+        (m.tab === "history" && open && !parked && !decision.events.length))
+    ) {
+      const tab = m.tab === "needs" ? "history" : "needs";
+      if (!unsent)
+        return selection({ ...next, tab, query: "" }, decision.id, true);
       return {
         ...next,
-        tab: "history",
+        tab,
         query: "",
         detailOpen: true,
         attempt: null,
         error: null,
         notice: conflictNotice,
       };
+    }
     const rows =
       next.tab === "plan" ? visibleGoals(next) : visibleDecisions(next);
     const visible = rows.some((row) => row.id === next.selectedId);
@@ -437,8 +461,13 @@ function received(m: Model, data: DecisionsSnapshot): Model {
       );
       const tasksMoved =
         draft && taskIds && taskIds.length !== draft.taskIds.length;
-      const staleGoal =
-        draft?.id && draft.revision !== selectedGoal(next)?.revision;
+      const staleGoal = draft?.id && draft.revision !== goal?.revision;
+      const resumeConflict =
+        m.notice === conflictNotice &&
+        !staleGoal &&
+        draft?.state === "active" &&
+        goal &&
+        !isActiveGoal(goal);
       const jobEnded = m.data.planning.some(
         (job) =>
           job.status !== "failed" &&
@@ -458,9 +487,11 @@ function received(m: Model, data: DecisionsSnapshot): Model {
             : m.error,
         notice: tasksMoved
           ? "Removed links to tasks that are no longer in this project."
-          : (jobEnded || blocked) && m.notice !== conflictNotice
-            ? null
-            : m.notice,
+          : resumeConflict
+            ? "Couldn’t reactivate this goal. Resolve one of the project’s pending automatic decisions in Needs you or History and try again."
+            : (jobEnded || blocked) && m.notice !== conflictNotice
+              ? null
+              : m.notice,
       };
     }
     const selected = selection(next, m.selectedId, m.detailOpen);
@@ -522,7 +553,7 @@ function received(m: Model, data: DecisionsSnapshot): Model {
         notice: "Task queued for Oru.",
       };
     case "implement":
-      return { ...updated, notice: "Oru will draft a task for your review." };
+      return { ...updated, notice: "Oru is looking for a useful next task." };
     case "retry":
     case "plan":
       return { ...updated, notice: "Request queued for Oru." };
@@ -538,7 +569,7 @@ function received(m: Model, data: DecisionsSnapshot): Model {
           ? "Direction saved. No task started."
           : job.status === "failed"
             ? "Direction saved. Oru couldn’t draft a task. Retry from Plan."
-            : "Direction saved. Oru will draft a task for review.",
+            : "Direction saved. Oru is looking for a useful next task.",
       };
     }
     default:
@@ -581,6 +612,9 @@ function saveGoal(m: Model): Result {
     title: draft.title.trim(),
     brief: draft.brief.trim(),
     horizon,
+    state: draft.state,
+    ...(!isActiveGoal(draft) &&
+      draft.stateReason.trim() && { stateReason: draft.stateReason.trim() }),
     taskIds,
     requirements,
   };
@@ -614,6 +648,8 @@ function editGoal(m: Model, g?: Goal): Result {
         title: g?.title ?? "",
         brief: g?.brief ?? "",
         horizon: g?.horizon ?? "now",
+        state: g?.state ?? "active",
+        stateReason: g?.stateReason ?? "",
         requirements: g?.requirements.join("\n") ?? "",
         taskIds: g?.taskIds ?? [],
       },
@@ -630,6 +666,8 @@ export const dirty = (m: Model) => {
       draft.brief !== (goal?.brief ?? "") ||
       draft.requirements !== (goal?.requirements.join("\n") ?? "") ||
       draft.horizon !== (goal?.horizon ?? "now") ||
+      draft.state !== (goal?.state ?? "active") ||
+      draft.stateReason !== (goal?.stateReason ?? "") ||
       draft.taskIds.join() !== (goal?.taskIds.join() ?? "")
     );
   return !!(
@@ -746,14 +784,7 @@ export function update(m: Model, msg: Message): Result {
     case "OpenDecision": {
       const row = m.data?.decisions.find((r) => r.id === msg.id);
       return row && m.data
-        ? jump(
-            m,
-            effectiveStatus(row, m.now) === "open" ||
-              approvedTask(m.data, row)?.claimFailure
-              ? "needs"
-              : "history",
-            row.id,
-          )
+        ? jump(m, inbox(m).includes(row) ? "needs" : "history", row.id)
         : { model: m };
     }
     case "Back":
@@ -810,6 +841,12 @@ export function update(m: Model, msg: Message): Result {
     case "Discuss": {
       if (!d || d.approvedTaskId || (d.implementation && msg._tag === "Answer"))
         return { model: m };
+      if (
+        msg._tag !== "Decline" &&
+        msg._tag !== "Defer" &&
+        (!goal || !isActiveGoal(goal))
+      )
+        return { model: m };
       const ref = {
         requestId: crypto.randomUUID(),
         decisionId: d.id,
@@ -844,7 +881,11 @@ export function update(m: Model, msg: Message): Result {
       return goal ? editGoal(m, goal) : { model: m };
     case "ChangeGoal": {
       const { field, value } = msg;
-      if (!draft || (field === "horizon" && !Schema.is(Horizon)(value)))
+      if (
+        !draft ||
+        (field === "horizon" && !Schema.is(Horizon)(value)) ||
+        (field === "state" && !Schema.is(GoalState)(value))
+      )
         return { model: m };
       if (field === "projectId" && draft.id) return { model: m };
       return {
@@ -874,6 +915,7 @@ export function update(m: Model, msg: Message): Result {
     case "Cancel":
       return { model: selection(m, m.selectedId, !!m.selectedId) };
     case "AddQuestion":
+      if (!goal || !isActiveGoal(goal)) return { model: m };
       return {
         model: {
           ...m,
@@ -894,7 +936,7 @@ export function update(m: Model, msg: Message): Result {
           }
         : { model: m };
     case "SaveQuestion": {
-      if (!goal || !m.proposalDraft) return { model: m };
+      if (!goal || !isActiveGoal(goal) || !m.proposalDraft) return { model: m };
       const { question, rationale } = m.proposalDraft;
       const options = lines(m.proposalDraft.options);
       if (
@@ -921,6 +963,7 @@ export function update(m: Model, msg: Message): Result {
     case "Plan":
     case "Implement":
       return goal &&
+        isActiveGoal(goal) &&
         (msg._tag === "Plan" || !proposalLimit(goal)) &&
         !m.data?.planning.some(
           (job) => job.goalId === goal.id && !job.decisionId,
@@ -946,6 +989,7 @@ export function update(m: Model, msg: Message): Result {
       });
     }
     case "Retry":
+      if (!goal || !isActiveGoal(goal)) return { model: m };
       return request(m, {
         requestId: crypto.randomUUID(),
         action: "retry",

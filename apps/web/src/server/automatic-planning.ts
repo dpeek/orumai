@@ -14,6 +14,7 @@ import {
   type AutomaticEvidence,
 } from "./automatic-planning-context.ts";
 import {
+  automaticGoal,
   insertDecision,
   outstandingAutomaticDecision,
   ownsPlanningProject,
@@ -49,7 +50,7 @@ const idle = `NOT EXISTS (SELECT 1 FROM active_or_ready) AND NOT ${outstandingAu
 const available = `s.enabled = 1 AND s.project_id = ?2 AND ${authorized} AND ${idle}`;
 const canStart = `${available} AND EXISTS (
   SELECT 1 FROM task_projects WHERE id = ?2 AND repository_url = ?5 AND base_branch = ?6
-) AND EXISTS (SELECT 1 FROM planning_goals WHERE project_id = ?2)
+) AND EXISTS (SELECT 1 FROM planning_goals g WHERE g.project_id = ?2 AND ${automaticGoal})
 AND NOT EXISTS (SELECT 1 FROM automatic_planning_turns WHERE project_id = ?2
   AND (day = ?7 OR (started_at > ?8 AND outcome IS NULL AND settings_revision = s.revision)))`;
 // A null result applies to the entire snapshot. A declined proposal only

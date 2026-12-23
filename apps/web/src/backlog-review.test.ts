@@ -1,5 +1,6 @@
 import { expect, it } from "@effect/vitest";
 import { reviewGoal } from "./backlog-review.ts";
+import { requirementEvidence } from "./requirement-evidence.ts";
 import type {
   Decision,
   DecisionsSnapshot,
@@ -62,6 +63,7 @@ const draft: Decision = {
     releaseMode: "deploy",
     directions: [],
     prerequisites: [],
+    requirementIndices: [0],
     reviewedRequirements: [requirement],
   },
 };
@@ -192,6 +194,53 @@ it("waits for completed work then requires a receipt for the exact requirement v
   ]);
   const branch = receipt({ ...delivered, outcome: "branch-review" });
   expect(review([done], [branch])).toEqual([]);
+});
+
+it("attributes delivery only to the selected subset and keeps older whole-goal approvals as context", () => {
+  const extra = { text: "Preserve saved filters", version: id() };
+  const current = {
+    ...goal,
+    requirements: [requirement.text, extra.text],
+    requirementVersions: [requirement, extra],
+  };
+  const recorded = receipt(delivered);
+  const { requirementIndices: _, ...oldDraft } = recorded.implementation!;
+  const old = {
+    ...recorded,
+    implementation: { ...oldDraft, reviewedRequirements: [requirement, extra] },
+  };
+  const empty = {
+    ...recorded,
+    implementation: {
+      ...oldDraft,
+      requirementIndices: [],
+      reviewedRequirements: [],
+    },
+  };
+  for (const d of [old, empty]) {
+    expect(requirementEvidence(current, [d]).map((e) => e.status)).toEqual([
+      "unreviewed",
+      "unreviewed",
+    ]);
+    expect(review([done], [d], current)[0]?.detail).toContain("2 requirements");
+  }
+  expect(
+    requirementEvidence(current, [old, empty, recorded]).map((e) => e.status),
+  ).toEqual(["delivered", "unreviewed"]);
+  const [gap] = review([done], [recorded], current);
+  expect(gap?.detail).toContain(extra.text);
+  expect(gap?.detail).not.toContain(requirement.text);
+});
+
+it("prefers the latest delivery over stale risks but keeps unconfirmed releases visible", () => {
+  const risk = receipt({ ...delivered, unresolvedRisks: ["Check mobile"] });
+  const newer = {
+    ...receipt({ ...delivered, startedAt: 6, finishedAt: 7 }),
+    id: id(),
+  };
+  expect(review([done], [risk, newer])).toEqual([]);
+  const open = receipt({ ...delivered, outcome: "release-unconfirmed" });
+  expect(review([done], [open, newer])[0]?.detail).toContain("unconfirmed");
 });
 
 it("clears a gap only for current source and test evidence on the exact requirement", () => {
