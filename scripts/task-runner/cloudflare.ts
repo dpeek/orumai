@@ -109,7 +109,7 @@ export async function cloudflareBuilds(source: string, signal: AbortSignal) {
           [
             "builds",
             "list",
-            "--external-script-id",
+            "--worker",
             tag,
             "--per-page",
             String(pageSize),

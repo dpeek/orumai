@@ -49,7 +49,7 @@
     "@orumai/core": "workspace:*",
     "@orumai/devtools": "workspace:*",
     "alchemy": "2.0.0-beta.85",
-    "cf": "1.0.0-beta.12",
+    "cf": "1.0.0",
     "drizzle-kit": "1.0.0-rc.5",
     "effect": "4.2.1",
     "imapflow": "^2.12.2",
