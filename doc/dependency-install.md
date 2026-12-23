@@ -1,15 +1,81 @@
 # Bun install scripts on macOS
 
-Use `--ignore-scripts` by default for the tested macOS arm64 development setup
-with this lockfile and optional dependencies enabled. Both installs served the
-seeded local Worker, ran the workspace browser and desktop CLIs, and loaded the
-macOS file-watcher addon. Workerd was the only dependency with an observed
-install-time change. Its hook replaces a JavaScript CLI launcher with a direct
-link to the same platform binary that the package already resolves at runtime.
-Keep the scope of this recommendation to the macOS arm64 workflows exercised
-below.
+Keep `bun install` as the local quickstart. The macOS arm64 comparison passed
+the install and seeded Worker checks. The task runner blocks interactive desktop
+automation, and neither install delivered native file-watch events in the task
+sandbox. Qualifying `--ignore-scripts` still requires an interactive macOS
+arm64 checkout with working native file watching.
 
-## Reproduce the comparison
+## Current lockfile qualification
+
+The tested commit was `8683199557917e4f1dc1a5b78cada0c7d04b2964`. The host
+ran macOS 27.0.1 (build 26A434) on `arm64`, with Bun 1.4.4
+(`1.4.4+38afee6c8`) and Node.js `v26.15.1`. Each detached worktree started
+clean, with no `node_modules` and a separate empty `BUN_INSTALL_CACHE_DIR`.
+Both installs kept optional dependencies enabled.
+
+| Install command | Exit | Packages installed |
+| --- | --- | --- |
+| `bun run orumai:setup` (runs `bun --no-env-file install --frozen-lockfile`) | 0 | 394 |
+| `bun --no-env-file install --frozen-lockfile --ignore-scripts` | 0 | 394 |
+
+Both copies of `bun.lock` passed a byte-for-byte `cmp` against the committed
+file after installation.
+The SHA-256 digest before and after both installs was
+`723003e5d5671cdf32f9074a2a0200e622866dc48be64d0b4cac98e048a56270`.
+Installed manifests in each worktree contained all 14 distinct versions that
+the lockfile marks for Darwin arm64.
+
+| Platform package | Versions present in both installs |
+| --- | --- |
+| `@agent-browser/cli-darwin-arm64` | 0.45.0 |
+| `@cloudflare/workerd-darwin-arm64` | 1.20260930.2, 1.20261001.1, 1.20261026.1, 1.20261208.1 |
+| `@img/sharp-darwin-arm64` | 0.35.4, 0.35.5 |
+| `@img/sharp-libvips-darwin-arm64` | 1.3.3, 1.3.4 |
+| `@napi-rs/canvas-darwin-arm64` | 1.1.1 |
+| `@oxlint/binding-darwin-arm64` | 1.88.0 |
+| `@rolldown/binding-darwin-arm64` | 1.2.13, 1.2.19 |
+| `lightningcss-darwin-arm64` | 1.33.0 |
+
+| Check | Current setup | With `--ignore-scripts` |
+| --- | --- | --- |
+| Workspace `bun --no-env-file run oru desktop permissions` | Exit 1. The runner has no isolated desktop. | Same result. |
+| `fsevents@2.3.3` under Node.js | The 10-second probe timed out without a file-change event. | Same result. |
+| Vite source edit with native watching | HMR connected. No update or reload message within 12 seconds, and Vite continued serving the original CSS. | Same result. |
+| Seeded local `GET /api/health` | HTTP 200 on `localhost:47391`, JSON `ok: true`. | HTTP 200 on `localhost:47392`, JSON `ok: true`. |
+| `bun run orumai:verify` | Exit 0. Format, types, lint and all app builds passed. Vitest reported 1,314 passed and 10 skipped across 206 files. | Same result. |
+
+The desktop guide reported `Mode unavailable` in both worktrees. The
+permission probe exited before launching a native helper, so the disposable
+app snapshot, interaction, and resulting UI change were unrun. The runner's
+managed browser did return a signed-in Tasks snapshot.
+
+The first watcher probe loaded `fsevents` from Vite's dependency tree and
+appended to an existing test file. A repeat inside each worktree appended to
+one file and created another. Node's `fs.watch` reported the modification and
+reading the file confirmed the new content. `fsevents.watch` delivered no
+callback in either worktree during the repeat.
+
+Both Workers started with `bun --no-env-file run dev --port "$port"`, using
+the default `dev_seeded` stage and separate local `ALCHEMY_HOME` and
+`XDG_STATE_HOME` directories. Alchemy reported completing the seed action in
+both runs. The Vite probe used this ordinary local stage with polling
+disabled. A client connected to each server's Vite HMR WebSocket, then the
+probe edited `apps/web/src/styles.css` and requested that stylesheet again on
+the same server. Both servers stayed up and the probe restored the source
+files afterward.
+
+Verification ran serially with each install's own cache. Before running it,
+the disposable linked starter and packed DevTools consumer described below
+primed the respective caches for the tests that generate new workspaces.
+
+## Earlier install-hook investigation
+
+This comparison used an earlier lockfile. It covered native artifact resolution
+and startup smoke tests. It did not exercise the interactive desktop or native
+file-change delivery.
+
+### Reproduce the earlier comparison
 
 The test ran on macOS 27.0.1 (build 26A434), `arm64`, with Bun 1.4.4
 (`1.4.4+38afee6c8`) and Node.js `v26.15.1`. Both worktrees started at
@@ -57,7 +123,7 @@ installs exited `0` and reported 394 packages installed. In each worktree, Git
 reported no lockfile diff, and the SHA-256 digest before and after installation was
 `4caa0e5466d7380fded9fe2ecd045f1629c82a55053ba0d2405d16796db963bc`.
 
-## Hook inventory
+### Hook inventory
 
 `rg -n 'hasInstallScript' bun.lock` identified eight lockfile entries covering
 seven distinct package versions. `bun pm untrusted` reported the browser and
@@ -104,7 +170,7 @@ evidence for which hooks actually ran. [Bun lifecycle script documentation](http
   `constants`, `getInfo`, and `watch` in both installs. File-change delivery was
   untested.
 
-## Workflow checks
+### Workflow checks
 
 The Worker started from each worktree using the seeded runner stage and
 separate local `ALCHEMY_HOME` and `XDG_STATE_HOME` directories. The probes were
