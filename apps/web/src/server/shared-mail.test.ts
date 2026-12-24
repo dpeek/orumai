@@ -1,6 +1,7 @@
 import { expect, it, vi } from "@effect/vitest";
 import { Database } from "bun:sqlite";
 import type {
+  EmailMessage,
   EmailMessageBuilder,
   R2ObjectBody,
   SendEmail,
@@ -1751,9 +1752,11 @@ it("composes from current assigned senders and files copies for the selected mai
   const alias = "compose-alias@dpeek.com";
   const inactive = "compose-inactive@orumai.app";
   const personal = "compose-personal@dpeek.com";
-  const send = vi.fn(async (_message: EmailMessageBuilder) => ({
-    messageId: crypto.randomUUID(),
-  }));
+  const send = vi.fn(
+    async (_message: EmailMessage | EmailMessageBuilder) => ({
+      messageId: crypto.randomUUID(),
+    }),
+  );
   let duringLimit: (() => void) | undefined;
   let withinLimit = true;
   const limit = vi.fn(async (_options: { key: string }) => {
@@ -1770,7 +1773,7 @@ it("composes from current assigned senders and files copies for the selected mai
     APP_ORIGIN: "http://localhost:1337",
     INBOX_EMAIL_FROM: main,
     INBOX_SENDING_DOMAINS: ["dpeek.com"],
-    INBOX_SEND: { send } as SendEmail,
+    INBOX_SEND: { send },
     INBOX_SEND_LIMIT: { limit },
     INBOX_MESSAGES: {
       list: async () => ({ objects: [], truncated: false }),

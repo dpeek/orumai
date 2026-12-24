@@ -1,3 +1,4 @@
+import type { EmailMessage, EmailMessageBuilder } from "@cloudflare/workers-types";
 import { authorizationFromFragment } from "../bitwarden-connection.ts";
 import { connectionPages } from "../connection-routes.ts";
 import {
@@ -18,7 +19,7 @@ import {
   mailSettingsApiPath,
 } from "../mail-settings-contract.ts";
 import { mailDatabase } from "./mailbox.ts";
-import { expect, it, vi } from "@effect/vitest";
+import { assert, expect, it, vi } from "@effect/vitest";
 import {
   cliLinkScopes,
   cliLoginPath,
@@ -553,9 +554,11 @@ it("resolves mail profiles by exact address and the most specific assigned compa
 it("lets only the owner send plain-text mail from the configured Inbox address", async () => {
   using sqlite = new Database(":memory:");
   const from = "mail@dpeek.com";
-  const send = vi.fn(async (_message: EmailMessageBuilder) => ({
-    messageId: "fixture-mail",
-  }));
+  const send = vi.fn(
+    async (_message: EmailMessage | EmailMessageBuilder) => ({
+      messageId: "fixture-mail",
+    }),
+  );
   const stored = new Map<
     string,
     { key: string; value: string; customMetadata: Record<string, string> }
@@ -575,7 +578,7 @@ it("lets only the owner send plain-text mail from the configured Inbox address",
     receivingAddresses: [from],
     INBOX_EMAIL_FROM: from,
     INBOX_SENDING_DOMAINS: ["dpeek.com"],
-    INBOX_SEND: { send } as SendEmail,
+    INBOX_SEND: { send },
     INBOX_SEND_LIMIT: { limit },
     INBOX_MESSAGES: {
       list: async () => ({ objects: [], truncated: false }),
@@ -781,15 +784,17 @@ it("authorizes exact owner mailboxes and files each web send in the selected mai
     string,
     { key: string; value: string; customMetadata: Record<string, string> }
   >();
-  const send = vi.fn(async (_message: EmailMessageBuilder) => ({
-    messageId: crypto.randomUUID(),
-  }));
+  const send = vi.fn(
+    async (_message: EmailMessage | EmailMessageBuilder) => ({
+      messageId: crypto.randomUUID(),
+    }),
+  );
   const limit = vi.fn(async () => ({ success: true }));
   const { call, request, cookies, signIn } = await setup(sqlite, {
     receivingAddresses: [main, alias, inactive],
     INBOX_EMAIL_FROM: main,
     INBOX_SENDING_DOMAINS: ["dpeek.com"],
-    INBOX_SEND: { send } as SendEmail,
+    INBOX_SEND: { send },
     INBOX_SEND_LIMIT: { limit },
     INBOX_MESSAGES: {
       list: async () => ({ objects: [], truncated: false }),
@@ -942,15 +947,17 @@ it("authorizes exact owner mailboxes and files each web send in the selected mai
 
 it("sanitizes formatted mail before delivery and preserves its Sent copy", async () => {
   using sqlite = new Database(":memory:");
-  const send = vi.fn(async (_message: EmailMessageBuilder) => ({
-    messageId: "formatted-fixture",
-  }));
+  const send = vi.fn(
+    async (_message: EmailMessage | EmailMessageBuilder) => ({
+      messageId: "formatted-fixture",
+    }),
+  );
   const copies = new Map<string, string>();
   const { call, signIn, cookies } = await setup(sqlite, {
     receivingAddresses: ["mail@dpeek.com"],
     INBOX_EMAIL_FROM: "mail@dpeek.com",
     INBOX_SENDING_DOMAINS: ["dpeek.com"],
-    INBOX_SEND: { send } as SendEmail,
+    INBOX_SEND: { send },
     INBOX_SEND_LIMIT: { limit: async () => ({ success: true }) },
     SENT_MESSAGES: {
       put: async (id: string, json: string) => {
@@ -979,21 +986,22 @@ it("sanitizes formatted mail before delivery and preserves its Sent copy", async
   const response = await call(inboxSendPath, draft, session);
   expect(response.status).toBe(204);
   const delivered = send.mock.lastCall?.[0];
-  expect(delivered?.html).toBe(
+  assert(delivered && "subject" in delivered, "Expected a composed email");
+  expect(delivered.html).toBe(
     '<p>Hello <strong>team</strong>!</p><p><a href="https://example.net">Details</a></p>',
   );
-  expect(delivered?.text).toContain("Hello team!");
-  expect(delivered?.text).toContain("https://example.net");
-  expect(delivered?.text).not.toContain("Mismatched");
+  expect(delivered.text).toContain("Hello team!");
+  expect(delivered.text).toContain("https://example.net");
+  expect(delivered.text).not.toContain("Mismatched");
   const id = response.headers.get(sentMessageHeader)!;
   expect(JSON.parse(copies.get(id)!)).toMatchObject({
-    text: delivered?.text,
-    html: delivered?.html,
+    text: delivered.text,
+    html: delivered.html,
   });
   const entry = (await (
     await call(mailMessageApi("sent", id), undefined, session)
   ).json()) as { html: string; text: string };
-  expect(entry.text).toBe(delivered?.text);
+  expect(entry.text).toBe(delivered.text);
   expect(entry.html).toContain("<strong>team</strong>");
   expect(entry.html).toContain('target="_blank" rel="noopener noreferrer"');
   expect(entry.html).not.toMatch(/tracker|script|evil/iu);
@@ -1054,9 +1062,11 @@ it("threads replies from the stored message and archives the sent copy", async (
       };
     },
   );
-  const send = vi.fn(async (_message: EmailMessageBuilder) => ({
-    messageId: "reply-fixture",
-  }));
+  const send = vi.fn(
+    async (_message: EmailMessage | EmailMessageBuilder) => ({
+      messageId: "reply-fixture",
+    }),
+  );
   const sentCopies = new Map<string, string>();
   const put = vi.fn(async (id: string, json: string) => {
     sentCopies.set(id, json);
@@ -1066,7 +1076,7 @@ it("threads replies from the stored message and archives the sent copy", async (
     receivingAddresses: [from],
     INBOX_EMAIL_FROM: from,
     INBOX_SENDING_DOMAINS: ["dpeek.com"],
-    INBOX_SEND: { send } as SendEmail,
+    INBOX_SEND: { send },
     INBOX_SEND_LIMIT: { limit: async () => ({ success: true }) },
     INBOX_MESSAGES: { get } as unknown as WorkerEnv["INBOX_MESSAGES"],
     SENT_MESSAGES: {
@@ -5129,16 +5139,18 @@ it("sends and threads mail with a separate MCP grant and a durable request ID", 
     "Original message.",
   ].join("\r\n");
   const copies = new Map<string, string>();
-  const send = vi.fn(async (_message: EmailMessageBuilder) => ({
-    messageId: `<sent-${send.mock.calls.length}@example.net>`,
-  }));
+  const send = vi.fn(
+    async (_message: EmailMessage | EmailMessageBuilder) => ({
+      messageId: `<sent-${send.mock.calls.length}@example.net>`,
+    }),
+  );
   const limit = vi.fn(async (_input: { key: string }) => ({ success: true }));
   const { call, connect, names, useTool, request, db, origin, session } =
     await setupMcp(sqlite, {
       receivingAddresses: [from, alias],
       INBOX_EMAIL_FROM: from,
       INBOX_SENDING_DOMAINS: ["dpeek.com", "winterpeek.com"],
-      INBOX_SEND: { send } as SendEmail,
+      INBOX_SEND: { send },
       INBOX_SEND_LIMIT: { limit },
       INBOX_MESSAGES: {
         get: async (id: string) =>
@@ -5230,13 +5242,15 @@ it("sends and threads mail with a separate MCP grant and a durable request ID", 
   };
 
   const sent = deliver(await sendMail(draft));
-  expect(send.mock.lastCall?.[0]).toMatchObject({
+  const sentMessage = send.mock.lastCall?.[0];
+  assert(sentMessage && "subject" in sentMessage, "Expected a composed email");
+  expect(sentMessage).toMatchObject({
     from,
     to: ["lead@example.net", "team@example.net"],
     cc: ["other@example.net"],
     text: draft.text,
   });
-  expect(send.mock.lastCall?.[0].headers).toBeUndefined();
+  expect(sentMessage.headers).toBeUndefined();
   expect(
     await (
       await call(mailMessageApi("sent", sent.messageId), undefined, session)
@@ -5297,8 +5311,13 @@ it("sends and threads mail with a separate MCP grant and a durable request ID", 
     }),
   );
   expect(completed).toMatchObject({ completion: "done" });
-  expect(send.mock.lastCall?.[0].to).toBe("desk@example.net");
-  expect(send.mock.lastCall?.[0].cc).toBeUndefined();
+  const completedReply = send.mock.lastCall?.[0];
+  assert(
+    completedReply && "subject" in completedReply,
+    "Expected a composed email",
+  );
+  expect(completedReply.to).toBe("desk@example.net");
+  expect(completedReply.cc).toBeUndefined();
   expect(
     sqlite
       .query("SELECT archived FROM mail_index_messages WHERE id = ?")
@@ -5918,9 +5937,11 @@ it("splits legacy routes while retaining owner history, links, attachments, rece
       new Response(null, { status: 204 }),
   );
   const inbox = vi.fn((_mailboxId: string) => ({ publish, fetch: socket }));
-  const send = vi.fn(async (_message: EmailMessageBuilder) => ({
-    messageId: "<apex-routing@example.net>",
-  }));
+  const send = vi.fn(
+    async (_message: EmailMessage | EmailMessageBuilder) => ({
+      messageId: "<apex-routing@example.net>",
+    }),
+  );
   const fixture = await setup(
     sqlite,
     {
@@ -5935,7 +5956,7 @@ it("splits legacy routes while retaining owner history, links, attachments, rece
       } as unknown as WorkerEnv["INBOX_UPDATES"],
       INBOX_EMAIL_FROM: address,
       INBOX_SENDING_DOMAINS: ["dpeek.com"],
-      INBOX_SEND: { send } as SendEmail,
+      INBOX_SEND: { send },
       INBOX_SEND_LIMIT: { limit: async () => ({ success: true }) },
       SENT_MESSAGES: {
         put: async () => ({}),
@@ -8940,19 +8961,20 @@ it("initializes a personal vault once and preserves its keys on retries and conc
     [],
   );
 });
-import type { EmailMessageBuilder, SendEmail } from "@cloudflare/workers-types";
 
 it("sends binary attachments to multiple recipients and retains downloadable Sent copies", async () => {
   using sqlite = new Database(":memory:");
-  const send = vi.fn(async (_message: EmailMessageBuilder) => ({
-    messageId: "files-fixture",
-  }));
+  const send = vi.fn(
+    async (_message: EmailMessage | EmailMessageBuilder) => ({
+      messageId: "files-fixture",
+    }),
+  );
   const copies = new Map<string, string>();
   const { call, request, signIn, cookies } = await setup(sqlite, {
     receivingAddresses: ["mail@dpeek.com"],
     INBOX_EMAIL_FROM: "mail@dpeek.com",
     INBOX_SENDING_DOMAINS: ["dpeek.com"],
-    INBOX_SEND: { send } as SendEmail,
+    INBOX_SEND: { send },
     INBOX_SEND_LIMIT: { limit: async () => ({ success: true }) },
     SENT_MESSAGES: {
       put: async (id: string, json: string) => {
@@ -8999,7 +9021,9 @@ it("sends binary attachments to multiple recipients and retains downloadable Sen
   expect(send).not.toHaveBeenCalled();
   const response = await call(inboxSendPath, draft, session);
   expect(response.status).toBe(204);
-  expect(send.mock.lastCall?.[0]).toMatchObject({
+  const delivered = send.mock.lastCall?.[0];
+  assert(delivered && "subject" in delivered, "Expected a composed email");
+  expect(delivered).toMatchObject({
     to: ["alice@example.net", "bob@example.net"],
     cc: ["other@example.net"],
     attachments: [
@@ -9010,7 +9034,7 @@ it("sends binary attachments to multiple recipients and retains downloadable Sen
       },
     ],
   });
-  expect(send.mock.lastCall?.[0].headers).toBeUndefined();
+  expect(delivered.headers).toBeUndefined();
   const id = response.headers.get(sentMessageHeader)!;
   const copy = await call(mailMessageApi("sent", id), undefined, session);
   expect(await copy.json()).toMatchObject({

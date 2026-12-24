@@ -8,7 +8,7 @@
     "build": "bun ./build.ts"
   },
   "devDependencies": {
-    "@cloudflare/workers-types": "5.20261112.1",
+    "@cloudflare/workers-types": "5.20261208.1",
     "@stylexjs/unplugin": "0.19.2",
     "@types/html-to-text": "9.0.4",
     "@types/mdast": "4.0.4",

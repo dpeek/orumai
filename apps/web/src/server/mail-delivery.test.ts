@@ -1,4 +1,4 @@
-import type { EmailMessageBuilder, SendEmail } from "@cloudflare/workers-types";
+import type { EmailMessage, EmailMessageBuilder } from "@cloudflare/workers-types";
 import { expect, it } from "@effect/vitest";
 import { Database } from "bun:sqlite";
 import { Effect } from "effect";
@@ -9,9 +9,11 @@ import { setupWorker } from "./worker-test-fixture.ts";
 
 it("delivers mailbox addresses on each active configured domain", async () => {
   using sqlite = new Database(":memory:");
-  const send = vi.fn(async (_message: EmailMessageBuilder) => ({
-    messageId: "<fixture@dpeek.com>",
-  }));
+  const send = vi.fn(
+    async (_message: EmailMessage | EmailMessageBuilder) => ({
+      messageId: "<fixture@dpeek.com>",
+    }),
+  );
   const put = vi.fn(async () => ({}));
   const { db, env } = await setupWorker(sqlite, {
     INBOX_SENDING_DOMAINS: ["dpeek.com", "winterpeek.com", "orumai.app"],
@@ -24,7 +26,7 @@ it("delivers mailbox addresses on each active configured domain", async () => {
   ] as const) {
     const result = await Effect.runPromise(
       sendDraft(
-        { send } as SendEmail,
+        { send },
         { ...env, DB: db },
         () => {},
         {
@@ -61,7 +63,7 @@ it("rejects unavailable or invalid senders before calling Cloudflare", async () 
   ] as const) {
     const result = await Effect.runPromise(
       sendDraft(
-        { send } as SendEmail,
+        { send },
         {
           ...env,
           DB: db,
