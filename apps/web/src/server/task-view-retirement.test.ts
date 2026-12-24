@@ -1,9 +1,20 @@
+import {
+  ALCHEMY_DEFAULT_TABLE,
+  applyAlchemyFormat,
+  MigrationError,
+  readMigrationRecords,
+  type SqlExecutor,
+} from "@alchemy.run/sql/Migrations";
+import { splitSqliteStatements } from "@alchemy.run/sql/SqlFile";
+import { BunServices } from "@effect/platform-bun";
 import { expect, it } from "@effect/vitest";
 import { Database } from "bun:sqlite";
-import { Schema } from "effect";
-import { chmod, mkdtemp, rm } from "node:fs/promises";
+import { Effect, Schema } from "effect";
+import { convertV4MiniflareOptions, Miniflare } from "miniflare";
+import { chmod, copyFile, mkdtemp, readdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import {
   auditSoup,
   auditWorkspaceSnapshot,
@@ -13,7 +24,10 @@ import {
   fileDigest,
   restoreSnapshot,
 } from "../../../../scripts/backup/snapshot.ts";
-import { retireRestoredFixture } from "../../../../scripts/fixtures/retire-task-view-mirror.ts";
+import {
+  retireRestoredFixture,
+  stagedTaskViewMigrations,
+} from "../../../../scripts/fixtures/retire-task-view-mirror.ts";
 import { deleteAccountPath } from "../account-invitation-contract.ts";
 import { taskRouteFor, taskViewPath } from "../tasks-route.ts";
 import { workspaceIdHeader } from "../workspaces-contract.ts";
@@ -115,6 +129,129 @@ const canonicalRows = (db: Database) => ({
     .all(),
 });
 
+type SchemaObject = {
+  type: string;
+  name: string;
+  tbl_name: string;
+  sql: string | null;
+};
+const appSchema = (db: Database) =>
+  db
+    .query<SchemaObject, []>(`SELECT type, name, tbl_name, sql FROM sqlite_schema
+      WHERE name NOT GLOB '_cf_*' AND name <> '${ALCHEMY_DEFAULT_TABLE}'
+      ORDER BY type, name`)
+    .all();
+
+const migrateRestoredD1 = async (storage: string, restore: string) => {
+  const discover = (directory: URL) =>
+    Effect.runPromise(
+      readMigrationRecords(fileURLToPath(directory)).pipe(
+        Effect.provide(BunServices.layer),
+      ),
+    );
+  const active = await discover(new URL("../../drizzle/", import.meta.url));
+  const staged = await discover(stagedTaskViewMigrations);
+  expect(staged.map(({ name }) => name)).toEqual([
+    "20261224000000_retire_task_view_mirror",
+  ]);
+  const [migration] = staged;
+  if (!migration) throw new Error("Missing staged mirror retirement migration.");
+  expect(active.map(({ name }) => name)).not.toContain(migration.name);
+
+  const start = () =>
+    new Miniflare(
+      convertV4MiniflareOptions({
+        host: "127.0.0.1",
+        compatibilityDate: "2026-11-01",
+        resourcePersistencePath: storage,
+        telemetry: { enabled: false },
+        modules: [
+          { path: "worker.js", type: "ESModule", contents: "export default {}" },
+        ],
+        d1Databases: { DB: "task-view-retirement" },
+      }),
+    );
+  const empty = start();
+  try {
+    const db = await empty.getD1Database("DB");
+    await db.prepare("SELECT 1").first();
+  } finally {
+    await empty.dispose();
+  }
+  const d1Dir = join(storage, "d1");
+  const files = (await readdir(d1Dir, { recursive: true })).filter((file) =>
+    /(?:^|\/)[a-f0-9]{64}\.sqlite$/.test(file),
+  );
+  expect(files).toHaveLength(1);
+  const path = join(d1Dir, files[0]!);
+  await copyFile(restore, path);
+
+  const worker = start();
+  try {
+    const db = await worker.getD1Database("DB");
+    const table = ALCHEMY_DEFAULT_TABLE;
+    const rows = async (sql: string, params: readonly unknown[] = []) =>
+      (await db.prepare(sql).bind(...params).all()).results;
+    // The Soup seeder already applied every active migration to this restore.
+    await db
+      .prepare(`CREATE TABLE ${table} (
+        id INTEGER PRIMARY KEY, hash text NOT NULL, created_at numeric,
+        name text, applied_at TEXT
+      )`)
+      .run();
+    await db.batch(
+      active.map(({ hash, createdAtMillis, name }) =>
+        db
+          .prepare(`INSERT INTO ${table} (hash, created_at, name) VALUES (?, ?, ?)`)
+          .bind(hash, createdAtMillis ?? null, name),
+      ),
+    );
+    const attempt = <A>(run: () => Promise<A>) =>
+      Effect.tryPromise({
+        try: run,
+        catch: (cause) => new MigrationError({ message: String(cause), cause }),
+      });
+    const executor: SqlExecutor = {
+      dialect: "sqlite",
+      query: (sql, params) => attempt(() => rows(sql, params)),
+      batch: (statements) =>
+        attempt(async () => {
+          const queries = statements.flatMap(splitSqliteStatements);
+          await db.batch(queries.map((sql) => db.prepare(sql)));
+        }),
+    };
+    const apply = (records = [...active, ...staged]) =>
+      Effect.runPromise(applyAlchemyFormat({ executor, table, records }));
+    const schema = () => rows("SELECT * FROM sqlite_schema ORDER BY type, name");
+    const ledger = () => rows(`SELECT * FROM ${table} ORDER BY id`);
+    const beforeLedger = await ledger();
+    const beforeSchema = await schema();
+    await apply(active);
+    expect(await schema()).toEqual(beforeSchema);
+    expect(await ledger()).toEqual(beforeLedger);
+
+    // Fail the bookkeeping INSERT after all the staged SQL has run in the batch.
+    await db
+      .prepare(`CREATE TRIGGER reject_migration BEFORE INSERT ON ${table}
+        BEGIN SELECT RAISE(ABORT, 'injected ledger failure'); END`)
+      .run();
+    const faultedSchema = await schema();
+    await expect(apply()).rejects.toThrow("injected ledger failure");
+    expect(await schema()).toEqual(faultedSchema);
+    expect(await ledger()).toEqual(beforeLedger);
+    await db.prepare("DROP TRIGGER reject_migration").run();
+
+    await apply();
+    expect(await ledger()).toEqual([
+      ...beforeLedger,
+      expect.objectContaining({ name: migration.name, hash: migration.hash }),
+    ]);
+  } finally {
+    await worker.dispose();
+  }
+  return path;
+};
+
 const closeoutBindings = () => {
   const namespace = {
     getByName: () => ({
@@ -193,7 +330,7 @@ const connect = async (db: Database, restoredCookie?: string) => {
 it.skipIf(
   !Bun.which("age") || !Bun.which("age-keygen") || !Bun.which("sqlite3"),
 )(
-  "restores a frozen Soup backup, switches writers across a restart, and probes a separate copy without the task view mirror",
+  "restores a frozen Soup backup, switches writers, and verifies the staged task view retirement on isolated D1",
   async () => {
     const dir = await mkdtemp(join(tmpdir(), "task-view-rehearsal-"));
     try {
@@ -433,25 +570,19 @@ it.skipIf(
           canonical: canonicalRows(before),
           beforeSoup: auditSoup(before),
           beforeWorkspace: auditWorkspaceSnapshot(before, baselineKey),
-          schema: before
-            .query<{ type: string; name: string }, []>(
-              "SELECT * FROM sqlite_schema ORDER BY type, name",
-            )
-            .all(),
+          schema: appSchema(before),
         };
       })();
 
+      const d1Path = await migrateRestoredD1(join(dir, "workerd"), absent);
       await retireRestoredFixture(join(dir, "absent-mirror"));
 
       {
         using db = new Database(absent);
-        const retiredSchema = db
-          .query<{ type: string; name: string }, []>(
-            "SELECT * FROM sqlite_schema ORDER BY type, name",
-          )
-          .all();
+        const retiredSchema = appSchema(db);
         const removed = schema.filter(
-          (row) => !retiredSchema.some(({ name }) => name === row.name),
+          ({ tbl_name, sql }) =>
+            tbl_name === "task_views" || sql?.includes("task_views"),
         );
         expect(removed.filter(({ type }) => type === "trigger")).toHaveLength(
           8,
@@ -461,6 +592,9 @@ it.skipIf(
             .filter(({ type }) => type === "table")
             .map(({ name }) => name),
         ).toEqual(["task_views"]);
+        expect(removed.filter(({ type }) => type === "index").length).toBeGreaterThan(
+          0,
+        );
         expect(retiredSchema).toEqual(
           schema.filter((row) => !removed.includes(row)),
         );
@@ -476,6 +610,19 @@ it.skipIf(
         ]);
         expect(db.query("PRAGMA foreign_key_check").all()).toEqual([]);
         expect(canonicalRows(db)).toEqual(canonical);
+        {
+          using d1 = new Database(d1Path, { readonly: true });
+          expect(appSchema(d1)).toEqual(retiredSchema);
+          expect(canonicalRows(d1)).toEqual(canonical);
+          expect(d1.query("PRAGMA integrity_check").all()).toEqual([
+            { integrity_check: "ok" },
+          ]);
+          expect(d1.query("PRAGMA foreign_key_check").all()).toEqual([]);
+          expect(auditSoup(d1)).toEqual(auditSoup(db));
+          expect(auditWorkspaceSnapshot(d1, baselineKey).issues).toEqual(
+            beforeWorkspace.issues,
+          );
+        }
         expect(auditSoup(db)).toEqual({
           ...beforeSoup,
           views: { ...beforeSoup.views, mirrors: 0, mirrorPresent: 0 },
@@ -688,5 +835,5 @@ it.skipIf(
       await rm(dir, { recursive: true, force: true });
     }
   },
-  30_000,
+  60_000,
 );

@@ -1,12 +1,21 @@
 import { Database } from "bun:sqlite";
 import { Schema } from "effect";
+import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { Manifest } from "../backup/snapshot.ts";
 import {
-  dropTaskViewMirrorSql,
   mirrorSchemaGaps,
   mirrorTableExists,
 } from "../task-view-mirror-schema.ts";
+
+export const stagedTaskViewMigrations = new URL(
+  "../../apps/web/staged-migrations/",
+  import.meta.url,
+);
+const migration = new URL(
+  "20261224000000_retire_task_view_mirror/migration.sql",
+  stagedTaskViewMigrations,
+);
 
 const canonicalTriggers = [
   "saved_views_require_view",
@@ -39,7 +48,7 @@ export const retireTaskViewMirror = (db: Database) =>
       )
         throw new Error("Missing canonical saved-view publication triggers.");
 
-      db.exec(dropTaskViewMirrorSql);
+      db.exec(readFileSync(migration, "utf8"));
       const after = schema.get()!;
       if (after.mirrored || after.gaps)
         throw new Error("Task view mirror schema remains after retirement.");

@@ -1,0 +1,9 @@
+DROP TRIGGER legacy_task_views_insert;
+DROP TRIGGER legacy_task_views_update;
+DROP TRIGGER legacy_task_views_delete;
+DROP TRIGGER task_views_account_required;
+DROP TRIGGER saved_views_legacy_insert;
+DROP TRIGGER saved_views_legacy_update;
+DROP TRIGGER saved_views_legacy_delete;
+DROP TRIGGER view_items_legacy_title;
+DROP TABLE task_views;

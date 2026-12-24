@@ -33,8 +33,3 @@ export const hasTaskViewMirror = (db: Database) =>
   db
     .query<{ present: number }, []>(`SELECT ${mirrorTableExists} AS present`)
     .get()!.present === 1;
-
-export const dropTaskViewMirrorSql = [
-  ...expectedTriggers.map(([name]) => `DROP TRIGGER ${name};`),
-  "DROP TABLE task_views;",
-].join("\n");
