@@ -107,7 +107,7 @@ it("downloads and caches a site's favicon without forwarding credentials", async
   expect(dns.resolve4).toHaveBeenCalledOnce();
 });
 
-it("discovers relative icon links from the redirected homepage", async () => {
+it("resolves encoded base and favicon URLs from the redirected homepage", async () => {
   const { request, fetch } = setup();
   fetch
     .mockResolvedValueOnce(new Response(null, { status: 404 }))
@@ -119,7 +119,7 @@ it("discovers relative icon links from the redirected homepage", async () => {
     )
     .mockResolvedValueOnce(
       new Response(
-        '<head><base href="/brand/"><link rel="shortcut icon" href="logo.png?size=32&amp;v=2"></head>',
+        '<head><base href="/brand&#47;"><link rel="shortcut icon" href="logo.png?size=32&amp;v=2&copy=brand"></head>',
         { headers: { "content-type": "text/html; charset=utf-8" } },
       ),
     )
@@ -131,7 +131,7 @@ it("discovers relative icon links from the redirected homepage", async () => {
     "https://example.com/favicon.ico",
     "https://example.com/",
     "https://www.example.com/landing",
-    "https://www.example.com/brand/logo.png?size=32&v=2",
+    "https://www.example.com/brand/logo.png?size=32&v=2&copy=brand",
   ]);
   expect(dns.resolve4.mock.calls).toEqual([
     ["example.com"],
@@ -325,7 +325,7 @@ it("ranks decoded company artwork from HTML and manifests and keeps the generic 
         '<link rel="icon" sizes="1024x1024" href="/fake.png">' +
           '<link rel="apple-touch-icon" sizes="180x180" href="/touch.png">' +
           '<link rel="icon" sizes="256x256" href="/circle.png">' +
-          '<link rel="manifest" href="/manifest/app.webmanifest">',
+          '<link rel="manifest" href="/manifest&#47;app.webmanifest?source=icons&amp;v=2">',
         { headers: { "content-type": "text/html" } },
       );
     if (pathname === "/manifest/app.webmanifest")
@@ -343,6 +343,9 @@ it("ranks decoded company artwork from HTML and manifests and keeps the generic 
   const options = (await (
     await request(companyWebsiteImagesPath(host))
   ).json()) as CompanyWebsiteImages;
+  expect(fetch.mock.calls.map(([url]) => String(url))).toContain(
+    "https://example.com/manifest/app.webmanifest?source=icons&v=2",
+  );
   expect(options.map(({ width }) => width)).toEqual([512, 256, 180, 24, 16]);
   const automatic = await request(companyAvatarPath(host));
   expect(automatic.headers.get("content-type")).toBe("image/jpeg");
