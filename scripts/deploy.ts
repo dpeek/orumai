@@ -1,13 +1,14 @@
+import { join } from "node:path";
 import { cloudflareEnvironment } from "./cloudflare-env.ts";
+import { commandEnv } from "./task-runner/workflow.ts";
 
-const build = Bun.spawn(
-  [process.execPath, "run", "--filter", "@orumai/web", "build"],
-  {
-    stdin: "inherit",
-    stdout: "inherit",
-    stderr: "inherit",
-  },
-);
+const build = Bun.spawn([process.execPath, "--no-env-file", "./build.ts"], {
+  cwd: join(import.meta.dir, "..", "apps", "web"),
+  env: commandEnv,
+  stdin: "inherit",
+  stdout: "inherit",
+  stderr: "inherit",
+});
 const buildExit = await build.exited;
 if (buildExit !== 0) process.exit(buildExit);
 
