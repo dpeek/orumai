@@ -236,6 +236,7 @@ export async function deployProduction(options: {
         ],
         {
           cwd: checkout,
+          env: commandEnv,
           stdio: ["ignore", "inherit", "inherit"],
           signal,
         },

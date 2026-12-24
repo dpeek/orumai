@@ -2,6 +2,7 @@ import { expect, it } from "@effect/vitest";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { vi } from "vitest";
 import {
   replicaProbePath,
@@ -14,6 +15,7 @@ import {
 import { PublishQueue } from "./publish-queue.ts";
 import { productionDeployer } from "./production.ts";
 import { savePendingDeployment, watchDeployments } from "./deployments.ts";
+import { captureCommand, commandEnv } from "./workflow.ts";
 
 const reconciliation = {
   oldDoClassNameByLogicalId: { INDEX: "Index" },
@@ -70,6 +72,7 @@ it("requires a release-only plan, empty migrations and a definitive upload refus
 
 it.each([
   "success",
+  "the web build is required",
   "item feed failed",
   "legacy success",
   "second rejection",
@@ -83,6 +86,7 @@ it.each([
   "auth health unavailable",
   "auth interrupted",
 ] as const)("handles a Worker release when %s", async (scenario) => {
+  const needsBuild = scenario === "the web build is required";
   const auth = scenario.startsWith("auth ");
   const authLive =
     scenario === "auth target live" || scenario === "auth feed failed";
@@ -97,6 +101,7 @@ it.each([
   const root = await mkdtemp(join(tmpdir(), "orumai-release-test-"));
   const source = join(root, "source");
   const run = join(root, "run");
+  const buildEnv = join(run, "build-env.json");
   const attempts = join(root, "attempts");
   const key = join(root, "probe-key");
   const command = (cmd: string[]) => {
@@ -110,7 +115,7 @@ it.each([
   };
   try {
     await mkdir(join(source, "scripts"), { recursive: true });
-    if (scenario !== "legacy success")
+    if (scenario !== "legacy success" && !needsBuild)
       await writeFile(join(source, "scripts/production-release.ts"), "");
     await mkdir(run);
     const envFile = join(root, "empty.env");
@@ -120,8 +125,16 @@ it.each([
       join(source, "package.json"),
       JSON.stringify({
         name: "@orumai/web",
-        scripts: { build: "true" },
+        scripts: { build: "bun scripts/build.ts" },
       }),
+    );
+    await writeFile(
+      join(source, "scripts/build.ts"),
+      `await Bun.write(${JSON.stringify(buildEnv)}, JSON.stringify({
+        hasPath: Boolean(process.env.PATH),
+        hasCloudflareToken: process.env.CLOUDFLARE_API_TOKEN !== undefined,
+        hasUnrelatedVariable: process.env.ORUMAI_UNRELATED_FIXTURE_VAR !== undefined,
+      }));`,
     );
     await writeFile(
       join(source, "scripts/alchemy.ts"),
@@ -132,7 +145,7 @@ it.each([
         appendFileSync(file, process.env.ORUMAI_RELEASE_SHA + "\\n");
         if (process.env.ORUMAI_REPLICA_PROBE_KEY)
           await Bun.write(${JSON.stringify(key)}, process.env.ORUMAI_REPLICA_PROBE_KEY);
-        if (!retry || ${scenario === "second rejection"}) {
+        if (${!needsBuild} && (!retry || ${scenario === "second rejection"})) {
           console.log(${JSON.stringify(applyReport)});
           console.log("sensitive-fixture-value");
           process.exitCode = 1;
@@ -147,6 +160,50 @@ it.each([
     command(["git", "commit", "--quiet", "-m", "Candidate"]);
     const sha = command(["git", "rev-parse", "HEAD"]);
     command(["git", "remote", "add", "origin", source]);
+    const resultFile = join(run, "release.json");
+    const logFile = join(run, "deploy.log");
+    if (needsBuild) {
+      const preload = join(run, "health.ts");
+      await writeFile(
+        preload,
+        `globalThis.fetch = async (url) => {
+          if (url.pathname !== "/api/health") throw new Error("Unexpected fixture request");
+          return Response.json({ ok: true, sha: ${JSON.stringify(sha)}, versionId: "deployed" });
+        };`,
+      );
+      // Bun inherits its startup environment when spawn has no env option.
+      const release = await captureCommand(
+        [
+          process.execPath,
+          "--no-env-file",
+          "--preload",
+          preload,
+          fileURLToPath(new URL("../production-release.ts", import.meta.url)),
+        ],
+        source,
+        AbortSignal.timeout(10_000),
+        {
+          ...commandEnv,
+          CLOUDFLARE_API_TOKEN: "synthetic-cloudflare-token",
+          ORUMAI_UNRELATED_FIXTURE_VAR: "synthetic-unrelated-value",
+          ORUMAI_DEPLOY_ENV_FILE: envFile,
+          ORUMAI_DEPLOY_RESULT: resultFile,
+          ORUMAI_DEPLOY_LOG: logFile,
+        },
+      );
+      expect(release.exitCode, release.stderr).toBe(0);
+      expect(await Bun.file(buildEnv).json()).toEqual({
+        hasPath: true,
+        hasCloudflareToken: false,
+        hasUnrelatedVariable: false,
+      });
+      expect(await readFile(attempts, "utf8")).toBe(sha + "\n");
+      expect(await Bun.file(resultFile).json()).toEqual({
+        status: "success",
+        versionId: "deployed",
+      });
+      return;
+    }
     const oldSha = "b".repeat(40);
     const stop = new AbortController();
     let reads = 0;
@@ -193,8 +250,6 @@ it.each([
             : "baseline",
       });
     });
-    const resultFile = join(run, "release.json");
-    const logFile = join(run, "deploy.log");
     vi.stubEnv("ORUMAI_DEPLOY_RESULT", resultFile);
     vi.stubEnv("ORUMAI_DEPLOY_LOG", logFile);
     const release = deployProduction({
