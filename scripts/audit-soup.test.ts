@@ -18,6 +18,7 @@ import { workspaceAuditHasGaps } from "./audit-soup-workspaces.ts";
 import { retireTaskViewMirror } from "./fixtures/retire-task-view-mirror.ts";
 import { auditTags } from "./audit-tags.ts";
 import { auditTasks } from "./audit-tasks.ts";
+import { mirrorTableExists } from "./task-view-mirror-schema.ts";
 
 const fixture = async (db: Database) => {
   const root = new URL("../apps/web/drizzle/", import.meta.url).pathname;
@@ -184,12 +185,7 @@ it("checks every mirrored field on a hidden view, including one with no publishe
   expect(soupHasGaps(report)).toBe(true);
 });
 
-it("audits mirror drift and partial retirement without hiding other findings", async () => {
-  using db = new Database(":memory:");
-  await fixture(db);
-  const key = new Uint8Array(32);
-  const workspace = () => auditWorkspaceSnapshot(db, key);
-
+const driftTaskView = (db: Database) =>
   db.transaction(() => {
     const { sql } = db
       .query<{ sql: string }, []>(
@@ -202,6 +198,14 @@ it("audits mirror drift and partial retirement without hiding other findings", a
     );
     db.exec(sql);
   })();
+
+it("audits mirror drift and partial retirement without hiding other findings", async () => {
+  using db = new Database(":memory:");
+  await fixture(db);
+  const key = new Uint8Array(32);
+  const workspace = () => auditWorkspaceSnapshot(db, key);
+
+  driftTaskView(db);
   const drift = auditSoup(db);
   expect(drift.views).toMatchObject({
     mismatchedMirrors: 1,
@@ -434,6 +438,22 @@ it("opens snapshots read-only and prints the same fixed statement for D1", async
   }
 });
 
+const queryAtD1Depth = (path: string, sql: string) => {
+  const query = Bun.spawnSync(
+    ["sqlite3", "-batch", "-bail", "-readonly", "-init", "/dev/null", path],
+    {
+      stdin: new TextEncoder().encode(`.output /dev/null
+.limit expr_depth 100
+.output stdout
+.mode json
+${sql}
+`),
+    },
+  );
+  expect(query.exitCode, query.stderr.toString()).toBe(0);
+  return JSON.parse(query.stdout.toString()) as unknown[];
+};
+
 it("reads the populated Soup snapshot at D1's expression-depth limit", async () => {
   const directory = await mkdtemp(join(tmpdir(), "soup-audit-depth-"));
   const path = join(directory, "fixture.sqlite");
@@ -454,20 +474,8 @@ it("reads the populated Soup snapshot at D1's expression-depth limit", async () 
     `);
 
     const compareCounts = () => {
-      const query = Bun.spawnSync(
-        ["sqlite3", "-batch", "-bail", "-readonly", "-init", "/dev/null", path],
-        {
-          stdin: new TextEncoder().encode(`.output /dev/null
-.limit expr_depth 100
-.output stdout
-.mode json
-${soupAuditSql}
-`),
-        },
-      );
-      expect(query.exitCode, query.stderr.toString()).toBe(0);
       const report = auditSoup(db);
-      expect(JSON.parse(query.stdout.toString())).toEqual([
+      expect(queryAtD1Depth(path, soupAuditSql)).toEqual([
         Object.fromEntries(
           Object.entries(report).flatMap(([group, section]) =>
             Object.entries(section).map(([field, value]) => [
@@ -546,22 +554,22 @@ ${soupAuditSql}
   }
 });
 
-it("only sends the built-in aggregate query and suppresses raw D1 responses and credentials", async () => {
-  using db = new Database(":memory:");
-  await fixture(db);
-  const directory = await mkdtemp(join(tmpdir(), "soup-audit-auth-"));
-  const row = db.query(soupAuditSql).get()!;
-  let data: unknown = {
+const schemaDetectionSql = `SELECT ${mirrorTableExists} AS present;`;
+const d1Result = (...results: unknown[]) =>
+  Response.json({
     success: true,
-    result: [{ success: true, results: [{ ...row, extra: "private body" }] }],
-  };
+    result: [{ success: true, results }],
+  });
+
+const mockD1 = (directory: string, query: (sql: string) => Response) => {
   const requests: Request[] = [];
   vi.stubEnv("ALCHEMY_HOME", directory);
   vi.stubEnv("CLOUDFLARE_ACCOUNT_ID", "fixture");
   vi.stubEnv("CLOUDFLARE_API_TOKEN", "fixture-secret");
   vi.stubEnv("CLOUDFLARE_AUTH_PROFILE", "");
   vi.stubGlobal("fetch", async (url: string, init: RequestInit) => {
-    requests.push(new Request(url, init));
+    const request = new Request(url, init);
+    requests.push(request.clone());
     if (url.endsWith("/settings"))
       return Response.json({
         success: true,
@@ -577,9 +585,113 @@ it("only sends the built-in aggregate query and suppresses raw D1 responses and 
           ],
         },
       });
-    return Response.json(data);
+    const { sql } = (await request.json()) as { sql: string };
+    return query(sql);
   });
+  return {
+    requests,
+    [Symbol.dispose]() {
+      vi.unstubAllGlobals();
+      vi.unstubAllEnvs();
+    },
+  };
+};
+
+it("audits populated mirrored and canonical fixtures over D1 at expression depth 100", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "soup-audit-d1-"));
+  const path = join(directory, "fixture.sqlite");
   try {
+    using db = new Database(path);
+    const { view } = await fixture(db);
+    db.run(
+      `INSERT INTO item_relations
+      SELECT 'owner', min(id, ?1), max(id, ?1) FROM items WHERE account_id = 'owner' AND kind = 'task'`,
+      [view],
+    );
+    const mirrorTrigger = db
+      .query<{ sql: string }, []>(
+        "SELECT sql FROM sqlite_schema WHERE name = 'saved_views_legacy_update'",
+      )
+      .get()!.sql;
+    const readProduction = async (code: number) => {
+      const result = await runSoupAudit(["--production"]);
+      expect(result.code, result.output).toBe(code);
+      expect(result.output).not.toMatch(/private|fixture-secret/i);
+      return JSON.parse(result.output) as ReturnType<typeof auditSoup>;
+    };
+    using d1 = mockD1(directory, (sql) => {
+      expect(new TextEncoder().encode(sql).length).toBeLessThan(100_000);
+      expect(sql).toMatch(/^SELECT [^;]+;$/);
+      return d1Result(...queryAtD1Depth(path, sql));
+    });
+    const mirrored = await readProduction(0);
+    expect(mirrored).toEqual(auditSoup(db));
+    expect(mirrored.views).toMatchObject({ mirrorPresent: 1, mirrors: 2 });
+
+    driftTaskView(db);
+    expect((await readProduction(1)).views).toMatchObject({
+      mismatchedMirrors: 1,
+      mirrorSchemaGaps: 0,
+    });
+
+    retireTaskViewMirror(db);
+    const retired = await readProduction(0);
+    expect(retired).toEqual(auditSoup(db));
+    expect(retired.views).toMatchObject({
+      mirrorPresent: 0,
+      mirrors: 0,
+      hiddenTaskViewsWithoutItemKey: 1,
+      missingItemKeys: 0,
+    });
+
+    db.exec(`
+      ${mirrorTrigger};
+      INSERT INTO task_changes VALUES ('owner', 1, 2);
+    `);
+    const partial = await readProduction(1);
+    expect(partial.views).toMatchObject({
+      mirrorPresent: 0,
+      mirrorSchemaGaps: 1,
+    });
+    expect(partial.tasks.invalidCounters).toBe(1);
+    db.exec("DROP TRIGGER saved_views_legacy_update");
+
+    db.run(
+      `DELETE FROM item_changes WHERE account_id = 'owner'
+        AND ((resource = 'item' AND id = ?1)
+          OR (resource = 'related' AND ?1 IN (id, second_id)))`,
+      [view],
+    );
+    const missing = await readProduction(1);
+    expect(missing.views).toMatchObject({
+      missingItemKeys: 1,
+      missingRelatedKeys: 1,
+    });
+    expect(missing.tasks.invalidCounters).toBe(1);
+
+    db.exec(
+      "UPDATE saved_views SET definition = 'Private invalid JSON' WHERE account_id = 'owner'",
+    );
+    const malformed = await readProduction(1);
+    expect(malformed.views.invalidMetadata).toBe(1);
+    expect(malformed.tasks.invalidCounters).toBe(1);
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+it("only sends built-in queries and suppresses raw D1 responses and credentials", async () => {
+  using db = new Database(":memory:");
+  await fixture(db);
+  const directory = await mkdtemp(join(tmpdir(), "soup-audit-auth-"));
+  const row = db.query(soupAuditSql).get()!;
+  let detect = () => d1Result({ present: 1 });
+  let aggregate = () => d1Result({ ...row, extra: "private body" });
+  try {
+    using d1 = mockD1(directory, (sql) =>
+      sql === schemaDetectionSql ? detect() : aggregate(),
+    );
+    const { requests } = d1;
     for (const args of [
       [],
       ["--production", "arg"],
@@ -594,41 +706,54 @@ it("only sends the built-in aggregate query and suppresses raw D1 responses and 
     const result = await runSoupAudit(["--production"]);
     expect(result.code).toBe(0);
     expect(JSON.parse(result.output)).toEqual(auditSoup(db));
-    expect(requests).toHaveLength(2);
+    expect(requests).toHaveLength(3);
     expect(requests[0]!.url).toMatch(/\/workers\/scripts\/orumai\/settings$/);
-    const request = requests[1]!;
-    expect(request.method).toBe("POST");
-    expect(request.url).toMatch(
-      /\/accounts\/fixture\/d1\/database\/fixture-db\/query$/,
-    );
-    expect(request.redirect).toBe("error");
-    expect(await request.json()).toEqual({ sql: soupAuditSql });
-    data = {
-      success: true,
-      result: [
-        { success: true, results: [{ ...row, files_legacyLagAccounts: 1 }] },
-      ],
-    };
+    for (const [request, sql] of [
+      [requests[1]!, schemaDetectionSql],
+      [requests[2]!, soupAuditSql],
+    ] as const) {
+      expect(request.method).toBe("POST");
+      expect(request.url).toMatch(
+        /\/accounts\/fixture\/d1\/database\/fixture-db\/query$/,
+      );
+      expect(request.redirect).toBe("error");
+      expect(await request.json()).toEqual({ sql });
+    }
+    aggregate = () => d1Result({ ...row, files_legacyLagAccounts: 1 });
     expect((await runSoupAudit(["--production"])).code).toBe(0);
     expect(
       (await runSoupAudit(["--production", "--require-drained"])).code,
     ).toBe(1);
-    data = {
-      success: true,
-      result: [
-        {
-          success: true,
-          results: [{ ...row, contacts_incompleteAccounts: 1 }],
-        },
-      ],
-    };
+    aggregate = () => d1Result({ ...row, contacts_incompleteAccounts: 1 });
     expect((await runSoupAudit(["--production"])).code).toBe(1);
+
+    const expectFailure = async () => {
+      const failure = await runSoupAudit(["--production"]);
+      expect(failure).toEqual({
+        code: 2,
+        output: "Could not read all Soup audit counts.",
+      });
+    };
+    for (const invalid of [undefined, "1", true, -1, 2, null]) {
+      detect = () => d1Result({ present: invalid, extra: "private data" });
+      const before = requests.length;
+      await expectFailure();
+      expect(requests).toHaveLength(before + 2);
+    }
+    detect = () => new Response("private invalid JSON");
+    await expectFailure();
+    detect = () => d1Result({ present: 1 });
+
     for (const invalid of [
       { success: false, errors: ["private failure"] },
+      { success: true, result: [{ success: true, results: [null] }] },
       {
         success: true,
         result: [
-          { success: true, results: [{ ...row, tasks_tasks: "private data" }] },
+          {
+            success: true,
+            results: [{ ...row, tasks_tasks: "private data" }],
+          },
         ],
       },
       {
@@ -644,14 +769,14 @@ it("only sends the built-in aggregate query and suppresses raw D1 responses and 
       { success: true, result: [{ success: false, results: [row] }] },
       { success: true, result: [{ success: true, results: [row, row] }] },
     ]) {
-      data = invalid;
-      const failure = await runSoupAudit(["--production"]);
-      expect(failure.code).toBe(2);
-      expect(failure.output).not.toMatch(/private|fixture-secret/);
+      aggregate = () => Response.json(invalid);
+      await expectFailure();
     }
+    aggregate = () => new Response("private failure", { status: 500 });
+    await expectFailure();
+    aggregate = () => d1Result({ ...row, views_mirrorPresent: 0 });
+    await expectFailure();
   } finally {
-    vi.unstubAllGlobals();
-    vi.unstubAllEnvs();
     await rm(directory, { recursive: true, force: true });
   }
 });

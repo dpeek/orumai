@@ -13,7 +13,6 @@ import {
   retiredViewsSql,
   viewsAudit,
 } from "./audit-saved-views.ts";
-import { hasTaskViewMirror } from "./task-view-mirror-schema.ts";
 import { auditContacts, contactsAuditHasGaps } from "./audit-contacts.ts";
 import { countAudit } from "./audit-counts.ts";
 import { filesAudit } from "./audit-files.ts";
@@ -27,6 +26,10 @@ import { tasksAudit } from "./audit-tasks.ts";
 import { openSource } from "./backup/cloudflare.ts";
 import { Manifest } from "./backup/snapshot.ts";
 import { cloudflareEnvironment } from "./cloudflare-env.ts";
+import {
+  hasTaskViewMirror,
+  mirrorTableExists,
+} from "./task-view-mirror-schema.ts";
 
 const projectsAudit = countAudit(
   `WITH owners(account_id) AS (
@@ -120,6 +123,7 @@ FROM ${groups
   )
   .join("\nCROSS JOIN ")};`;
 export const soupAuditSql = auditSql(contactsAudit.sql);
+const retiredSoupAuditSql = auditSql(contactsAudit.sql, retiredViewsSql);
 
 // The populated upgrade rehearsal also audits the pre-publication database.
 const beforeContactsSql = `SELECT
@@ -178,9 +182,9 @@ export const soupHasGaps = (report: Report, { requireDrained = false } = {}) =>
 const productionCounts = async () => {
   const { account, database } = await openSource("orumai");
   const env = await cloudflareEnvironment();
-  const response = await fetch(
-    `https://api.cloudflare.com/client/v4/accounts/${encodeURIComponent(account)}/d1/database/${encodeURIComponent(database)}/query`,
-    {
+  const url = `https://api.cloudflare.com/client/v4/accounts/${encodeURIComponent(account)}/d1/database/${encodeURIComponent(database)}/query`;
+  const query = async (sql: string) => {
+    const response = await fetch(url, {
       method: "POST",
       headers: {
         Authorization: "Bearer " + env.CLOUDFLARE_API_TOKEN,
@@ -188,24 +192,37 @@ const productionCounts = async () => {
       },
       redirect: "error",
       signal: AbortSignal.timeout(120_000),
-      body: JSON.stringify({ sql: soupAuditSql }),
-    },
-  );
-  if (!response.ok) throw new Error("D1 query failed.");
-  const data = (await response.json()) as {
-    success: boolean;
-    result: { success: boolean; results: unknown[] }[];
+      body: JSON.stringify({ sql }),
+    });
+    if (!response.ok) throw new Error("D1 query failed.");
+    const data = (await response.json()) as {
+      success: boolean;
+      result: { success: boolean; results: unknown[] }[];
+    } | null;
+    if (
+      data?.success !== true ||
+      !Array.isArray(data.result) ||
+      data.result.length !== 1 ||
+      data.result[0]?.success !== true ||
+      !Array.isArray(data.result[0].results) ||
+      data.result[0].results.length !== 1
+    )
+      throw new Error("Invalid D1 query result.");
+    const row = data.result[0].results[0];
+    if (!row || typeof row !== "object" || Array.isArray(row))
+      throw new Error("Invalid D1 query row.");
+    return row as Record<string, unknown>;
   };
-  if (
-    data.success !== true ||
-    !Array.isArray(data.result) ||
-    data.result.length !== 1 ||
-    data.result[0]?.success !== true ||
-    !Array.isArray(data.result[0].results) ||
-    data.result[0].results.length !== 1
-  )
-    throw new Error("Invalid D1 query result.");
-  return counts(data.result[0].results[0]);
+
+  const { present } = await query(`SELECT ${mirrorTableExists} AS present;`);
+  if (present !== 0 && present !== 1)
+    throw new Error("Invalid task view mirror detection.");
+  const report = counts(
+    await query(present === 1 ? soupAuditSql : retiredSoupAuditSql),
+  );
+  if (report.views.mirrorPresent !== present)
+    throw new Error("Task view mirror schema changed during the audit.");
+  return report;
 };
 
 async function runSnapshotAudit(
