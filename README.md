@@ -378,16 +378,11 @@ the typed definition. Files and Search send revision-checked edits to
 `POST /api/views`. Existing Tasks URLs and `/api/task-views` use the same
 records and retain the Tasks table, filters, sort choices and deletion undo.
 
-Workers predating shared saved views wrote directly to `task_views`.
-The migration preserves that table, including hidden rows and undo receipts.
-Triggers mirror task views in both directions in the same transaction.
-Changes from the previous Worker advance the item revision and cursor.
-Files and Search views remain private to the new API.
-
-Retire the compatibility triggers and `task_views` together in a later
-migration once no running Worker or rollback target needs the old table.
-Before doing so, verify a restorable backup and compare both representations
-by account, ID, name, creation time, filters, sort and deletion receipt.
+The [mirror retirement migration](apps/web/drizzle/20261225020753_retire_task_view_mirror/migration.sql)
+drops `task_views` and its eight triggers together. Saved views, including
+hidden rows and Undo receipts, stay in the canonical store. Use a Worker
+that reads shared saved views after this migration. The audit also supports
+older backups with the mirror intact.
 
 ## Workspace rollout
 

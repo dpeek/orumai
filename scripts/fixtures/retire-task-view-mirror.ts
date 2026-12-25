@@ -8,13 +8,11 @@ import {
   mirrorTableExists,
 } from "../task-view-mirror-schema.ts";
 
-export const stagedTaskViewMigrations = new URL(
-  "../../apps/web/staged-migrations/",
-  import.meta.url,
-);
+export const taskViewRetirementMigration =
+  "20261225020753_retire_task_view_mirror";
 const migration = new URL(
-  "20261224000000_retire_task_view_mirror/migration.sql",
-  stagedTaskViewMigrations,
+  `../../apps/web/drizzle/${taskViewRetirementMigration}/migration.sql`,
+  import.meta.url,
 );
 
 const canonicalTriggers = [

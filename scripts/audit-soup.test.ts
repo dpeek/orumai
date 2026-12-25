@@ -15,7 +15,10 @@ import {
   soupHasGaps,
 } from "./audit-soup.ts";
 import { workspaceAuditHasGaps } from "./audit-soup-workspaces.ts";
-import { retireTaskViewMirror } from "./fixtures/retire-task-view-mirror.ts";
+import {
+  retireTaskViewMirror,
+  taskViewRetirementMigration,
+} from "./fixtures/retire-task-view-mirror.ts";
 import { auditTags } from "./audit-tags.ts";
 import { auditTasks } from "./audit-tasks.ts";
 import { mirrorTableExists } from "./task-view-mirror-schema.ts";
@@ -24,8 +27,11 @@ const fixture = async (db: Database) => {
   const root = new URL("../apps/web/drizzle/", import.meta.url).pathname;
   for (const file of Array.from(
     new Bun.Glob("*/migration.sql").scanSync(root),
-  ).sort())
+  ).sort()) {
+    // Start with the last mirrored schema so tests can audit both sides of the drop.
+    if (file === `${taskViewRetirementMigration}/migration.sql`) break;
     db.exec(await Bun.file(root + file).text());
+  }
   const project = crypto.randomUUID();
   const view = crypto.randomUUID();
   const filters = JSON.stringify(emptyFilters);

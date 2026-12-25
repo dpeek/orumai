@@ -403,7 +403,11 @@ async function rehearse(
       "--",
       "apps/web/drizzle",
     ]);
-    const latestMigration = migrations.at(-1);
+    // The pre-Soup Worker needs the historical mirror schema.
+    const retirement = migrations.findIndex((file) =>
+      file.endsWith("_retire_task_view_mirror/migration.sql"),
+    );
+    const latestMigration = migrations.at(retirement < 0 ? -1 : retirement - 1);
     check(latestMigration, "Current Worker source contains no migrations.");
     migration = dirname(latestMigration);
 
@@ -488,7 +492,9 @@ async function rehearse(
     {
       using sqlite = new Database(sourceDB);
       sqlite.exec("PRAGMA foreign_keys = ON");
-      await upgradeSoupWorkspaceFixture(sqlite);
+      await upgradeSoupWorkspaceFixture(sqlite, {
+        beforeMirrorRetirement: true,
+      });
       const db = testD1Database(sqlite);
       await Effect.runPromise(
         ensureFixtureAccount(db, member).pipe(
@@ -1437,7 +1443,7 @@ async function rehearse(
     ],
     auditCodes,
     views,
-    retirement: "blocked",
+    retirement: "historical fixture",
   };
 }
 

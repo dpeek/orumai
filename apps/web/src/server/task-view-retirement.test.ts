@@ -26,7 +26,7 @@ import {
 } from "../../../../scripts/backup/snapshot.ts";
 import {
   retireRestoredFixture,
-  stagedTaskViewMigrations,
+  taskViewRetirementMigration,
 } from "../../../../scripts/fixtures/retire-task-view-mirror.ts";
 import { deleteAccountPath } from "../account-invitation-contract.ts";
 import { taskRouteFor, taskViewPath } from "../tasks-route.ts";
@@ -137,26 +137,24 @@ type SchemaObject = {
 };
 const appSchema = (db: Database) =>
   db
-    .query<SchemaObject, []>(`SELECT type, name, tbl_name, sql FROM sqlite_schema
+    .query<SchemaObject, []>(
+      `SELECT type, name, tbl_name, sql FROM sqlite_schema
       WHERE name NOT GLOB '_cf_*' AND name <> '${ALCHEMY_DEFAULT_TABLE}'
-      ORDER BY type, name`)
+      ORDER BY type, name`,
+    )
     .all();
 
 const migrateRestoredD1 = async (storage: string, restore: string) => {
-  const discover = (directory: URL) =>
-    Effect.runPromise(
-      readMigrationRecords(fileURLToPath(directory)).pipe(
-        Effect.provide(BunServices.layer),
-      ),
-    );
-  const active = await discover(new URL("../../drizzle/", import.meta.url));
-  const staged = await discover(stagedTaskViewMigrations);
-  expect(staged.map(({ name }) => name)).toEqual([
-    "20261224000000_retire_task_view_mirror",
-  ]);
-  const [migration] = staged;
-  if (!migration) throw new Error("Missing staged mirror retirement migration.");
-  expect(active.map(({ name }) => name)).not.toContain(migration.name);
+  const directory = fileURLToPath(new URL("../../drizzle/", import.meta.url));
+  const history = await Effect.runPromise(
+    readMigrationRecords(directory).pipe(Effect.provide(BunServices.layer)),
+  );
+  const index = history.findIndex(
+    ({ name }) => name === taskViewRetirementMigration,
+  );
+  const migration = history[index];
+  if (!migration) throw new Error("Missing mirror retirement migration.");
+  const beforeRetirement = history.slice(0, index);
 
   const start = () =>
     new Miniflare(
@@ -166,7 +164,11 @@ const migrateRestoredD1 = async (storage: string, restore: string) => {
         resourcePersistencePath: storage,
         telemetry: { enabled: false },
         modules: [
-          { path: "worker.js", type: "ESModule", contents: "export default {}" },
+          {
+            path: "worker.js",
+            type: "ESModule",
+            contents: "export default {}",
+          },
         ],
         d1Databases: { DB: "task-view-retirement" },
       }),
@@ -191,18 +193,27 @@ const migrateRestoredD1 = async (storage: string, restore: string) => {
     const db = await worker.getD1Database("DB");
     const table = ALCHEMY_DEFAULT_TABLE;
     const rows = async (sql: string, params: readonly unknown[] = []) =>
-      (await db.prepare(sql).bind(...params).all()).results;
-    // The Soup seeder already applied every active migration to this restore.
+      (
+        await db
+          .prepare(sql)
+          .bind(...params)
+          .all()
+      ).results;
+    // The Soup seeder stopped just before the mirror retirement.
     await db
-      .prepare(`CREATE TABLE ${table} (
+      .prepare(
+        `CREATE TABLE ${table} (
         id INTEGER PRIMARY KEY, hash text NOT NULL, created_at numeric,
         name text, applied_at TEXT
-      )`)
+      )`,
+      )
       .run();
     await db.batch(
-      active.map(({ hash, createdAtMillis, name }) =>
+      beforeRetirement.map(({ hash, createdAtMillis, name }) =>
         db
-          .prepare(`INSERT INTO ${table} (hash, created_at, name) VALUES (?, ?, ?)`)
+          .prepare(
+            `INSERT INTO ${table} (hash, created_at, name) VALUES (?, ?, ?)`,
+          )
           .bind(hash, createdAtMillis ?? null, name),
       ),
     );
@@ -220,20 +231,23 @@ const migrateRestoredD1 = async (storage: string, restore: string) => {
           await db.batch(queries.map((sql) => db.prepare(sql)));
         }),
     };
-    const apply = (records = [...active, ...staged]) =>
+    const apply = (records = history.slice(0, index + 1)) =>
       Effect.runPromise(applyAlchemyFormat({ executor, table, records }));
-    const schema = () => rows("SELECT * FROM sqlite_schema ORDER BY type, name");
+    const schema = () =>
+      rows("SELECT * FROM sqlite_schema ORDER BY type, name");
     const ledger = () => rows(`SELECT * FROM ${table} ORDER BY id`);
     const beforeLedger = await ledger();
     const beforeSchema = await schema();
-    await apply(active);
+    await apply(beforeRetirement);
     expect(await schema()).toEqual(beforeSchema);
     expect(await ledger()).toEqual(beforeLedger);
 
-    // Fail the bookkeeping INSERT after all the staged SQL has run in the batch.
+    // Fail the bookkeeping INSERT after all the drops have run in the batch.
     await db
-      .prepare(`CREATE TRIGGER reject_migration BEFORE INSERT ON ${table}
-        BEGIN SELECT RAISE(ABORT, 'injected ledger failure'); END`)
+      .prepare(
+        `CREATE TRIGGER reject_migration BEFORE INSERT ON ${table}
+        BEGIN SELECT RAISE(ABORT, 'injected ledger failure'); END`,
+      )
       .run();
     const faultedSchema = await schema();
     await expect(apply()).rejects.toThrow("injected ledger failure");
@@ -241,6 +255,8 @@ const migrateRestoredD1 = async (storage: string, restore: string) => {
     expect(await ledger()).toEqual(beforeLedger);
     await db.prepare("DROP TRIGGER reject_migration").run();
 
+    await apply();
+    // Later releases must skip the irreversible SQL already in the ledger.
     await apply();
     expect(await ledger()).toEqual([
       ...beforeLedger,
@@ -330,7 +346,7 @@ const connect = async (db: Database, restoredCookie?: string) => {
 it.skipIf(
   !Bun.which("age") || !Bun.which("age-keygen") || !Bun.which("sqlite3"),
 )(
-  "restores a frozen Soup backup, switches writers, and verifies the staged task view retirement on isolated D1",
+  "restores a frozen Soup backup, switches writers, and verifies task view retirement on isolated D1",
   async () => {
     const dir = await mkdtemp(join(tmpdir(), "task-view-rehearsal-"));
     try {
@@ -364,7 +380,7 @@ it.skipIf(
       {
         using db = new Database(database);
         db.exec("PRAGMA foreign_keys = ON");
-        await upgradeSoupWorkspaceFixture(db);
+        await upgradeSoupWorkspaceFixture(db, { beforeMirrorRetirement: true });
         const current = await connect(db);
         const d1 = current.env.DB;
         cookie = current.cookie;
@@ -592,9 +608,9 @@ it.skipIf(
             .filter(({ type }) => type === "table")
             .map(({ name }) => name),
         ).toEqual(["task_views"]);
-        expect(removed.filter(({ type }) => type === "index").length).toBeGreaterThan(
-          0,
-        );
+        expect(
+          removed.filter(({ type }) => type === "index").length,
+        ).toBeGreaterThan(0);
         expect(retiredSchema).toEqual(
           schema.filter((row) => !removed.includes(row)),
         );

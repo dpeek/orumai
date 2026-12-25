@@ -27,7 +27,7 @@ it("publishes legacy edits and rejects stale revisions across both workers", asy
   using sqlite = new Database(":memory:");
   const {
     env: { DB: db },
-  } = await setupWorker(sqlite);
+  } = await setupWorker(sqlite, undefined, "retire_task_view_mirror");
   // Synchronizing in either direction must terminate even when SQLite
   // permits a trigger to run again within the same write.
   sqlite.exec("PRAGMA recursive_triggers = ON");
@@ -102,7 +102,7 @@ it("honours receipt-guarded undo in either direction and isolates account cleanu
   using sqlite = new Database(":memory:");
   const {
     env: { DB: db },
-  } = await setupWorker(sqlite);
+  } = await setupWorker(sqlite, undefined, "retire_task_view_mirror");
   sqlite.exec(
     "INSERT INTO accounts (id, active, security_revision) VALUES ('other', 1, 'r')",
   );
@@ -170,7 +170,7 @@ it("returns a legacy insert only once and rolls back collisions with other sourc
   using sqlite = new Database(":memory:");
   const {
     env: { DB: db },
-  } = await setupWorker(sqlite);
+  } = await setupWorker(sqlite, undefined, "retire_task_view_mirror");
   const old = legacyTaskViews(db);
   const id = crypto.randomUUID();
   const row = {

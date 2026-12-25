@@ -48,7 +48,7 @@ it("preserves populated Soup and publishes writes from the previous Worker in th
         "SELECT workspace_id FROM account_initial_workspaces WHERE account_id = ?",
       )
       .get(account)!.workspace_id;
-  await upgradeSoupWorkspaceFixture(sqlite);
+  await upgradeSoupWorkspaceFixture(sqlite, { beforeMirrorRetirement: true });
   sqlite.exec("PRAGMA recursive_triggers = ON; PRAGMA query_only = ON");
   const after = auditWorkspaceSnapshot(sqlite, key);
   expect(after).toEqual({ ...before, schemaDigest: after.schemaDigest });

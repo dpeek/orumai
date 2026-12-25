@@ -197,21 +197,6 @@ export const deletedTaskAttachments = sqliteTable(
   ],
 );
 
-// Kept while the previous Worker can still edit task views during rollout.
-export const taskViews = sqliteTable(
-  "task_views",
-  {
-    accountId: text("account_id").notNull(),
-    id: text().notNull(),
-    name: text().notNull(),
-    createdAt: integer("created_at").notNull(),
-    filters: text().notNull(),
-    sort: text().notNull(),
-    deletedReceipt: text("deleted_receipt"),
-  },
-  (table) => [primaryKey({ columns: [table.accountId, table.id] })],
-);
-
 // Initial workspace writes still enter through the legacy tables. The migration
 // mirrors them transactionally, including writes from an overlapping Worker.
 const workspaceId = () =>
