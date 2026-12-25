@@ -1,3 +1,4 @@
+import { splitSqliteStatements } from "@alchemy.run/sql/SqlFile";
 import { Database } from "bun:sqlite";
 import { chmod, lstat, mkdir, mkdtemp, rename, rm } from "node:fs/promises";
 import { homedir } from "node:os";
@@ -187,14 +188,18 @@ export const publishDirectory = async <A>(
   }
 };
 
+// removeIndexedMail keeps a tombstone after purging the object. Only live
+// messages and messages still in Trash have recoverable bodies.
+const retainedMail =
+  "(deleted = 0 OR (deleted = 1 AND deleted_at IS NOT NULL))";
 const references: ReadonlyArray<readonly [BucketBinding, string]> = [
   [
     "INBOX_MESSAGES",
-    "SELECT mailbox_id, id FROM mail_index_messages WHERE folder = 'inbox' AND deleted IN (0, 1)",
+    `SELECT mailbox_id, id FROM mail_index_messages WHERE folder = 'inbox' AND ${retainedMail}`,
   ],
   [
     "SENT_MESSAGES",
-    "SELECT mailbox_id, id FROM mail_index_messages WHERE folder = 'sent' AND deleted IN (0, 1)",
+    `SELECT mailbox_id, id FROM mail_index_messages WHERE folder = 'sent' AND ${retainedMail}`,
   ],
   [
     "PROFILE_PHOTOS",
@@ -206,6 +211,32 @@ const references: ReadonlyArray<readonly [BucketBinding, string]> = [
   ],
 ];
 
+// D1 emits triggers before views, but SQLite needs the target view to
+// exist when it creates an INSTEAD OF trigger. Keep the raw export intact
+// for checksums. Only reorder schema statements in the offline import.
+const restoreInput = async (path: string) => {
+  const file = Bun.file(path);
+  const header = "PRAGMA defer_foreign_keys=TRUE;";
+  if ((await file.slice(0, header.length).text()) !== header)
+    return file.stream();
+
+  const statements = splitSqliteStatements(
+    new TextDecoder("utf-8", { fatal: true }).decode(await file.bytes()),
+  );
+  const triggers: string[] = [];
+  const rest = statements.filter((statement) => {
+    if (!/^CREATE\s+TRIGGER\b/i.test(statement)) return true;
+    triggers.push(statement);
+    return false;
+  });
+  // A D1 dump has no transaction wrapper. Avoid a separate commit per row.
+  return new Blob([
+    "BEGIN;\n",
+    [...rest, ...triggers].join(";\n"),
+    ";\nCOMMIT;\n",
+  ]).stream();
+};
+
 export const restoreDatabase = async (
   sql: string,
   sqlite: string,
@@ -213,7 +244,7 @@ export const restoreDatabase = async (
 ) => {
   await run(
     ["sqlite3", "-safe", "-bail", "-init", "/dev/null", sqlite],
-    Bun.file(sql).stream(),
+    await restoreInput(sql),
   );
   await chmod(sqlite, 0o600);
   using db = new Database(sqlite, { readonly: true });

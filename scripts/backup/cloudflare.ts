@@ -36,6 +36,35 @@ type ApiResult<T> = {
   result_info?: { cursor?: string; is_truncated?: boolean };
 };
 
+export const checkedObjectBody = async (
+  body: ReadableStream<Uint8Array>,
+  etag: string | null,
+  expected: string,
+  binding: BucketBinding,
+) => {
+  if (etag === expected || etag === `"${expected}"`) return body;
+  const changed = () =>
+    new Error("An object in " + binding + " changed during capture.");
+  // Some R2 responses carry a weak tag. Only accept one if the bytes also
+  // match the listed single-part ETag. The archive still uses SHA-256.
+  if (etag !== `W/"${expected}"` || !/^[a-f0-9]{32}$/.test(expected)) {
+    await body.cancel();
+    throw changed();
+  }
+  const checksum = new Bun.CryptoHasher("md5");
+  return body.pipeThrough(
+    new TransformStream<Uint8Array, Uint8Array>({
+      transform(chunk, controller) {
+        checksum.update(chunk);
+        controller.enqueue(chunk);
+      },
+      flush() {
+        if (checksum.digest("hex") !== expected) throw changed();
+      },
+    }),
+  );
+};
+
 export const openSource = async (worker: string) => {
   const env = await cloudflareEnvironment();
   const account = env.CLOUDFLARE_ACCOUNT_ID!;
@@ -135,13 +164,12 @@ export const openSource = async (worker: string) => {
         headers: { ...jurisdiction(bucket), "accept-encoding": "identity" },
       });
       if (response.ok && response.body) {
-        if (response.headers.get("etag")?.replaceAll('"', "") !== object.etag) {
-          await response.body.cancel();
-          throw new Error(
-            "An object in " + binding + " changed during capture.",
-          );
-        }
-        return response.body;
+        return checkedObjectBody(
+          response.body,
+          response.headers.get("etag"),
+          object.etag,
+          binding,
+        );
       }
       await response.body?.cancel();
       if (response.status !== 429 && response.status < 500)
