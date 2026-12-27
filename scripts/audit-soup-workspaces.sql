@@ -147,10 +147,9 @@ SELECT
     GROUP BY m.workspace_id, c.version HAVING count(DISTINCT c.account_id) > 1
   )) AS duplicateChangeVersions,
   (SELECT count(*) FROM (
-    SELECT version, projected_version FROM task_changes
-    UNION ALL SELECT version, projected_version FROM file_changes
+    SELECT version FROM task_changes
+    UNION ALL SELECT version FROM file_changes
   ) WHERE typeof(version) <> 'integer' OR version NOT BETWEEN 0 AND 9007199254740991
-    OR typeof(projected_version) <> 'integer' OR projected_version NOT BETWEEN 0 AND version
   ) AS invalidReplicaCounters,
   (SELECT count(*) FROM files f
     LEFT JOIN file_objects o ON o.key=f.document_key

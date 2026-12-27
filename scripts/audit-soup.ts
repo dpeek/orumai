@@ -169,10 +169,7 @@ export const auditSoup = (db: Database) =>
     checkLocalSavedViews(db, report.views);
     return report;
   })();
-export const soupHasGaps = (report: Report, { requireDrained = false } = {}) =>
-  (requireDrained &&
-    (report.tasks.legacyLagAccounts > 0 ||
-      report.files.legacyLagAccounts > 0)) ||
+export const soupHasGaps = (report: Report) =>
   report.tags.legacyIds > 0 ||
   groups.some(([name, audit]) => {
     const section: Record<string, number> = report[name as keyof Report];
@@ -346,17 +343,16 @@ export const runSoupAudit = async (args: readonly string[]) => {
     return runSnapshotAudit("workspaces", args.slice(1));
   if (args.length === 1 && args[0] === "--sql")
     return { code: 0, output: soupAuditSql };
-  const requireDrained = args.includes("--require-drained");
-  const arg = args.find((value) => value !== "--require-drained");
+  const [arg] = args;
   if (
-    args.length !== (requireDrained ? 2 : 1) ||
+    args.length !== 1 ||
     !arg ||
     (arg.startsWith("-") && arg !== "--production")
   ) {
     return {
       code: 2,
       output:
-        "Pass a migrated SQLite snapshot path or --production, optionally with --require-drained. Use --sql alone to print the query.",
+        "Pass a migrated SQLite snapshot path or --production. Use --sql alone to print the query.",
     };
   }
   try {
@@ -364,7 +360,7 @@ export const runSoupAudit = async (args: readonly string[]) => {
       arg === "--production" ? null : new Database(arg, { readonly: true });
     const report = db ? auditSoup(db) : await productionCounts();
     return {
-      code: soupHasGaps(report, { requireDrained }) ? 1 : 0,
+      code: soupHasGaps(report) ? 1 : 0,
       output: JSON.stringify(report, null, 2),
     };
   } catch {

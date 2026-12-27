@@ -71,7 +71,7 @@ it("accounts for both copies of a shared item ID, legacy rows and retained clean
   db.exec("PRAGMA query_only=OFF");
   await upgradeSoupWorkspaceFixture(db);
   const migrated = audit(db);
-  expect(migrated.version).toBe(4);
+  expect(migrated.version).toBe(5);
   expect(migrated).not.toHaveProperty("linkOutboxSequenceDigest");
   for (const { source, projected } of migrated.initialWorkspaces) {
     expect(source).not.toHaveProperty("link_changes");
@@ -103,6 +103,58 @@ it("accounts for both copies of a shared item ID, legacy rows and retained clean
     );
     expect(item).toMatchObject({ value: { title } });
   }
+});
+
+it("fingerprints live Tasks and Files versions independently of retired delivery columns", async () => {
+  using db = new Database(":memory:");
+  await seedSoupWorkspaceFixture(db);
+  await upgradeSoupWorkspaceFixture(db);
+  const baseline = audit(db);
+  expect(workspaceAuditHasGaps(baseline)).toBe(false);
+
+  db.exec(`
+    UPDATE task_changes SET projected_version = -1;
+    UPDATE file_changes SET projected_version = 'stale';
+  `);
+  expect(audit(db)).toEqual(baseline);
+
+  db.exec(`
+    ALTER TABLE task_changes DROP COLUMN projected_version;
+    ALTER TABLE file_changes DROP COLUMN projected_version;
+  `);
+  const withoutColumns = audit(db);
+  expect(withoutColumns.initialWorkspaces).toEqual(baseline.initialWorkspaces);
+  expect(workspaceAuditHasGaps(withoutColumns)).toBe(false);
+
+  for (const table of ["task_changes", "file_changes"]) {
+    db.exec(`
+      SAVEPOINT counter;
+      UPDATE ${table} SET version=version+1 WHERE account_id='${f.owner}';
+    `);
+    const changed = audit(db);
+    expect(workspaceAuditHasGaps(changed)).toBe(false);
+    for (const [index, scope] of changed.initialWorkspaces.entries()) {
+      const before = withoutColumns.initialWorkspaces[index]!;
+      expect(scope.source[table]!.count).toBe(before.source[table]!.count);
+      expect(scope.source[table]).toEqual(scope.projected[table]);
+    }
+    expect(
+      changed.initialWorkspaces.filter(
+        (scope, index) =>
+          scope.source[table]!.digest !==
+          withoutColumns.initialWorkspaces[index]!.source[table]!.digest,
+      ),
+    ).toHaveLength(1);
+    db.exec("ROLLBACK TO counter; RELEASE counter");
+  }
+
+  db.exec(`
+    UPDATE task_changes SET version=9007199254740992 WHERE account_id='${f.owner}';
+    UPDATE file_changes SET version='invalid' WHERE account_id='${f.owner}';
+  `);
+  const invalid = audit(db);
+  expect(invalid.issues.invalidReplicaCounters).toBe(2);
+  expect(workspaceAuditHasGaps(invalid)).toBe(true);
 });
 
 it("finds Links projection and publication gaps after removing the outbox", async () => {
@@ -227,12 +279,12 @@ it("compares independently reopened snapshots and detects equal-count drift with
     });
     await Bun.write(
       baseline,
-      JSON.stringify({ ...JSON.parse(result.output), version: 3 }),
+      JSON.stringify({ ...JSON.parse(result.output), version: 4 }),
     );
     expect(await compare()).toEqual({
       code: 2,
       output:
-        "The workspace audit baseline uses report version 3. Expected version 4.",
+        "The workspace audit baseline uses report version 4. Expected version 5.",
     });
     await Bun.write(baseline, result.output);
 

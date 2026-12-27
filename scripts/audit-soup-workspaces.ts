@@ -64,10 +64,16 @@ const inventory = {
   tasks: account("tasks"),
   task_projects: account("task_projects"),
   task_runs: account("task_runs"),
-  task_changes: account("task_changes"),
+  task_changes: {
+    from: "(SELECT account_id, version FROM task_changes) s",
+    owner: "s.account_id",
+  },
   files: account("files"),
   file_objects: account("file_objects"),
-  file_changes: account("file_changes"),
+  file_changes: {
+    from: "(SELECT account_id, version FROM file_changes) s",
+    owner: "s.account_id",
+  },
   links: { from: "links s", owner: "s.owner_id" },
   task_attachments: account("task_attachments"),
   task_attachment_drafts: account("task_attachment_drafts"),
@@ -233,7 +239,7 @@ function fingerprints(
   project = false,
 ) {
   const scope = project ? "m.workspace_id" : owner;
-  // Order by every stored column. This gives the same digest after a dump
+  // Order by every selected column. This gives the same digest after a dump
   // and restore, including tables with no stable rowid or with composite keys.
   const columns = db.query(`SELECT s.* FROM ${from} LIMIT 0`).columnNames;
   const order = columns.map((column) => `s.${quote(column)} COLLATE BINARY`);
@@ -584,7 +590,7 @@ export function auditSoupWorkspaces(db: Database, key: Uint8Array) {
     schema.update(encode(row));
 
   return {
-    version: 4,
+    version: 5,
     keyId: mac(key, "audit key").digest("hex"),
     schemaDigest: schema.digest("hex"),
     issues,

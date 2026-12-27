@@ -25,7 +25,7 @@ Review the D1 migrations and the SQLite schema for the tables in the audit befor
 1. Verify the current base with `oru verify`. Record the deployed Git SHA and Worker version. The release runner verifies the commit and runs the signed D1 item-feed probe after deployment. The probe checks a cold owner feed. Run the workspace audit as well to cover every account and the rows outside the feed.
 2. Obtain a consistent SQLite copy by restoring an approved encrypted D1 and R2 backup to a fresh private directory. Use a restored database at the current migration level. Review captured object counts and checksum results. Before an ownership cutover, pause or isolate writers, uploads and cleanup while obtaining the comparison point. A running system can legitimately change receipts, leases, counters and objects between captures.
 3. Create a private 32-byte random key and keep it for all comparisons in this rehearsal. Run the audit below and save its JSON as the baseline. Exit 0 means the plan reconciles. Exit 1 reports counted integrity problems or a comparison mismatch. Exit 2 means the snapshot, key, schema or baseline could not be read or compared. Stop on any failure and inspect the private copy. Investigate the ownership using source evidence before retrying. The audit does not repair records.
-4. Run the existing `audit-soup.ts <snapshot>` feed audit as a separate check. Record any pre-existing unsupported legacy IDs and retired queue or counter findings before assessing changes. The workspace check fingerprints legacy rows without requiring them to be visible in the feed.
+4. Run the existing `audit-soup.ts <snapshot>` feed audit as a separate check. Record any pre-existing unsupported legacy IDs and counter findings before assessing changes. The workspace check fingerprints legacy rows without requiring them to be visible in the feed.
 5. Review cross-scope ownership and all per-table source and projected counts and fingerprints. Empty and disabled accounts still appear. Historical keys, pending records and cleanup rows participate in the comparison. Compare immutable copies with the same key and report version. To detect an association replaced with a different empty workspace owned by the same account, compare with the known-good baseline. The current schema's association table supplies the initial-workspace designation.
 
 ```sh
@@ -79,8 +79,14 @@ bun --no-env-file --env-file=.env.production scripts/audit-soup.ts --production
 
 Record a live check's time, exit code and aggregate report separately from the
 local test result. Exit 0 means all counts passed, 1 reports integrity gaps, and
-2 means the audit could not obtain valid counts. Legacy Tasks and Files counter
-lag is informational unless you pass `--require-drained`.
+2 means the audit could not obtain valid counts. Tasks and Files checks validate
+the live `version` counters alongside the source rows, item projections and
+publication keys.
+
+Workspace audit report version 5 uses only `account_id` and `version` for Tasks
+and Files counter fingerprints. The schema fingerprint still covers their table
+definitions. Regenerate an older baseline from its original snapshot with the
+same key before comparing.
 
 ## Rollout and rollback
 

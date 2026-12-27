@@ -59,12 +59,26 @@ const fixture = async (db: Database) => {
   return { project, view, migrateAfterMirrorDrop };
 };
 
-it("reads projections and distinguishes replica lag from missing publication keys", async () => {
+const dropDeliveryColumns = (db: Database) =>
+  db.exec(`
+    ALTER TABLE task_changes DROP COLUMN projected_version;
+    ALTER TABLE file_changes DROP COLUMN projected_version;
+  `);
+
+it("checks Tasks and Files integrity with or without the retired delivery columns", async () => {
   using db = new Database(":memory:");
   await fixture(db);
-  const clean = auditSoup(db);
-  expect(clean.tasks).toEqual(auditTasks(db));
-  expect(clean.files).toEqual(auditFiles(db));
+  db.exec(`
+    INSERT INTO task_changes (account_id, version, projected_version) VALUES ('owner',2,1);
+    INSERT INTO file_changes (account_id, version, projected_version) VALUES ('owner',1,'stale');
+  `);
+  const read = () => {
+    const report = auditSoup(db);
+    expect(report.tasks).toEqual(auditTasks(db));
+    expect(report.files).toEqual(auditFiles(db));
+    return report;
+  };
+  const clean = read();
   expect(clean.tags).toEqual(auditTags(db));
   expect(clean.links).toEqual(auditLinks(db));
   expect(clean.projects).toMatchObject({ projects: 1, items: 1 });
@@ -78,40 +92,30 @@ it("reads projections and distinguishes replica lag from missing publication key
   expect(soupHasGaps(clean)).toBe(false);
   expect(JSON.stringify(clean)).not.toContain("Private");
 
-  db.exec(`
-    INSERT INTO task_changes VALUES ('owner',2,1);
-    INSERT INTO file_changes VALUES ('owner',1,0);
-  `);
-  const lag = auditSoup(db);
-  expect(lag.tasks.legacyLagAccounts).toBe(1);
-  expect(lag.files.legacyLagAccounts).toBe(1);
-  expect(soupHasGaps(lag)).toBe(false);
-  expect(soupHasGaps(lag, { requireDrained: true })).toBe(true);
-  db.exec(`
-    DELETE FROM task_changes;
-    DELETE FROM file_changes;
-    DELETE FROM item_changes WHERE resource='item';
-    PRAGMA query_only=ON;
-  `);
-  const missing = auditSoup(db);
-  for (const key of ["projects", "views", "tasks", "files", "tags"] as const)
-    expect(missing[key].missingItemKeys).toBe(1);
-  expect(missing.links.incompleteAccounts).toBe(1);
-  expect(soupHasGaps(missing)).toBe(true);
-});
+  for (const withDeliveryColumns of [true, false]) {
+    if (!withDeliveryColumns) dropDeliveryColumns(db);
+    expect(read()).toEqual(clean);
+    db.exec(`
+      SAVEPOINT audit_drift;
+      UPDATE task_changes SET version = 'invalid';
+      UPDATE file_changes SET version = -1;
+      DELETE FROM item_changes WHERE resource='item';
+    `);
+    const missingKeys = read();
+    for (const key of ["projects", "views", "tasks", "files", "tags"] as const)
+      expect(missingKeys[key].missingItemKeys).toBe(1);
+    expect(missingKeys.links.incompleteAccounts).toBe(1);
+    expect(missingKeys.tasks.invalidCounters).toBe(1);
+    expect(missingKeys.files.invalidCounters).toBe(1);
+    expect(soupHasGaps(missingKeys)).toBe(true);
 
-it("still fails on invalid counters with the old replicas retired", async () => {
-  using db = new Database(":memory:");
-  await fixture(db);
-  db.exec(`
-    INSERT INTO task_changes VALUES ('owner',2,3);
-    INSERT INTO file_changes VALUES ('owner',-1,0);
-    PRAGMA query_only=ON;
-  `);
-  const report = auditSoup(db);
-  expect(report.tasks.invalidCounters).toBe(1);
-  expect(report.files.invalidCounters).toBe(1);
-  expect(soupHasGaps(report)).toBe(true);
+    db.exec("UPDATE items SET kind='tag' WHERE kind IN ('task','file')");
+    const missingItems = read();
+    expect(missingItems.tasks.missingItems).toBe(1);
+    expect(missingItems.files.missingItems).toBe(1);
+    expect(soupHasGaps(missingItems)).toBe(true);
+    db.exec("ROLLBACK TO audit_drift; RELEASE audit_drift");
+  }
 });
 
 it("compares project and mirror records within the same account even when global counts balance", async () => {
@@ -218,7 +222,7 @@ it("audits mirror drift and partial retirement without hiding other findings", a
   expect(soupHasGaps(drift)).toBe(true);
   expect(workspace().issues.invalidSavedViews).toBe(1);
 
-  db.exec("INSERT INTO task_changes VALUES ('owner', 1, 2)");
+  db.exec("INSERT INTO task_changes (account_id, version) VALUES ('owner', -1)");
   for (const ddl of [
     "DROP TRIGGER task_views_account_required",
     "DROP TABLE task_views",
@@ -423,16 +427,12 @@ it("opens snapshots read-only and prints the same fixed statement for D1", async
     expect(report.code).toBe(0);
     expect(JSON.parse(report.output)).toEqual(auditSoup(db));
     expect(Bun.hash(await Bun.file(path).bytes())).toBe(before);
-    db.exec("INSERT INTO task_changes VALUES ('owner',1,0)");
+    db.exec("INSERT INTO task_changes (account_id, version) VALUES ('owner',1)");
     expect((await runSoupAudit([path])).code).toBe(0);
-    expect((await runSoupAudit([path, "--require-drained"])).code).toBe(1);
-    db.exec(
-      "UPDATE task_changes SET projected_version=version; INSERT INTO file_changes VALUES ('owner',3,0)",
-    );
-    expect((await runSoupAudit([path])).code).toBe(0);
-    expect((await runSoupAudit(["--require-drained", path])).code).toBe(1);
-    db.exec("UPDATE file_changes SET projected_version=version");
-    expect((await runSoupAudit([path, "--require-drained"])).code).toBe(0);
+    expect((await runSoupAudit([path, "--require-drained"])).code).toBe(2);
+    expect((await runSoupAudit(["--require-drained", path])).code).toBe(2);
+    db.exec("UPDATE task_changes SET version=-1");
+    expect((await runSoupAudit([path])).code).toBe(1);
     expect(await runSoupAudit(["--sql"])).toEqual({
       code: 0,
       output: soupAuditSql,
@@ -609,6 +609,10 @@ it("audits populated mirrored and canonical fixtures over D1 at expression depth
   try {
     using db = new Database(path);
     const { view, migrateAfterMirrorDrop } = await fixture(db);
+    db.exec(`
+      INSERT INTO task_changes (account_id, version, projected_version) VALUES ('owner',1,2);
+      INSERT INTO file_changes (account_id, version, projected_version) VALUES ('owner',2,0);
+    `);
     db.run(
       `INSERT INTO item_relations
       SELECT 'owner', min(id, ?1), max(id, ?1) FROM items WHERE account_id = 'owner' AND kind = 'task'`,
@@ -650,6 +654,8 @@ it("audits populated mirrored and canonical fixtures over D1 at expression depth
       hiddenTaskViewsWithoutItemKey: 1,
       missingItemKeys: 0,
     });
+    dropDeliveryColumns(db);
+    expect(await readProduction(0)).toEqual(retired);
     const linkKey = "WHERE resource='item' AND id IN (SELECT id FROM links)";
     const { version } = db
       .query<{ version: number }, []>(
@@ -664,7 +670,7 @@ it("audits populated mirrored and canonical fixtures over D1 at expression depth
 
     db.exec(`
       ${mirrorTrigger};
-      INSERT INTO task_changes VALUES ('owner', 1, 2);
+      UPDATE task_changes SET version = -1;
     `);
     const partial = await readProduction(1);
     expect(partial.views).toMatchObject({
@@ -717,7 +723,7 @@ it("only sends built-in queries and suppresses raw D1 responses and credentials"
       ["--production=arg"],
       ["--require-drained"],
       ["--require-drained", "--sql"],
-      ["--production", "--require-drained", "--require-drained"],
+      ["--production", "--require-drained"],
     ])
       expect((await runSoupAudit(args)).code).toBe(2);
     expect(requests).toHaveLength(0);
@@ -737,11 +743,6 @@ it("only sends built-in queries and suppresses raw D1 responses and credentials"
       expect(request.redirect).toBe("error");
       expect(await request.json()).toEqual({ sql });
     }
-    aggregate = () => d1Result({ ...row, files_legacyLagAccounts: 1 });
-    expect((await runSoupAudit(["--production"])).code).toBe(0);
-    expect(
-      (await runSoupAudit(["--production", "--require-drained"])).code,
-    ).toBe(1);
     aggregate = () => d1Result({ ...row, contacts_incompleteAccounts: 1 });
     expect((await runSoupAudit(["--production"])).code).toBe(1);
 

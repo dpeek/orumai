@@ -12,7 +12,7 @@ const migrate = async (db: Database) => {
     VALUES ('owner',1,'1'),('reader',1,'1'),('other',1,'1')`);
 };
 
-it("checks each account and reports only totals for task rows, live leases and legacy replica lag", async () => {
+it("checks each account and reports only totals for task rows and live leases", async () => {
   using db = new Database(":memory:");
   await migrate(db);
   const id = crypto.randomUUID();
@@ -37,7 +37,6 @@ it("checks each account and reports only totals for task rows, live leases and l
     invalidMetadata: 0,
     missingCounters: 1,
     invalidCounters: 0,
-    legacyLagAccounts: 0,
   });
   // The counts balance globally despite one missing source and one wrong kind.
   db.exec(`
@@ -46,7 +45,7 @@ it("checks each account and reports only totals for task rows, live leases and l
       ('other','${id}','task','Extra','${crypto.randomUUID()}',1,1);
     INSERT INTO tasks (account_id,item_id) VALUES ('reader','${id}');
     UPDATE task_runs SET expires_at = 3;
-    INSERT INTO task_changes VALUES ('owner',3,3),('reader',2,1),('other',0,0);
+    INSERT INTO task_changes (account_id, version) VALUES ('owner',3),('reader',2),('other',0);
     PRAGMA query_only=ON;
   `);
   expect(auditTasks(db)).toEqual({
@@ -59,7 +58,6 @@ it("checks each account and reports only totals for task rows, live leases and l
     missingItems: 1,
     orphanItems: 1,
     missingCounters: 0,
-    legacyLagAccounts: 1,
   });
 });
 
@@ -87,7 +85,7 @@ it("flags old keys, invalid task and run metadata, cross-account projects and co
     INSERT INTO task_runs (account_id,task_id,id,claim_revision,phase,started_at,updated_at)
       VALUES ('owner','${run}','${crypto.randomUUID()}','private','invalid',1,2);
     DELETE FROM item_changes WHERE id='${missing}';
-    INSERT INTO task_changes VALUES ('owner',3,3),('reader',-1,0),('other',1,2);
+    INSERT INTO task_changes (account_id, version) VALUES ('owner',3),('reader',-1),('other',9007199254740992);
     PRAGMA query_only=ON;
   `);
   expect(auditTasks(db)).toEqual({
@@ -104,6 +102,5 @@ it("flags old keys, invalid task and run metadata, cross-account projects and co
     invalidMetadata: 4,
     missingCounters: 0,
     invalidCounters: 2,
-    legacyLagAccounts: 0,
   });
 });

@@ -34,7 +34,6 @@ it("checks both sides per account and reports only totals on a read-only snapsho
     invalidMetadata: 0,
     missingCounters: 1,
     invalidCounters: 0,
-    legacyLagAccounts: 0,
   });
   // The global counts match, but neither of these accounts has a usable file.
   db.exec(`
@@ -42,7 +41,7 @@ it("checks both sides per account and reports only totals on a read-only snapsho
       ('reader','${id}','task','Private','${crypto.randomUUID()}',1,1),
       ('other','${id}','file','Extra','${crypto.randomUUID()}',1,1);
     INSERT INTO files VALUES ('reader','${id}','image/png',11,'image/png',NULL);
-    INSERT INTO file_changes VALUES ('owner',3,3),('reader',2,1),('other',0,0);
+    INSERT INTO file_changes (account_id, version) VALUES ('owner',3),('reader',2),('other',0);
     PRAGMA query_only=ON;
   `);
   expect(auditFiles(db)).toEqual({
@@ -54,7 +53,6 @@ it("checks both sides per account and reports only totals on a read-only snapsho
     missingItems: 1,
     orphanItems: 1,
     missingCounters: 0,
-    legacyLagAccounts: 1,
   });
 });
 
@@ -80,7 +78,7 @@ it("flags invalid metadata, legacy IDs, unpublished keys and corrupt counters", 
       FROM items WHERE kind = 'file';
     DELETE FROM item_changes WHERE id = '${unpublished}';
     UPDATE item_changes SET version = 0 WHERE id = '${unreachable}';
-    INSERT INTO file_changes VALUES ('owner',3,3),('reader',-1,0),('other',1,2);
+    INSERT INTO file_changes (account_id, version) VALUES ('owner',3),('reader',-1),('other',1.5);
     PRAGMA query_only=ON;
   `);
   expect(auditFiles(db)).toEqual({
@@ -95,6 +93,5 @@ it("flags invalid metadata, legacy IDs, unpublished keys and corrupt counters", 
     invalidMetadata: 3,
     missingCounters: 0,
     invalidCounters: 2,
-    legacyLagAccounts: 0,
   });
 });

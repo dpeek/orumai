@@ -644,9 +644,8 @@ bun --no-env-file --env-file=.env.production scripts/audit-soup.ts --production
 
 Exit code 0 means all checks passed. Code 1 flags gaps, invalid counters or
 undelivered Links entries. Code 2 means the audit could not run. Tasks and
-Files still advance their D1 versions. The old `projected_version` counters
-stay frozen, so `legacyLagAccounts` is informational. Add `--require-drained`
-when verifying a snapshot taken before retirement to require equal counters.
+Files audits validate the live D1 `version` counters and work on snapshots
+with or without the retired `projected_version` columns.
 Verify backups, attachments and object storage separately.
 
 The [Soup workspace rehearsal](doc/soup-workspace-rehearsal.md#verify-the-combined-soup-audit)
