@@ -3,7 +3,9 @@
 `src/color-picker.ts` and `src/color-picker-color.ts` adapt the opaque picker
 from CreaseUI at revision
 [b11a974af28917ae6fea67cbf9ade89d8a3c464c](https://github.com/Potti1234/creaseui/tree/b11a974af28917ae6fea67cbf9ade89d8a3c464c)
-for Orumai’s shared dialog and popover UI.
+for Orumai’s shared dialog and popover UI. Orumai maintains the picker in
+`@orumai/ui` and reviews upstream picker changes against the local regression
+tests before importing them.
 
 `src/command-menu-styles.ts` adapts the StyleX Command from the same CreaseUI revision.
 

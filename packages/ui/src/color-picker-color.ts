@@ -7,6 +7,8 @@ export const clamp = (value: number, max = 1) =>
   Math.max(0, Math.min(value, max));
 const hue = (value: number) => ((value % 360) + 360) % 360;
 const byte = (fraction: number) => Math.round(clamp(fraction) * 255);
+// Two decimal places for degrees and percentages preserve 8-bit RGB channels.
+const roundColorComponent = (value: number) => Math.round(value * 100) / 100;
 
 const rgbToHsv = (r: number, g: number, b: number): Hsv => {
   const max = Math.max(r, g, b);
@@ -90,13 +92,14 @@ export const formatColor = (color: Hsv, format: ColorFormat) => {
     );
   if (format === "rgb") return `rgb(${hsvToRgb(color).join(", ")})`;
   const { h, s, v } = color;
-  const percent = (value: number) => `${Math.round(value * 100)}%`;
+  const degrees = roundColorComponent(h);
+  const percent = (value: number) => `${roundColorComponent(value * 100)}%`;
   if (format === "hsb")
-    return `hsb(${Math.round(h)}, ${percent(s)}, ${percent(v)})`;
+    return `hsb(${degrees}, ${percent(s)}, ${percent(v)})`;
   const lightness = v * (1 - s / 2);
   const saturation =
     lightness === 0 || lightness === 1
       ? 0
       : (v - lightness) / Math.min(lightness, 1 - lightness);
-  return `hsl(${Math.round(h)}, ${percent(saturation)}, ${percent(lightness)})`;
+  return `hsl(${degrees}, ${percent(saturation)}, ${percent(lightness)})`;
 };
