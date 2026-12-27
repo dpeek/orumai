@@ -512,9 +512,8 @@ remain visible while the item feed catches up. Scoped clients retain
 their original response format. Writes from the browser, CLI, extension
 and MCP continue to go through the existing Links service.
 
-Writes still use the original `links` table. The Worker no longer writes
-`link_changes` or returns a separate sequence header. To check the projection
-and look for any historical queue entries, run
+Writes use the `links` table and publish through the item feed. To check the
+projection, run
 `bun --no-env-file scripts/audit-links.ts /path/to/database.sqlite`.
 
 ### Signed-in Effect UI routes

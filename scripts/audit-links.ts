@@ -17,14 +17,13 @@ SELECT count(*) AS accounts,
     WHERE l.owner_id = owners.account_id AND
       (typeof(c.version) <> 'integer' OR c.version NOT BETWEEN 1 AND ${Number.MAX_SAFE_INTEGER})
   )) AS incompleteAccounts,
-  (SELECT count(*) FROM links WHERE NOT ${validItemId("id")}) AS legacyIds,
-  (SELECT count(*) FROM link_changes) AS pendingDeliveries
+  (SELECT count(*) FROM links WHERE NOT ${validItemId("id")}) AS legacyIds
 FROM owners;`;
 
 export const linksAudit = countAudit(
   audit,
   ["accounts", "links", "items"],
-  ["incompleteAccounts", "legacyIds", "pendingDeliveries"],
+  ["incompleteAccounts", "legacyIds"],
 );
 export const auditLinks = linksAudit.read;
 

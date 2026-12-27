@@ -164,7 +164,6 @@ export async function seedSoupWorkspaceFixture(
     INSERT INTO links VALUES
       ('${f.link}', '${f.owner}', 'https://example.invalid/private/link', 1),
       ('${f.legacyLink}', '${f.teammate}', 'https://example.invalid/private/legacy', 1);
-    INSERT INTO link_changes (owner_id, link_id) VALUES ('${f.owner}', 'removed-link');
     INSERT INTO task_views VALUES ('${f.owner}', '${f.hiddenView}', 'Fixture undoable view', 1,
       '${JSON.stringify(emptyFilters)}', 'priority', '${id(37)}');
     INSERT INTO item_relations VALUES ('${f.owner}', '${f.sharedTask}', '${f.hiddenView}'),

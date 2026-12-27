@@ -4,8 +4,22 @@ import { digestSecret } from "@orumai/core/extension-auth";
 import { Link, linkPath, linksPath } from "@orumai/core/links";
 import { Database } from "bun:sqlite";
 import { Schema } from "effect";
-import { itemsVersionHeader } from "../item-sync-contract.ts";
+import {
+  itemChangesApi,
+  itemCursor,
+  ItemPage,
+  ItemSources,
+  itemSourcesApi,
+  itemsAccountHeader,
+  itemsFormat,
+  itemsFormatHeader,
+  itemsVersionHeader,
+  workspaceItemsFormat,
+  type ItemSource,
+} from "../item-sync-contract.ts";
 import { linksAccountHeader } from "../links-contract.ts";
+import { workspaceIdHeader } from "../workspaces-contract.ts";
+import { setItemRelation } from "./item-relations-store.ts";
 import { readItemPage } from "./item-sync.ts";
 import {
   readLinks,
@@ -21,23 +35,26 @@ const newLink = {
   savedAt: 2,
 };
 
-it("updates the account item feed without writing to the historical queue", async () => {
+it("updates the account item feed on the migrated schema", async () => {
   using sqlite = new Database(":memory:");
   const {
     env: { DB: db },
   } = await setupWorker(sqlite);
+  expect(sqlite.query("PRAGMA integrity_check").values()).toEqual([["ok"]]);
+  expect(sqlite.query("PRAGMA foreign_key_check").all()).toEqual([]);
+  expect(
+    sqlite
+      .query("SELECT name FROM sqlite_schema WHERE tbl_name='link_changes'")
+      .all(),
+  ).toEqual([]);
   sqlite.exec(`
     INSERT INTO accounts (id, active, security_revision) VALUES ('other', 1, '1');
-    INSERT INTO link_changes (owner_id, link_id) VALUES ('owner', 'previous');
-    CREATE TEMP TRIGGER reject_link_change BEFORE INSERT ON link_changes
-    BEGIN SELECT RAISE(ABORT, 'unexpected legacy delivery'); END;
   `);
   sqlite.run("INSERT INTO links VALUES (?, 'owner', ?, ?)", [
     old.id,
     old.url + "/",
     old.savedAt,
   ]);
-  const before = sqlite.query("SELECT * FROM link_changes").all();
   expect(await readLinks(db, "owner")).toEqual({
     itemVersion: 0,
     links: [old],
@@ -83,7 +100,154 @@ it("updates the account item feed without writing to the historical queue", asyn
     itemVersion: 1,
     links: [foreign],
   });
-  expect(sqlite.query("SELECT * FROM link_changes").all()).toEqual(before);
+});
+
+it("replays account and workspace Link and Related changes across the outbox drop", async () => {
+  using sqlite = new Database(":memory:");
+  const {
+    applyRemainingMigrations,
+    call,
+    cookies,
+    env,
+    origin,
+    request,
+    signIn,
+  } = await setupWorker(sqlite, undefined, "retire_links_outbox");
+  const cookie = cookies(await signIn(password));
+  const headers = {
+    cookie,
+    origin,
+    "x-effect-auth-csrf": "1",
+    [itemsAccountHeader]: "owner",
+  };
+  const tag = crypto.randomUUID();
+  const shared = crypto.randomUUID();
+  const foreign = crypto.randomUUID();
+  sqlite.exec(`
+    INSERT INTO accounts (id, active, security_revision) VALUES ('other', 1, '1');
+    INSERT INTO teams (id, name, owner_id) VALUES ('${shared}', 'Shared', 'owner');
+    INSERT INTO links VALUES ('${foreign}', 'other', 'https://example.org/other', 1);
+    INSERT INTO tags VALUES ('owner', '${tag}', 'Review', 'review');
+    INSERT INTO task_changes VALUES ('owner', 3, 1);
+    INSERT INTO file_changes VALUES ('owner', 5, 2);
+  `);
+  const save = async (url: string) => {
+    const response = await call(linksPath, { url }, cookie);
+    expect(response.status).toBe(201);
+    return Schema.decodeUnknownSync(Link)(await response.json());
+  };
+  const relate = async (link: typeof Link.Type) => {
+    expect(await setItemRelation(env.DB, "owner", link.id, tag, true)).toBe(
+      true,
+    );
+    const [firstId, secondId] = [link.id, tag].sort();
+    return { kind: "related", firstId, secondId };
+  };
+  const existing = await save("https://example.org/existing");
+  const existingRelation = await relate(existing);
+  sqlite.run(
+    `INSERT INTO link_changes (owner_id, link_id, url, saved_at)
+      VALUES ('owner', ?, ?, ?), ('other', 'removed-link', NULL, NULL)`,
+    [existing.id, existing.url, existing.savedAt],
+  );
+  expect(sqlite.query("SELECT count(*) FROM link_changes").values()).toEqual([
+    [2],
+  ]);
+  expect(
+    sqlite
+      .query(
+        "SELECT name FROM sqlite_schema WHERE tbl_name='link_changes' ORDER BY name",
+      )
+      .values(),
+  ).toEqual([["link_changes"], ["link_changes_owner_sequence"]]);
+
+  const sources = Schema.decodeUnknownSync(ItemSources)(
+    await (await request(itemSourcesApi, { headers })).json(),
+  );
+  const initial = sources.find((source) => source.initial)!;
+  const independent = sources.find((source) => source.workspaceId === shared)!;
+  const page = async (version: number, source?: ItemSource) => {
+    const response = await request(
+      `${itemChangesApi}?after=${source ? itemCursor(source, version) : version}`,
+      {
+        headers: {
+          ...headers,
+          [itemsFormatHeader]: source ? workspaceItemsFormat : itemsFormat,
+          ...(source && { [workspaceIdHeader]: source.workspaceId }),
+        },
+      },
+    );
+    expect(response.status).toBe(200);
+    return Schema.decodeUnknownSync(ItemPage)(await response.json());
+  };
+  const account = await page(0);
+  const workspace = await page(0, initial);
+  const otherWorkspace = await page(0, independent);
+  const otherAccount = await readItemPage(env.DB, "other", 0);
+  for (const before of [account, workspace]) {
+    expect(before.changes).toContainEqual({
+      ...existingRelation,
+      linked: true,
+    });
+  }
+  const rows = () =>
+    [
+      "links",
+      "workspace_links",
+      "item_relations",
+      "workspace_item_relations",
+      "item_changes",
+      "workspace_item_changes",
+      "task_changes",
+      "file_changes",
+    ].map((table) =>
+      sqlite.query(`SELECT * FROM ${table} ORDER BY 1, 2, 3`).all(),
+    );
+  const before = rows();
+  await applyRemainingMigrations();
+  expect(
+    sqlite
+      .query("SELECT name FROM sqlite_schema WHERE tbl_name='link_changes'")
+      .all(),
+  ).toEqual([]);
+  expect(sqlite.query("PRAGMA integrity_check").values()).toEqual([["ok"]]);
+  expect(sqlite.query("PRAGMA foreign_key_check").all()).toEqual([]);
+  expect(rows()).toEqual(before);
+  expect(await page(0)).toEqual(account);
+  expect(await page(0, initial)).toEqual(workspace);
+
+  const listing = () => request(linksPath, { headers });
+  expect(await (await listing()).json()).toEqual([existing]);
+  const added = await save("https://example.org/added");
+  const addedRelation = await relate(added);
+  const remove = (link: typeof Link.Type) =>
+    request(linkPath(link.id), { method: "DELETE", headers });
+  expect((await remove({ ...existing, id: foreign })).status).toBe(404);
+  expect((await remove(existing)).status).toBe(204);
+  expect(await (await listing()).json()).toEqual([added]);
+
+  for (const replay of [
+    await page(account.version),
+    await page(workspace.version, initial),
+  ]) {
+    expect(replay.changes).toHaveLength(4);
+    expect(replay.changes).toEqual(
+      expect.arrayContaining([
+        { kind: "item", id: existing.id, value: null },
+        { ...existingRelation, linked: false },
+        expect.objectContaining({
+          kind: "item",
+          id: added.id,
+          value: expect.objectContaining({ kind: "link", title: added.url }),
+        }),
+        { ...addedRelation, linked: true },
+      ]),
+    );
+  }
+  expect(await page(otherWorkspace.version, independent)).toEqual(
+    otherWorkspace,
+  );
+  expect(await readItemPage(env.DB, "other", 0)).toEqual(otherAccount);
 });
 
 it("keeps each Links response at its own commit when another item changes immediately afterwards", async () => {
@@ -205,7 +369,6 @@ it("reports the reachable item cursor only to the signed-in browser", async () =
     headers: bearer,
   });
   expect(deleted.status).toBe(204);
-  expect(sqlite.query("SELECT * FROM link_changes").all()).toEqual([]);
   for (const response of [saved, list, deleted]) {
     expect(response.headers.has("x-orumai-links-sequence")).toBe(false);
     expect(response.headers.has(itemsVersionHeader)).toBe(false);

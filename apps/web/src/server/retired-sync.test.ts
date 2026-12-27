@@ -34,7 +34,6 @@ it("retires probes and subscriptions without opening storage or disclosing an ac
   db.exec(`
     INSERT INTO task_changes VALUES ('owner',3,1);
     INSERT INTO file_changes VALUES ('owner',4,2);
-    INSERT INTO link_changes(owner_id,link_id) VALUES ('owner','old-key');
   `);
   await worker.scheduled({ scheduledTime: 60_000 }, env);
   expect(getByName).not.toHaveBeenCalled();
@@ -44,5 +43,4 @@ it("retires probes and subscriptions without opening storage or disclosing an ac
   expect(
     db.query("SELECT version, projected_version FROM file_changes").values(),
   ).toEqual([[4, 2]]);
-  expect(db.query("SELECT count(*) FROM link_changes").values()).toEqual([[1]]);
 });

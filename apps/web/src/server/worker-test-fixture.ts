@@ -59,7 +59,8 @@ export const setupWorker = async (
     | "personal_views"
     | "initial_workspace_sharing"
     | "private_mail_relations"
-    | "retire_task_view_mirror",
+    | "retire_task_view_mirror"
+    | "retire_links_outbox",
 ) => {
   const migrationRoot = new URL("../../drizzle/", import.meta.url).pathname;
   const migrations = Array.from(

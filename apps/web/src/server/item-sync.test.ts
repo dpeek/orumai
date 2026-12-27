@@ -648,7 +648,6 @@ it("publishes saved link changes from web, CLI, extension and MCP to the item fe
   );
   const links = [webLink, cliLink, extensionLink, link];
   const notified = () => {
-    expect(sqlite.query("SELECT * FROM link_changes").all()).toEqual([]);
     expect(publish.mock.calls).toEqual(
       links.map(() => [linksChanged, "owner"]),
     );

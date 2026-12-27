@@ -25,11 +25,12 @@ import { mirrorTableExists } from "./task-view-mirror-schema.ts";
 
 const fixture = async (db: Database) => {
   const root = new URL("../apps/web/drizzle/", import.meta.url).pathname;
-  for (const file of Array.from(
-    new Bun.Glob("*/migration.sql").scanSync(root),
-  ).sort()) {
-    // Start with the last mirrored schema so tests can audit both sides of the drop.
-    if (file === `${taskViewRetirementMigration}/migration.sql`) break;
+  const migrations = [...new Bun.Glob("*/migration.sql").scanSync(root)].sort();
+  const mirrorDrop = migrations.indexOf(
+    `${taskViewRetirementMigration}/migration.sql`,
+  );
+  // Start with the last mirrored schema so tests can audit both sides of the drop.
+  for (const file of migrations.slice(0, mirrorDrop)) {
     db.exec(await Bun.file(root + file).text());
   }
   const project = crypto.randomUUID();
@@ -50,10 +51,15 @@ const fixture = async (db: Database) => {
       ('owner','${view}','Private view',1,'${filters}','priority',NULL),
       ('other','${view}','Private hidden',2,'${filters}','due','${crypto.randomUUID()}');
   `);
-  return { project, view };
+  const migrateAfterMirrorDrop = async () => {
+    for (const file of migrations.slice(mirrorDrop + 1)) {
+      db.exec(await Bun.file(root + file).text());
+    }
+  };
+  return { project, view, migrateAfterMirrorDrop };
 };
 
-it("reads all six projections and distinguishes retired replica lag from queued links and missing keys", async () => {
+it("reads projections and distinguishes replica lag from missing publication keys", async () => {
   using db = new Database(":memory:");
   await fixture(db);
   const clean = auditSoup(db);
@@ -81,17 +87,9 @@ it("reads all six projections and distinguishes retired replica lag from queued 
   expect(lag.files.legacyLagAccounts).toBe(1);
   expect(soupHasGaps(lag)).toBe(false);
   expect(soupHasGaps(lag, { requireDrained: true })).toBe(true);
-  db.exec(
-    "INSERT INTO link_changes (owner_id,link_id) SELECT owner_id,id FROM links",
-  );
-  const pending = auditSoup(db);
-  expect(pending.links.pendingDeliveries).toBe(1);
-  expect(soupHasGaps(pending)).toBe(true);
-
   db.exec(`
     DELETE FROM task_changes;
     DELETE FROM file_changes;
-    DELETE FROM link_changes;
     DELETE FROM item_changes WHERE resource='item';
     PRAGMA query_only=ON;
   `);
@@ -417,7 +415,9 @@ it("opens snapshots read-only and prints the same fixed statement for D1", async
     expect(missing.output).not.toContain(path);
     expect(await Bun.file(path).exists()).toBe(false);
     using db = new Database(path);
-    await fixture(db);
+    const { migrateAfterMirrorDrop } = await fixture(db);
+    retireTaskViewMirror(db);
+    await migrateAfterMirrorDrop();
     const before = Bun.hash(await Bun.file(path).bytes());
     const report = await runSoupAudit([path]);
     expect(report.code).toBe(0);
@@ -608,7 +608,7 @@ it("audits populated mirrored and canonical fixtures over D1 at expression depth
   const path = join(directory, "fixture.sqlite");
   try {
     using db = new Database(path);
-    const { view } = await fixture(db);
+    const { view, migrateAfterMirrorDrop } = await fixture(db);
     db.run(
       `INSERT INTO item_relations
       SELECT 'owner', min(id, ?1), max(id, ?1) FROM items WHERE account_id = 'owner' AND kind = 'task'`,
@@ -641,6 +641,7 @@ it("audits populated mirrored and canonical fixtures over D1 at expression depth
     });
 
     retireTaskViewMirror(db);
+    await migrateAfterMirrorDrop();
     const retired = await readProduction(0);
     expect(retired).toEqual(auditSoup(db));
     expect(retired.views).toMatchObject({
@@ -649,6 +650,17 @@ it("audits populated mirrored and canonical fixtures over D1 at expression depth
       hiddenTaskViewsWithoutItemKey: 1,
       missingItemKeys: 0,
     });
+    const linkKey = "WHERE resource='item' AND id IN (SELECT id FROM links)";
+    const { version } = db
+      .query<{ version: number }, []>(
+        `SELECT version FROM item_changes ${linkKey}`,
+      )
+      .get()!;
+    db.exec(`UPDATE item_changes SET version=0 ${linkKey}`);
+    const drift = await readProduction(1);
+    expect(drift.links).toEqual(auditLinks(db));
+    expect(drift.links.incompleteAccounts).toBe(1);
+    db.run(`UPDATE item_changes SET version=? ${linkKey}`, [version]);
 
     db.exec(`
       ${mirrorTrigger};

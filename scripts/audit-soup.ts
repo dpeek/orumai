@@ -285,13 +285,15 @@ async function runSnapshotAudit(
         output: JSON.stringify(report, null, 2),
       };
     const baseline = await Bun.file(compare[0]!).json();
-    if (
-      baseline?.version !== report.version ||
-      baseline?.keyId !== report.keyId
-    )
+    if (baseline?.version !== report.version)
       return {
         code: 2,
-        output: `The ${name} audit baseline uses a different report version or key.`,
+        output: `The ${name} audit baseline uses report version ${typeof baseline?.version === "number" ? baseline.version : "unknown"}. Expected version ${report.version}.`,
+      };
+    if (baseline?.keyId !== report.keyId)
+      return {
+        code: 2,
+        output: `The ${name} audit baseline uses a different key.`,
       };
     const comparable =
       contacts && !("projection" in baseline) && "projection" in report

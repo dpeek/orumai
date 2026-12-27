@@ -71,9 +71,11 @@ it("revokes access atomically, preserves shared data and resumes an interrupted 
     }),
   });
   const eraseLinks = vi
-    .fn<() => Promise<void>>()
-    .mockRejectedValueOnce(new Error("Interrupted replica cleanup"))
-    .mockResolvedValue(undefined);
+    .fn(async (name: string) => {
+      historicalLinks.delete(name);
+    })
+    .mockRejectedValueOnce(new Error("Interrupted replica cleanup"));
+  const historicalLinks = new Set<string>();
   const eraseFiles = vi
     .fn<(_name: string) => Promise<void>>()
     .mockResolvedValue(undefined);
@@ -107,7 +109,9 @@ it("revokes access atomically, preserves shared data and resumes an interrupted 
   });
   Object.assign(fixture.env, {
     VAULT_FILES: makeBucket(vaultKeys),
-    SAVED_LINKS: { getByName: () => ({ eraseAccount: eraseLinks }) },
+    SAVED_LINKS: {
+      getByName: (name: string) => ({ eraseAccount: () => eraseLinks(name) }),
+    },
     FILES_INDEX: {
       getByName: (name: string) => ({ eraseAccount: () => eraseFiles(name) }),
     },
@@ -144,6 +148,8 @@ it("revokes access atomically, preserves shared data and resumes an interrupted 
   const member = await activate(pilotEmail);
   const peerEmail = "peer@example.net";
   const peer = await activate(peerEmail);
+  historicalLinks.add(member.id);
+  historicalLinks.add(peer.id);
   const shared = crypto.randomUUID();
   const pendingInvitation = crypto.randomUUID();
   const sharedAttachment = `task-attachments/${member.id}/shared-item/attachment`;
@@ -232,9 +238,6 @@ it("revokes access atomically, preserves shared data and resumes an interrupted 
     );
     seed(
       "INSERT INTO links VALUES ('member-link', $member, 'https://example.net/', 1), ('peer-link', $peer, 'https://example.org/', 2)",
-    );
-    seed(
-      "INSERT INTO link_changes (owner_id, link_id) VALUES ($member, 'member-link')",
     );
     seed("INSERT INTO tags VALUES ($member, 'tag', 'Tag', 'tag')");
     seed(
@@ -493,7 +496,8 @@ it("revokes access atomically, preserves shared data and resumes an interrupted 
     ]),
   );
   expect((await removeMember()).status).toBe(204);
-  expect(eraseLinks).toHaveBeenCalledTimes(2);
+  expect(eraseLinks.mock.calls).toEqual([[member.id], [member.id]]);
+  expect([...historicalLinks]).toEqual([peer.id]);
   expect(eraseFiles.mock.calls).toEqual([[member.id], [`${member.id}:1`]]);
   expect(eraseTasks.mock.calls).toEqual([[member.id], [`${member.id}:1`]]);
   expect([...fileKeys]).toEqual([

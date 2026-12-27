@@ -154,13 +154,9 @@ const beginDeletion = (db: D1Database, account: string) => {
       "oneapp_auth_credentials",
     ].map((table) => remove(table, "subject_id = ?1")),
     remove("yielded_oauth_server", "json_extract(payload, '$.subjectId') = ?1"),
-    ...[
-      "cli_logins",
-      "cli_tokens",
-      "extension_tokens",
-      "links",
-      "link_changes",
-    ].map((table) => remove(table, "owner_id = ?1")),
+    ...["cli_logins", "cli_tokens", "extension_tokens", "links"].map((table) =>
+      remove(table, "owner_id = ?1"),
+    ),
     remove("contact_deletions", "directory_owner_id = ?1"),
     remove("people", "account_id = ?1 OR directory_owner_id = ?1"),
     remove("task_attachment_drafts", "account_id = ?1"),

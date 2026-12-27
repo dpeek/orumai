@@ -9,10 +9,11 @@ it("checks every account against its own source records without changing them or
     new Bun.Glob("*/migration.sql").scanSync(migrations),
   ).sort())
     db.exec(await Bun.file(migrations + file).text());
+  const link = crypto.randomUUID();
   db.exec(`
     INSERT INTO accounts (id, active, security_revision)
       VALUES ('owner',1,'1'),('reader',1,'1'),('other',1,'1');
-    INSERT INTO links VALUES ('${crypto.randomUUID()}','owner','https://example.org/',12);
+    INSERT INTO links VALUES ('${link}','owner','https://example.org/',12);
   `);
   expect(auditLinks(db)).toEqual({
     accounts: 1,
@@ -20,13 +21,21 @@ it("checks every account against its own source records without changing them or
     items: 1,
     incompleteAccounts: 0,
     legacyIds: 0,
-    pendingDeliveries: 0,
   });
+  for (const change of [
+    "DELETE FROM items WHERE kind='link'",
+    "DELETE FROM item_changes",
+    "UPDATE item_changes SET version=0",
+  ]) {
+    db.exec("SAVEPOINT drift");
+    db.exec(change);
+    expect(auditLinks(db).incompleteAccounts).toBe(1);
+    db.exec("ROLLBACK TO drift; RELEASE drift");
+  }
   // One missing link and one unrelated extra item cancel out in a count-only check.
   db.exec(`
     INSERT INTO links VALUES ('legacy','reader','https://example.org/private',20);
     INSERT INTO items VALUES ('other','${crypto.randomUUID()}','link','Extra','r',1,1);
-    INSERT INTO link_changes (owner_id,link_id) VALUES ('reader','legacy');
     PRAGMA query_only=ON;
   `);
   expect(auditLinks(db)).toEqual({
@@ -35,6 +44,5 @@ it("checks every account against its own source records without changing them or
     items: 2,
     incompleteAccounts: 2,
     legacyIds: 1,
-    pendingDeliveries: 1,
   });
 });

@@ -69,7 +69,6 @@ const inventory = {
   file_objects: account("file_objects"),
   file_changes: account("file_changes"),
   links: { from: "links s", owner: "s.owner_id" },
-  link_changes: { from: "link_changes s", owner: "s.owner_id" },
   task_attachments: account("task_attachments"),
   task_attachment_drafts: account("task_attachment_drafts"),
   deleted_task_attachments: account("deleted_task_attachments"),
@@ -585,19 +584,9 @@ export function auditSoupWorkspaces(db: Database, key: Uint8Array) {
     schema.update(encode(row));
 
   return {
-    version: 3,
+    version: 4,
     keyId: mac(key, "audit key").digest("hex"),
     schemaDigest: schema.digest("hex"),
-    linkOutboxSequenceDigest: mac(key, "link outbox sequence")
-      .update(
-        encode(
-          db
-            .query("SELECT seq FROM sqlite_sequence WHERE name='link_changes'")
-            .safeIntegers(true)
-            .get(),
-        ),
-      )
-      .digest("hex"),
     issues,
     initialWorkspaces: [...scopes.values()]
       .map(({ report }) => report)

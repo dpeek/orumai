@@ -70,6 +70,13 @@ it("accounts for both copies of a shared item ID, legacy rows and retained clean
 
   db.exec("PRAGMA query_only=OFF");
   await upgradeSoupWorkspaceFixture(db);
+  const migrated = audit(db);
+  expect(migrated.version).toBe(4);
+  expect(migrated).not.toHaveProperty("linkOutboxSequenceDigest");
+  for (const { source, projected } of migrated.initialWorkspaces) {
+    expect(source).not.toHaveProperty("link_changes");
+    expect(projected).not.toHaveProperty("link_changes");
+  }
   const d1 = testD1Database(db);
   expect(await probeItemFeed(d1, f.owner)).toEqual({
     items: true,
@@ -95,6 +102,36 @@ it("accounts for both copies of a shared item ID, legacy rows and retained clean
       (change) => change.kind === "item" && change.id === f.sharedTask,
     );
     expect(item).toMatchObject({ value: { title } });
+  }
+});
+
+it("finds Links projection and publication gaps after removing the outbox", async () => {
+  using db = new Database(":memory:");
+  await seedSoupWorkspaceFixture(db);
+  await upgradeSoupWorkspaceFixture(db);
+  const where = `WHERE account_id='${f.owner}' AND id='${f.link}'`;
+  for (const [sql, finding] of [
+    [`DELETE FROM items ${where}`, "missingLinkItems"],
+    [
+      `INSERT INTO items VALUES ('${f.owner}','${crypto.randomUUID()}','link','Orphan','r',1,1)`,
+      "orphanLinkItems",
+    ],
+    [
+      `DELETE FROM item_changes ${where} AND resource='item'`,
+      "missingChangeKeys",
+    ],
+    [
+      `UPDATE item_changes SET version=0 ${where} AND resource='item'`,
+      "invalidChangeKeys",
+    ],
+  ] as const) {
+    expect(audit(db).issues[finding]).toBe(0);
+    db.exec("SAVEPOINT link_drift");
+    db.exec(sql);
+    const report = audit(db);
+    expect(report.issues[finding]).toBeGreaterThan(0);
+    expect(workspaceAuditHasGaps(report)).toBe(true);
+    db.exec("ROLLBACK TO link_drift; RELEASE link_drift");
   }
 });
 
@@ -150,6 +187,11 @@ it("compares independently reopened snapshots and detects equal-count drift with
     const fixture = join(directory, "fixture");
     await writeSoupWorkspaceFixture(fixture);
     const database = join(fixture, "database.sqlite");
+    {
+      using db = new Database(database);
+      db.exec("PRAGMA foreign_keys=ON");
+      await upgradeSoupWorkspaceFixture(db);
+    }
     const restored = join(directory, "restored.sqlite");
     const baseline = join(directory, "baseline.json");
     const args = (path: string) => [
@@ -183,6 +225,16 @@ it("compares independently reopened snapshots and detects equal-count drift with
       code: 0,
       output: expect.stringContaining('"matches": true'),
     });
+    await Bun.write(
+      baseline,
+      JSON.stringify({ ...JSON.parse(result.output), version: 3 }),
+    );
+    expect(await compare()).toEqual({
+      code: 2,
+      output:
+        "The workspace audit baseline uses report version 3. Expected version 4.",
+    });
+    await Bun.write(baseline, result.output);
 
     using copy = new Database(restored);
     copy
