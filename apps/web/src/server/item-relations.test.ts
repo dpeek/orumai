@@ -146,10 +146,14 @@ it("keeps directed task dependencies acyclic and independent of Related and runn
     "INSERT INTO task_runs (account_id, task_id, id, claim_revision, phase, started_at, updated_at) VALUES ('owner', ?, 'run', ?, 'implementation', 1, 1)",
     [a.id, a.revision],
   );
-  const taskState = () =>
-    ["items", "tasks", "task_changes", "task_runs"].map((table) =>
+  const taskState = () => [
+    sqlite
+      .query("SELECT account_id, version FROM task_changes ORDER BY account_id")
+      .all(),
+    ...["items", "tasks", "task_runs"].map((table) =>
       sqlite.query(`SELECT * FROM ${table} ORDER BY rowid`).all(),
-    );
+    ),
+  ];
   const before = taskState();
   const write = async (
     source: Task,

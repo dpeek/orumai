@@ -60,13 +60,10 @@ it("requires ownership for uploaded files and preserves their content when renam
   const file = Schema.decodeUnknownSync(StoredFile)(await upload.json());
   expect(
     sqlite
-      .query(
-        "SELECT version, projected_version FROM file_changes WHERE account_id = 'owner'",
-      )
+      .query("SELECT version FROM file_changes WHERE account_id = 'owner'")
       .get(),
   ).toEqual({
     version: 1,
-    projected_version: 0,
   });
   expect(file).toMatchObject({
     name,

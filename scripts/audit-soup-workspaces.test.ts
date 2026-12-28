@@ -9,6 +9,7 @@ import { probeItemFeed } from "../apps/web/src/server/replica-release-probe.ts";
 import { readItemPage } from "../apps/web/src/server/item-sync.ts";
 import { auditWorkspaceSnapshot, runSoupAudit } from "./audit-soup.ts";
 import { workspaceAuditHasGaps } from "./audit-soup-workspaces.ts";
+import { retireDeliveryColumns } from "./fixtures/retire-delivery-columns.ts";
 import {
   seedSoupWorkspaceFixture,
   soupFixture as f,
@@ -118,10 +119,7 @@ it("fingerprints live Tasks and Files versions independently of retired delivery
   `);
   expect(audit(db)).toEqual(baseline);
 
-  db.exec(`
-    ALTER TABLE task_changes DROP COLUMN projected_version;
-    ALTER TABLE file_changes DROP COLUMN projected_version;
-  `);
+  retireDeliveryColumns(db);
   const withoutColumns = audit(db);
   expect(withoutColumns.initialWorkspaces).toEqual(baseline.initialWorkspaces);
   expect(workspaceAuditHasGaps(withoutColumns)).toBe(false);
@@ -151,9 +149,15 @@ it("fingerprints live Tasks and Files versions independently of retired delivery
   db.exec(`
     UPDATE task_changes SET version=9007199254740992 WHERE account_id='${f.owner}';
     UPDATE file_changes SET version='invalid' WHERE account_id='${f.owner}';
+    DELETE FROM workspace_files WHERE item_id='${f.file}';
+    DELETE FROM item_changes WHERE account_id='${f.owner}' AND resource='item' AND id='${f.sharedTask}';
   `);
   const invalid = audit(db);
-  expect(invalid.issues.invalidReplicaCounters).toBe(2);
+  expect(invalid.issues).toMatchObject({
+    invalidReplicaCounters: 2,
+    orphanFileItems: 1,
+    missingChangeKeys: 1,
+  });
   expect(workspaceAuditHasGaps(invalid)).toBe(true);
 });
 

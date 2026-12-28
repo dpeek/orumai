@@ -1,6 +1,7 @@
 import { expect, it } from "@effect/vitest";
 import { Database } from "bun:sqlite";
 import { auditTasks } from "./audit-tasks.ts";
+import { retireDeliveryColumns } from "./fixtures/retire-delivery-columns.ts";
 
 const migrate = async (db: Database) => {
   const root = new URL("../apps/web/drizzle/", import.meta.url).pathname;
@@ -8,6 +9,7 @@ const migrate = async (db: Database) => {
     new Bun.Glob("*/migration.sql").scanSync(root),
   ).sort())
     db.exec(await Bun.file(root + file).text());
+  retireDeliveryColumns(db);
   db.exec(`INSERT INTO accounts (id, active, security_revision)
     VALUES ('owner',1,'1'),('reader',1,'1'),('other',1,'1')`);
 };

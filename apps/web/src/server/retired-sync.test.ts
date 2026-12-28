@@ -32,15 +32,15 @@ it("retires probes and subscriptions without opening storage or disclosing an ac
     }
   }
   db.exec(`
-    INSERT INTO task_changes VALUES ('owner',3,1);
-    INSERT INTO file_changes VALUES ('owner',4,2);
+    INSERT INTO task_changes (account_id, version) VALUES ('owner',3);
+    INSERT INTO file_changes (account_id, version) VALUES ('owner',4);
   `);
   await worker.scheduled({ scheduledTime: 60_000 }, env);
   expect(getByName).not.toHaveBeenCalled();
   expect(
-    db.query("SELECT version, projected_version FROM task_changes").values(),
-  ).toEqual([[3, 1]]);
+    db.query("SELECT account_id, version FROM task_changes").all(),
+  ).toEqual([{ account_id: "owner", version: 3 }]);
   expect(
-    db.query("SELECT version, projected_version FROM file_changes").values(),
-  ).toEqual([[4, 2]]);
+    db.query("SELECT account_id, version FROM file_changes").all(),
+  ).toEqual([{ account_id: "owner", version: 4 }]);
 });

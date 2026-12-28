@@ -128,8 +128,8 @@ it("replays account and workspace Link and Related changes across the outbox dro
     INSERT INTO teams (id, name, owner_id) VALUES ('${shared}', 'Shared', 'owner');
     INSERT INTO links VALUES ('${foreign}', 'other', 'https://example.org/other', 1);
     INSERT INTO tags VALUES ('owner', '${tag}', 'Review', 'review');
-    INSERT INTO task_changes VALUES ('owner', 3, 1);
-    INSERT INTO file_changes VALUES ('owner', 5, 2);
+    INSERT INTO task_changes (account_id, version) VALUES ('owner', 3);
+    INSERT INTO file_changes (account_id, version) VALUES ('owner', 5);
   `);
   const save = async (url: string) => {
     const response = await call(linksPath, { url }, cookie);
@@ -198,11 +198,19 @@ it("replays account and workspace Link and Related changes across the outbox dro
       "workspace_item_relations",
       "item_changes",
       "workspace_item_changes",
-      "task_changes",
-      "file_changes",
-    ].map((table) =>
-      sqlite.query(`SELECT * FROM ${table} ORDER BY 1, 2, 3`).all(),
-    );
+    ]
+      .map((table) =>
+        sqlite.query(`SELECT * FROM ${table} ORDER BY 1, 2, 3`).all(),
+      )
+      .concat(
+        ["task_changes", "file_changes"].map((table) =>
+          sqlite
+            .query(
+              `SELECT account_id, version FROM ${table} ORDER BY account_id`,
+            )
+            .all(),
+        ),
+      );
   const before = rows();
   await applyRemainingMigrations();
   expect(

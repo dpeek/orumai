@@ -1,6 +1,7 @@
 import { expect, it } from "@effect/vitest";
 import { Database } from "bun:sqlite";
 import { auditFiles } from "./audit-files.ts";
+import { retireDeliveryColumns } from "./fixtures/retire-delivery-columns.ts";
 
 const migrate = async (db: Database) => {
   const root = new URL("../apps/web/drizzle/", import.meta.url).pathname;
@@ -8,6 +9,7 @@ const migrate = async (db: Database) => {
     new Bun.Glob("*/migration.sql").scanSync(root),
   ).sort())
     db.exec(await Bun.file(root + file).text());
+  retireDeliveryColumns(db);
 };
 
 it("checks both sides per account and reports only totals on a read-only snapshot", async () => {

@@ -190,8 +190,10 @@ export async function seedSoupWorkspaceFixture(
     INSERT INTO task_attachment_drafts VALUES ('${f.teammate}', '${id(38)}', '${f.draft}',
       'draft.png', 'image/png', ${png.length}, 2, 'staged', '${f.draftObject}', '${pngDigest}', 'owner');
     DELETE FROM items WHERE account_id='${f.owner}' AND id='${f.deletedTask}';
-    INSERT INTO task_changes VALUES ('${f.owner}', 3, 1), ('${f.teammate}', 7, 2);
-    INSERT INTO file_changes VALUES ('${f.owner}', 5, 2);
+    INSERT INTO task_changes (account_id, version, projected_version)
+      VALUES ('${f.owner}', 3, 1), ('${f.teammate}', 7, 2);
+    INSERT INTO file_changes (account_id, version, projected_version)
+      VALUES ('${f.owner}', 5, 2);
     INSERT INTO account_deletions (account_id,email,chat_recipients,mailboxes,mailbox_sockets)
     VALUES ('already-deleted','deleted-fixture@example.invalid','[]','[]','[]');
     INSERT INTO account_deletion_objects VALUES ('already-deleted','file','already-deleted/old-file');

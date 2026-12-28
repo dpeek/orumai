@@ -348,7 +348,9 @@ it("rolls back draft screenshot publication and collects abandoned objects", asy
   );
   expect(await getTask(db, "owner", requestId)).toBeNull();
   expect(sqlite.query("SELECT * FROM task_attachments").all()).toEqual([]);
-  expect(sqlite.query("SELECT * FROM task_changes").all()).toEqual([]);
+  expect(
+    sqlite.query("SELECT account_id, version FROM task_changes").all(),
+  ).toEqual([]);
   expect(await upload(5)).toEqual(receipt);
   sqlite.exec("DROP TRIGGER fail_draft_commit");
   const abandonedId = crypto.randomUUID();

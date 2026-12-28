@@ -5,6 +5,7 @@ import {
 } from "@orumai/core/extension-auth";
 import { Database } from "bun:sqlite";
 import type { WorkerEnv } from "../../../../alchemy.run.ts";
+import { retireDeliveryColumns } from "../../../../scripts/fixtures/retire-delivery-columns.ts";
 import {
   deleteAccountPath,
   disablePilotPath,
@@ -70,18 +71,20 @@ it("revokes access atomically, preserves shared data and resumes an interrupted 
       truncated: false,
     }),
   });
+  const historicalLinks = new Set<string>();
+  const historicalFiles = new Set<string>();
+  const historicalTasks = new Set<string>();
   const eraseLinks = vi
     .fn(async (name: string) => {
       historicalLinks.delete(name);
     })
     .mockRejectedValueOnce(new Error("Interrupted replica cleanup"));
-  const historicalLinks = new Set<string>();
-  const eraseFiles = vi
-    .fn<(_name: string) => Promise<void>>()
-    .mockResolvedValue(undefined);
-  const eraseTasks = vi
-    .fn<(_name: string) => Promise<void>>()
-    .mockResolvedValue(undefined);
+  const eraseFiles = vi.fn(async (name: string) => {
+    historicalFiles.delete(name);
+  });
+  const eraseTasks = vi.fn(async (name: string) => {
+    historicalTasks.delete(name);
+  });
   const disconnected = vi.fn();
   const published = vi.fn();
   const connected: NonNullable<ReturnType<typeof socketSession>>[] = [];
@@ -150,6 +153,12 @@ it("revokes access atomically, preserves shared data and resumes an interrupted 
   const peer = await activate(peerEmail);
   historicalLinks.add(member.id);
   historicalLinks.add(peer.id);
+  for (const replica of [historicalFiles, historicalTasks]) {
+    for (const account of [member.id, peer.id]) {
+      replica.add(account);
+      replica.add(`${account}:1`);
+    }
+  }
   const shared = crypto.randomUUID();
   const pendingInvitation = crypto.randomUUID();
   const sharedAttachment = `task-attachments/${member.id}/shared-item/attachment`;
@@ -279,6 +288,12 @@ it("revokes access atomically, preserves shared data and resumes an interrupted 
     );
     seed(`INSERT INTO files (account_id, item_id, media_type, size, document_key)
       VALUES ($member, 'file', 'text/markdown', 1, 'documents/' || $member || '/file/body')`);
+    seed(
+      `INSERT INTO task_changes (account_id, version) VALUES ($member, 3), ($peer, 5)`,
+    );
+    seed(
+      `INSERT INTO file_changes (account_id, version) VALUES ($member, 7), ($peer, 11)`,
+    );
     seed(`INSERT INTO file_objects (key, account_id, item_id, kind, state)
       VALUES ('document-images/' || $member || '/file/staged', $member, 'file', 'image', 'staged')`);
     seed(
@@ -309,6 +324,7 @@ it("revokes access atomically, preserves shared data and resumes an interrupted 
       "INSERT INTO extension_tokens (id, owner_id, digest, scope, created_at) VALUES ('token', $member, $tokenDigest, 'links', 1)",
     );
   })();
+  retireDeliveryColumns(sqlite);
   const db = fixture.env.DB;
   await writeProfile(
     db,
@@ -500,6 +516,14 @@ it("revokes access atomically, preserves shared data and resumes an interrupted 
   expect([...historicalLinks]).toEqual([peer.id]);
   expect(eraseFiles.mock.calls).toEqual([[member.id], [`${member.id}:1`]]);
   expect(eraseTasks.mock.calls).toEqual([[member.id], [`${member.id}:1`]]);
+  expect([...historicalFiles]).toEqual([peer.id, `${peer.id}:1`]);
+  expect([...historicalTasks]).toEqual([peer.id, `${peer.id}:1`]);
+  expect(
+    sqlite.query("SELECT account_id, version FROM task_changes").all(),
+  ).toEqual([{ account_id: peer.id, version: 5 }]);
+  expect(
+    sqlite.query("SELECT account_id, version FROM file_changes").all(),
+  ).toEqual([{ account_id: peer.id, version: 11 }]);
   expect([...fileKeys]).toEqual([
     `${peer.id}/keep`,
     sharedAttachment,

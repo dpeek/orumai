@@ -15,6 +15,7 @@ import {
   soupHasGaps,
 } from "./audit-soup.ts";
 import { workspaceAuditHasGaps } from "./audit-soup-workspaces.ts";
+import { retireDeliveryColumns } from "./fixtures/retire-delivery-columns.ts";
 import {
   retireTaskViewMirror,
   taskViewRetirementMigration,
@@ -59,12 +60,6 @@ const fixture = async (db: Database) => {
   return { project, view, migrateAfterMirrorDrop };
 };
 
-const dropDeliveryColumns = (db: Database) =>
-  db.exec(`
-    ALTER TABLE task_changes DROP COLUMN projected_version;
-    ALTER TABLE file_changes DROP COLUMN projected_version;
-  `);
-
 it("checks Tasks and Files integrity with or without the retired delivery columns", async () => {
   using db = new Database(":memory:");
   await fixture(db);
@@ -93,7 +88,7 @@ it("checks Tasks and Files integrity with or without the retired delivery column
   expect(JSON.stringify(clean)).not.toContain("Private");
 
   for (const withDeliveryColumns of [true, false]) {
-    if (!withDeliveryColumns) dropDeliveryColumns(db);
+    if (!withDeliveryColumns) retireDeliveryColumns(db);
     expect(read()).toEqual(clean);
     db.exec(`
       SAVEPOINT audit_drift;
@@ -654,7 +649,7 @@ it("audits populated mirrored and canonical fixtures over D1 at expression depth
       hiddenTaskViewsWithoutItemKey: 1,
       missingItemKeys: 0,
     });
-    dropDeliveryColumns(db);
+    retireDeliveryColumns(db);
     expect(await readProduction(0)).toEqual(retired);
     const linkKey = "WHERE resource='item' AND id IN (SELECT id FROM links)";
     const { version } = db
@@ -699,6 +694,22 @@ it("audits populated mirrored and canonical fixtures over D1 at expression depth
     const malformed = await readProduction(1);
     expect(malformed.views.invalidMetadata).toBe(1);
     expect(malformed.tasks.invalidCounters).toBe(1);
+
+    db.exec(`
+      UPDATE file_changes SET version = 'invalid';
+      DELETE FROM item_changes WHERE resource='item'
+        AND id IN (SELECT id FROM items WHERE kind IN ('task','file'));
+    `);
+    const deliveryDrift = await readProduction(1);
+    for (const resource of ["tasks", "files"] as const)
+      expect(deliveryDrift[resource]).toMatchObject({
+        invalidCounters: 1,
+        missingItemKeys: 1,
+      });
+    db.exec("UPDATE items SET kind='tag' WHERE kind IN ('task','file')");
+    const missingDeliveryItems = await readProduction(1);
+    expect(missingDeliveryItems.tasks.missingItems).toBe(1);
+    expect(missingDeliveryItems.files.missingItems).toBe(1);
   } finally {
     await rm(directory, { recursive: true, force: true });
   }
