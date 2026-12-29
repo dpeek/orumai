@@ -11,6 +11,7 @@ import {
   ItemSources,
   itemSourcesApi,
   itemsAccountHeader,
+  itemsFallbackHeader,
   itemsFormat,
   itemsFormatHeader,
   itemsVersionHeader,
@@ -381,4 +382,21 @@ it("reports the reachable item cursor only to the signed-in browser", async () =
     expect(response.headers.has("x-orumai-links-sequence")).toBe(false);
     expect(response.headers.has(itemsVersionHeader)).toBe(false);
   }
+
+  sqlite.run("INSERT INTO links VALUES (?, 'owner', ?, ?)", [
+    old.id,
+    old.url,
+    old.savedAt,
+  ]);
+  const incomplete = await readItemPage(env.DB, "owner", 0);
+  expect(incomplete.linksComplete).toBe(false);
+  expect(incomplete.changes).not.toContainEqual(
+    expect.objectContaining({ kind: "item", id: old.id }),
+  );
+  const fallback = await request(linksPath, {
+    headers: { ...headers, [itemsFallbackHeader]: "1" },
+  });
+  expect(fallback.status).toBe(200);
+  await expectVersion(fallback);
+  expect(await fallback.json()).toEqual([old]);
 });

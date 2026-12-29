@@ -16,7 +16,7 @@ vi.mock("@orumai/ui", async () => {
 vi.mock("./item-replica.ts", () => ({ refreshItems: vi.fn() }));
 import { ItemActionMenu } from "@orumai/ui";
 import { refreshItems } from "./item-replica.ts";
-import type { ItemIndex } from "./item-sync-contract.ts";
+import { itemsVersionHeader, type ItemIndex } from "./item-sync-contract.ts";
 import { initial, Message, update, linksFor } from "./links.ts";
 
 afterEach(() => {
@@ -247,6 +247,75 @@ it("checks the authoritative list during an outage even with a warm cache and ke
   ).toBeNull();
 });
 
+it("keeps confirmed rows and pending writes after a versionless refresh and retries against D1", async () => {
+  const legacy = { ...older, id: "legacy", savedAt: 0 };
+  const retained = { ...older, id: crypto.randomUUID(), savedAt: 1 };
+  const partial = { ...index(1, older, retained), linksComplete: false };
+  const initialFallback = { links: [older, retained], itemVersion: 2 };
+  const creating = submittedCreation({
+    ...initial,
+    fallback: initialFallback,
+  }).model;
+  const saved = update(
+    creating,
+    Message.Saved({ request: creating.request!.id, link, itemVersion: 4 }),
+    partial,
+  ).model;
+  const deleting = update(
+    saved,
+    Message.RequestedDeletion({ id: older.id }),
+    partial,
+  ).model;
+  const refresh = update(
+    deleting,
+    Message.Deleted({
+      request: deleting.request!.id,
+      id: older.id,
+      itemVersion: 5,
+    }),
+    partial,
+  );
+
+  vi.stubGlobal(
+    "fetch",
+    vi
+      .fn()
+      .mockResolvedValueOnce(Response.json([]))
+      .mockResolvedValueOnce(
+        Response.json([older, retained, legacy], {
+          headers: { [itemsVersionHeader]: "3" },
+        }),
+      ),
+  );
+  const failed = update(
+    refresh.model,
+    await Effect.runPromise(refresh.commands![0]!.effect),
+    partial,
+  ).model;
+  expect(failed.loadError).toBe("Could not load links. Try again.");
+  expect(failed.fallback).toBe(initialFallback);
+  expect(failed.pending).toEqual(refresh.model.pending);
+  expect(linksFor(failed, partial)).toEqual([link, retained]);
+
+  const retry = update(failed, Message.Retried(), partial);
+  const loaded = update(
+    retry.model,
+    await Effect.runPromise(retry.commands![0]!.effect),
+    partial,
+  ).model;
+  expect(loaded.loadError).toBeNull();
+  expect(linksFor(loaded, partial)).toEqual([link, retained, legacy]);
+  expect(update(loaded, source, index(2, older, retained)).model).toBe(loaded);
+
+  const recovered = index(3, older, retained);
+  const usingFeed = update(loaded, source, recovered).model;
+  expect(usingFeed.fallback).toBeNull();
+  expect(linksFor(usingFeed, recovered)).toEqual([link, retained]);
+  expect(
+    update(usingFeed, source, index(5, link, retained)).model.pending,
+  ).toEqual([]);
+});
+
 it("does not regress an unversioned HTTP write when reopening with an older cached index", () => {
   const cached = index(2, older);
   const saving = submittedCreation().model;
@@ -260,7 +329,7 @@ it("does not regress an unversioned HTTP write when reopening with an older cach
     saved,
     Message.LoadedFallback({
       load: saved.load!,
-      snapshot: { links: [link, older], itemVersion: null },
+      snapshot: { links: [link, older], itemVersion: 3 },
     }),
     cached,
   ).model;

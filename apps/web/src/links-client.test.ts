@@ -1,6 +1,6 @@
 import { afterEach, expect, it, vi } from "@effect/vitest";
 import { Effect } from "effect";
-import { itemsFallbackHeader } from "./item-sync-contract.ts";
+import { itemsFallbackHeader, itemsVersionHeader } from "./item-sync-contract.ts";
 import {
   deleteLink,
   parseLinkInput,
@@ -58,20 +58,43 @@ it("uses the item version on reads, saves, deletes and retried deletes independe
   }
 });
 
-it("treats legacy responses and malformed versions as unversioned", async () => {
+it.each([null, "", "-1", "1.5", "1e3", "1, 2", "9007199254740992"])(
+  "rejects a successful Links list with version %j",
+  async (version) => {
+    const headers = new Headers({ "x-orumai-links-sequence": "99" });
+    if (version !== null) headers.set(itemsVersionHeader, version);
+    vi.stubGlobal("fetch", async () => Response.json([link], { headers }));
+    await expect(Effect.runPromise(readLinks("owner"))).rejects.toHaveProperty(
+      "cause.message",
+      "Invalid Links list version",
+    );
+  },
+);
+
+it.each([1, Number.MAX_SAFE_INTEGER])(
+  "accepts Links list version %s",
+  async (itemVersion) => {
+    vi.stubGlobal("fetch", async () =>
+      Response.json([link], {
+        headers: { [itemsVersionHeader]: String(itemVersion) },
+      }),
+    );
+    expect(await Effect.runPromise(readLinks("owner"))).toEqual({
+      links: [link],
+      itemVersion,
+    });
+  },
+);
+
+it("allows unversioned save and delete responses", async () => {
   const headers = { "x-orumai-links-sequence": "99" };
   vi.stubGlobal(
     "fetch",
     vi
       .fn()
-      .mockResolvedValueOnce(Response.json([link], { headers }))
       .mockResolvedValueOnce(Response.json(link, { headers }))
       .mockResolvedValueOnce(new Response(null, { status: 204, headers })),
   );
-  expect(await Effect.runPromise(readLinks("owner"))).toEqual({
-    links: [link],
-    itemVersion: null,
-  });
   expect(await Effect.runPromise(saveLink("owner", link.url))).toEqual({
     link,
     itemVersion: null,
@@ -79,15 +102,6 @@ it("treats legacy responses and malformed versions as unversioned", async () => 
   expect(await Effect.runPromise(deleteLink("owner", link.id))).toEqual({
     itemVersion: null,
   });
-  for (const version of ["", "-1", "1.5", "1e3", "9007199254740992"]) {
-    vi.stubGlobal("fetch", async () =>
-      Response.json([], { headers: { "x-orumai-items-version": version } }),
-    );
-    expect(await Effect.runPromise(readLinks("owner"))).toEqual({
-      links: [],
-      itemVersion: null,
-    });
-  }
 });
 
 it.each([401, 403])("invalidates a Links session on %s", async (status) => {

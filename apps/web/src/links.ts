@@ -43,7 +43,7 @@ export const actions = [
 ] as const;
 const actionMenu = ItemActionMenu.create<(typeof actions)[number]["action"]>();
 const ItemVersion = Schema.NullOr(Schema.Natural);
-const Fallback = Schema.Struct({ links: LinkList, itemVersion: ItemVersion });
+const Fallback = Schema.Struct({ links: LinkList, itemVersion: Schema.Natural });
 const ConfirmedWrite = Schema.Struct({
   id: Schema.String,
   value: Schema.NullOr(Link),
@@ -359,25 +359,8 @@ const receiveSource = (
 ): Update.Return<Model, Message> => {
   if (failed) return loadFallback(model);
   if (!index) return { model };
-  const projected = indexedLinks(index);
-  if (!projected) return loadFallback(model);
-  // A legacy HTTP response has no comparable cursor. Keep its rows until
-  // the index agrees or a subsequent HTTP read gives us a version.
-  if (model.fallback && model.fallback.itemVersion === null) {
-    const byId = new Map(projected.map((link) => [link.id, link]));
-    if (
-      byId.size !== model.fallback.links.length ||
-      model.fallback.links.some(({ id, url, savedAt }) => {
-        const row = byId.get(id);
-        return row?.url !== url || row.savedAt !== savedAt;
-      })
-    )
-      return loadFallback(model);
-  }
-  if (
-    model.fallback?.itemVersion != null &&
-    model.fallback.itemVersion > index.version
-  )
+  if (!indexedLinks(index)) return loadFallback(model);
+  if (model.fallback && model.fallback.itemVersion > index.version)
     return { model };
   if (
     !model.pending.length &&
@@ -530,9 +513,7 @@ export const update = (
         };
       const pending = model.pending.filter(
         ({ itemVersion }) =>
-          itemVersion !== null &&
-          snapshot.itemVersion !== null &&
-          itemVersion > snapshot.itemVersion,
+          itemVersion !== null && itemVersion > snapshot.itemVersion,
       );
       return {
         model: {

@@ -50,8 +50,10 @@ export const readLinks = (accountId: string) =>
     });
     if (response.status === 401 || response.status === 403) return null;
     if (!response.ok) throw new Error("Could not load links");
+    const itemVersion = itemVersionOf(response);
+    if (itemVersion === null) throw new Error("Invalid Links list version");
     return {
-      itemVersion: itemVersionOf(response),
+      itemVersion,
       links: Schema.decodeUnknownSync(LinkList)(await response.json()),
     };
   });
