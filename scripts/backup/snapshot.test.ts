@@ -45,6 +45,8 @@ INSERT INTO mail_index_messages VALUES
   ('personal','removing','sent',2,123);
 CREATE TABLE events(value TEXT);
 INSERT INTO events VALUES ('one; CREATE TRIGGER inside text');
+-- D1 retains the sequence table after the last AUTOINCREMENT table is dropped.
+DELETE FROM sqlite_sequence;
 CREATE TRIGGER publish INSTEAD OF INSERT ON publications BEGIN
   INSERT INTO events VALUES (NEW.value);
   INSERT INTO events VALUES ('done');
@@ -60,6 +62,7 @@ CREATE VIEW publications AS SELECT value FROM events;`;
       expect(refs).toContainEqual({ bucket: "SENT_MESSAGES", keys: ["trash"] });
       expect(await Bun.file(source).text()).toBe(sql);
       using db = new Database(target);
+      expect(db.query("SELECT * FROM sqlite_sequence").all()).toEqual([]);
       db.exec("INSERT INTO publications VALUES ('two')");
       expect(
         db.query("SELECT value FROM events ORDER BY rowid").values(),

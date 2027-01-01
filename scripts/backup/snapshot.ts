@@ -232,6 +232,12 @@ const restoreInput = async (path: string) => {
   // A D1 dump has no transaction wrapper. Avoid a separate commit per row.
   return new Blob([
     "BEGIN;\n",
+    // D1 still exports DELETE FROM sqlite_sequence after the last
+    // AUTOINCREMENT table is gone. Let SQLite create its internal table
+    // before replaying the dump, including any real sequence values.
+    statements.some((s) => /\bDELETE FROM sqlite_sequence$/i.test(s))
+      ? "CREATE TABLE seed_sequence(id INTEGER PRIMARY KEY AUTOINCREMENT);\nDROP TABLE seed_sequence;\n"
+      : "",
     [...rest, ...triggers].join(";\n"),
     ";\nCOMMIT;\n",
   ]).stream();
