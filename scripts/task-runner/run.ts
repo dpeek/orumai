@@ -9,6 +9,7 @@ import {
   TaskRunSummary,
   type DeliveryCheck,
   type DeliveryDetails,
+  type TaskComplexity,
   type TaskRun,
   type TaskRunUpdate,
 } from "../../apps/web/src/task-run-contract.ts";
@@ -30,6 +31,12 @@ import {
 import { withDevServer } from "./dev.ts";
 import { recordRunEvent } from "./events.ts";
 import { withAgentSession } from "./agent-session.ts";
+import { recordExecMetrics, type ExecMetrics } from "./model-metrics.ts";
+import {
+  execModelArgs,
+  implementationProfile,
+  recoveryProfile,
+} from "./model-policy.ts";
 import { bunExecutable, waitForProcessGroup } from "./processes.ts";
 import { projectScriptArgs, projectScripts } from "./project-scripts.ts";
 import { PublishQueue } from "./publish-queue.ts";
@@ -132,25 +139,42 @@ const writeResultSchema = (
     }),
   );
 
-const codexExec = (sandbox: string[], schema: string, result: string) => [
-  "codex",
-  "-a",
-  "never",
-  "exec",
-  "--json",
-  "--model",
-  "gpt-6.2-sol",
-  "-c",
-  'model_reasoning_effort="high"',
-  ...sandbox,
-  "-c",
-  'shell_environment_policy.filters={CODEX_API_KEY="exclude"}',
-  "--ignore-user-config",
-  "--output-schema",
-  schema,
-  "--output-last-message",
-  result,
-];
+export function codexExec(
+  work:
+    | {
+        kind: "implementation";
+        complexity: TaskComplexity | undefined;
+        previous: TaskRun["outcome"] | undefined;
+      }
+    | { kind: "recovery" },
+  sandbox: string[],
+  schema: string,
+  result: string,
+) {
+  const retry =
+    work.kind === "recovery" || !!work.previous?.endsWith("-failed");
+  const profile =
+    work.kind === "recovery"
+      ? recoveryProfile
+      : implementationProfile(work.complexity, retry);
+  const command = [
+    "codex",
+    "-a",
+    "never",
+    "exec",
+    "--json",
+    ...execModelArgs(profile),
+    ...sandbox,
+    "-c",
+    'shell_environment_policy.filters={CODEX_API_KEY="exclude"}',
+    "--ignore-user-config",
+    "--output-schema",
+    schema,
+    "--output-last-message",
+    result,
+  ];
+  return { command, profile, retry };
+}
 
 const execute = async (
   command: string[],
@@ -271,6 +295,7 @@ export async function runNext(
   let live: LivePreview | undefined;
   let claimed = false;
   let publication: { sha: string; accepted: boolean } | undefined;
+  let execution: ExecMetrics | undefined;
   let summary: string | undefined;
   let approved = false;
   let delivery: DeliveryDetails = {};
@@ -655,36 +680,50 @@ ${JSON.stringify({ id: task.id, title: task.title, description: task.description
           log: codexLog,
           ...(env.ORUMAI_DEV_URL ? { devLog, devUrl: env.ORUMAI_DEV_URL } : {}),
         });
+        // The claim replaces latestRun. Read the previous outcome from the
+        // task revision we successfully claimed, and complexity from its approval.
+        const { profile, command, retry } = codexExec(
+          {
+            kind: "implementation",
+            complexity: claim.complexity,
+            previous: task.latestRun?.outcome,
+          },
+          sandbox,
+          schemaPath,
+          resultPath,
+        );
+        execution = {
+          profile,
+          startedAt: Date.now(),
+          logPath: codexLog,
+          retry,
+          succeeded: false,
+        };
         await withWorkflowServer(workflow, (workflowEnv) =>
-          execute(
-            [...codexExec(sandbox, schemaPath, resultPath), ...images, "-"],
-            repo,
-            signal,
-            {
-              processGroup: true,
-              stdin: new TextEncoder().encode(
-                live
-                  ? prompt +
-                      `
+          execute([...command, ...images, "-"], repo, signal, {
+            processGroup: true,
+            stdin: new TextEncoder().encode(
+              live
+                ? prompt +
+                    `
 
 Your authenticated preview is ${live.url} (ORUMAI_PREVIEW_URL). It follows this live session across edits and rebases, then serves the published revision. Use ORUMAI_SESSION_URL for local browser checks. In your publish summary, put a relevant deep link on this host on its own final line when useful. The runner adds the root URL automatically otherwise. Omit credentials, tokens, and transient fixture IDs.`
-                  : prompt,
+                : prompt,
+            ),
+            stdout: Bun.file(codexLog),
+            env: {
+              ...sandboxEnv,
+              ...env,
+              ...workflowEnv,
+              ...(live ? { ORUMAI_PREVIEW_URL: live.url } : {}),
+              ORUMAI_WORKFLOW: join(
+                process.env.ORUMAI_INSTALLED_CLIENTS ??
+                  join(source, "scripts", "task-runner"),
+                "workflow-client.ts",
               ),
-              stdout: Bun.file(codexLog),
-              env: {
-                ...sandboxEnv,
-                ...env,
-                ...workflowEnv,
-                ...(live ? { ORUMAI_PREVIEW_URL: live.url } : {}),
-                ORUMAI_WORKFLOW: join(
-                  process.env.ORUMAI_INSTALLED_CLIENTS ??
-                    join(source, "scripts", "task-runner"),
-                  "workflow-client.ts",
-                ),
-                CODEX_API_KEY: process.env.CODEX_API_KEY,
-              },
+              CODEX_API_KEY: process.env.CODEX_API_KEY,
             },
-          ),
+          }),
         );
       } finally {
         await live?.finish(publication?.sha).catch(previewFailed);
@@ -754,6 +793,7 @@ Your authenticated preview is ${live.url} (ORUMAI_PREVIEW_URL). It follows this 
     summary = previewSummary(result.summary, live?.url);
     if (!publication?.accepted)
       throw new Error("The agent ended without a confirmed publication.");
+    if (execution) execution.succeeded = true;
     await record("agent-finished", { summary });
   } catch (error) {
     const reason =
@@ -781,6 +821,7 @@ Your authenticated preview is ${live.url} (ORUMAI_PREVIEW_URL). It follows this 
     stopped.abort();
     stopTrackingImplementation();
     await heartbeat;
+    if (execution) await recordExecMetrics(record, execution);
   }
 
   return true;
@@ -869,7 +910,7 @@ export async function recoverDeployment(
   } as const;
   const preview = await previewFor(repository, runId).catch(() => undefined);
   const existingPreview = (await preview?.exists()) ? preview : undefined;
-  let publicationAttempted = false;
+  let publicationAccepted: boolean | undefined;
   let delivery: DeliveryDetails = changeEvidence(runId, existingPreview?.url);
   const saveEvidence = async (evidence: DeliveryDetails) => {
     if (!deployment.approvedRelease) return;
@@ -927,7 +968,7 @@ export async function recoverDeployment(
       });
     },
     trackPush: async (sha, summary, accepted) => {
-      publicationAttempted = true;
+      publicationAccepted = accepted;
       if (!accepted) await saveEvidence({ releaseUnconfirmed: true });
       if (accepted)
         await existingPreview
@@ -957,37 +998,36 @@ ${
 ${failure.retrySafe ? "If the failure was transient and needs no code change, return retry and explain why. The runner will retry at most once if the same SHA is still on origin/main." : ""}
 If you cannot resolve the issue, return blocked with what you found.
 ${deployment.approvedRelease ? riskPrompt : ""}`;
+  const { command, profile, retry } = codexExec(
+    { kind: "recovery" },
+    sandbox,
+    schemaPath,
+    resultPath,
+  );
+  let startedAt: number | undefined;
+  let succeeded = false;
   try {
     await saveEvidence({});
+    startedAt = Date.now();
     await withWorkflowServer(workflow, (workflowEnv) =>
-      execute(
-        [
-          ...codexExec(sandbox, schemaPath, resultPath),
-          "resume",
-          sessionId,
-          "-",
-        ],
-        repo,
-        signal,
-        {
-          processGroup: true,
-          stdin: new TextEncoder().encode(prompt),
-          stdout: Bun.file(logPath),
-          env: {
-            ...env,
-            ...workflowEnv,
-            ...(existingPreview
-              ? { ORUMAI_PREVIEW_URL: existingPreview.url }
-              : {}),
-            ORUMAI_WORKFLOW: join(
-              process.env.ORUMAI_INSTALLED_CLIENTS ??
-                join(source, "scripts", "task-runner"),
-              "workflow-client.ts",
-            ),
-            CODEX_API_KEY: process.env.CODEX_API_KEY,
-          },
+      execute([...command, "resume", sessionId, "-"], repo, signal, {
+        processGroup: true,
+        stdin: new TextEncoder().encode(prompt),
+        stdout: Bun.file(logPath),
+        env: {
+          ...env,
+          ...workflowEnv,
+          ...(existingPreview
+            ? { ORUMAI_PREVIEW_URL: existingPreview.url }
+            : {}),
+          ORUMAI_WORKFLOW: join(
+            process.env.ORUMAI_INSTALLED_CLIENTS ??
+              join(source, "scripts", "task-runner"),
+            "workflow-client.ts",
+          ),
+          CODEX_API_KEY: process.env.CODEX_API_KEY,
         },
-      ),
+      }),
     );
     const result = Schema.decodeUnknownSync(AgentResult)(
       await Bun.file(resultPath).json(),
@@ -1005,7 +1045,7 @@ ${deployment.approvedRelease ? riskPrompt : ""}`;
     if (
       result.outcome === "retry" &&
       failure.retrySafe &&
-      !publicationAttempted
+      publicationAccepted === undefined
     ) {
       await assertCurrent();
       await saveEvidence({ candidateCommit: sha });
@@ -1016,7 +1056,10 @@ ${deployment.approvedRelease ? riskPrompt : ""}`;
         summary: previewSummary(result.summary, existingPreview?.url),
         ...(deployment.approvedRelease ? { evidence: delivery } : {}),
       });
-    }
+      succeeded = true;
+    } else
+      succeeded =
+        result.outcome === "implemented" && publicationAccepted === true;
     await record("deployment-recovery-ended", {
       outcome: result.outcome,
       summary: result.summary,
@@ -1029,5 +1072,14 @@ ${deployment.approvedRelease ? riskPrompt : ""}`;
       log: logPath,
     });
     return "The original agent could not finish the deployment repair. See the recovery log.";
+  } finally {
+    if (startedAt !== undefined)
+      await recordExecMetrics(record, {
+        profile,
+        retry,
+        startedAt,
+        logPath,
+        succeeded,
+      });
   }
 }

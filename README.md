@@ -1199,7 +1199,33 @@ The runner deploys to Cloudflare using the private production environment file. 
 
 Approve CLI login as the workspace owner. Run `oru auth login` again if you signed in before runner access was added. `oru auth login --no-browser` prints the approval URL for a machine without a browser. The runner uses the CLI's active server and saved token. Use `oru runner --server <origin>` to select a different saved credential. A service can supply an approved credential through `ORUMAI_RUNNER_TOKEN`, which uses `https://orumai.app` unless you pass `--server`. Revoke CLI credentials under **Settings → Clients**.
 
-Assign a **Not started** task to a project and either add the `ready` tag or assign it to **Oru**. The runner checks tagged tasks first and skips blocked work in both queues. **Dry run** shows the next eligible task per project. **Once** attempts one task across all projects and waits for pending publications. The managed runner runs up to four implementation sessions per project with one queue subscription. Each claimed task gets a fresh clone of its base branch and runs Codex with GPT-6.2 Sol at high reasoning effort.
+Assign a **Not started** task to a project and either add the `ready` tag or assign it to **Oru**. The runner checks tagged tasks first and skips blocked work in both queues. **Dry run** shows the next eligible task per project. **Once** attempts one task across all projects and waits for pending publications. The managed runner runs up to four implementation sessions per project with one queue subscription. Each claimed task gets a fresh clone of its base branch.
+
+The [runner policy](scripts/task-runner/model-policy.ts) sets the Codex model,
+reasoning effort and speed for each turn, including resumed conversations.
+
+| Work | Model | Reasoning | Speed |
+|---|---|---|---|
+| Routine project chat | GPT-6.2 Sol | Medium | Ultrafast |
+| Routine planning, discussions and implementation | GPT-6.3 Astra | Medium | Fast |
+| Goal discovery, architecture, code and delivery reviews, diagnostics | GPT-6.3 Astra | High | Fast |
+| Complex implementation and deployment recovery | GPT-6.3 Astra | High | Fast |
+| Exceptional implementation | GPT-6.3 Astra | Extra high | Fast |
+
+Oru estimates complexity in the proposal itself. Older proposals and manually
+created tasks default to routine. When a failed task is eligible to run again,
+its next implementation moves up one reasoning level, capped at Extra high.
+This does not requeue a task or change approval requirements. Recovery still
+has a single attempt. Planning uses the goal, decision and review information
+already in the request to choose an effort level. An explicit opening request
+such as “Review the diff” or “Design the storage architecture” can also
+select High for a chat turn or a new goal. No separate model call is needed.
+
+The service log records a `model-turn` event for each Codex turn with the
+requested profile, duration, success and available token counts. For planning
+and chat, success means Codex completed the turn. For implementation and
+recovery, the event also appears in the task's `run.jsonl` with a retry flag.
+Check its publication and deployment events for the final delivery outcome.
 
 To run a sequence, opt in each step and use **Depends on** to connect it to
 the previous step. Every prerequisite must be **Complete**, including

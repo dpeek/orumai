@@ -3,6 +3,7 @@ import {
   DeliveryDetails,
   taskRunLeaseMs,
   type DeliveryAttempt,
+  type TaskComplexity,
   type TaskDeployment,
   type TaskRunClaim,
   type TaskRunClaimReceipt,
@@ -216,6 +217,7 @@ export const claimTaskRunWithApproval = async (
   const [, , , , run] = await db.batch<{
     revision: string;
     approvedRelease: "review" | "deploy" | null;
+    complexity: TaskComplexity | null;
   }>([
     // Resolve eligibility for this one task independently of the outer UPDATE.
     // Nesting the approval and dependency checks under the write exceeds D1's
@@ -287,11 +289,12 @@ export const claimTaskRunWithApproval = async (
     incrementTaskVersion(db, "changes() = 1").bind(account),
     db
       .prepare(
-        `SELECT r.claim_revision AS revision,
-           (SELECT release_mode FROM task_approvals WHERE task_id = r.task_id) AS approvedRelease
-          FROM task_runs r JOIN items i
-         ON i.account_id = r.account_id AND i.id = r.task_id
+        `SELECT r.claim_revision AS revision, a.release_mode AS approvedRelease,
+         json_extract(d.implementation, '$.complexity') AS complexity
+       FROM task_runs r JOIN items i ON i.account_id = r.account_id AND i.id = r.task_id
        JOIN tasks t ON t.account_id = r.account_id AND t.item_id = r.task_id
+       LEFT JOIN task_approvals a ON a.task_id = r.task_id AND a.actor_id = r.account_id
+       LEFT JOIN decisions d ON d.id = a.decision_id
        WHERE r.account_id = ?1 AND r.task_id = ?2 AND r.id = ?3
          AND t.project_id = ?5
          AND ${runnerProject("?5", "?6 IS NULL OR (authorized.repository_url = ?6 AND authorized.base_branch = ?7)")}
@@ -338,9 +341,10 @@ export const claimTaskRunWithApproval = async (
   const receipt = run!.results[0];
   return {
     revision: receipt?.revision ?? null,
-    ...(receipt?.approvedRelease
-      ? { approvedRelease: receipt.approvedRelease }
-      : {}),
+    ...(receipt?.approvedRelease && {
+      approvedRelease: receipt.approvedRelease,
+    }),
+    ...(receipt?.complexity && { complexity: receipt.complexity }),
   };
 };
 

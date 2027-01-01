@@ -165,6 +165,7 @@ function draftResult(
       ...(productionChange && { productionChange }),
       requirementIndices,
       title: "Include project files",
+      complexity: "complex",
       scope: "Offer a switch to include directly linked files.",
       exclusions: "Keep saved searches unchanged.",
       checks: [
@@ -236,6 +237,7 @@ it("approves exactly the offered task and prerequisites once across concurrent t
   const g = (await f.snapshot({ ...f.create, taskIds: [prerequisite] }))
     .goals[0]!;
   const { offer, approve } = await proposeImplementation(f, g, [prerequisite]);
+  expect(offer.implementation?.complexity).toBe("complex");
   expect(offer.implementation?.prerequisites).toMatchObject([
     { id: prerequisite, title: "List files" },
   ]);
@@ -257,7 +259,12 @@ it("approves exactly the offered task and prerequisites once across concurrent t
     goals: [g],
   });
   const [first, second] = await Promise.all([
-    f.snapshot({ ...approve, title: "Overridden", releaseMode: "deploy" }),
+    f.snapshot({
+      ...approve,
+      title: "Overridden",
+      releaseMode: "deploy",
+      complexity: "routine",
+    }),
     f.snapshot({ ...approve, requestId: id() }),
   ]);
   const decision = first.decisions[0]!;
@@ -330,6 +337,7 @@ it("approves exactly the offered task and prerequisites once across concurrent t
   );
   expect(receipt).toMatchObject({
     approvedRelease: "review",
+    complexity: "complex",
     revision: expect.any(String),
   });
   expect(
@@ -702,9 +710,20 @@ it("surfaces a sanitized claim blocker, keeps other work moving and clears it on
     });
     expect(JSON.stringify(logs.mock.calls)).not.toContain("private SQL");
     sqlite.run("UPDATE task_claim_failures SET retry_at = 0");
+    const runId = id();
+    const receipt = await queue.claimRun(
+      task.id,
+      task.revision!,
+      runId,
+      "assignment",
+    );
+    expect(receipt).toMatchObject({
+      approvedRelease: "review",
+      complexity: "complex",
+    });
     expect(
-      await queue.claimRun(task.id, task.revision!, id(), "assignment"),
-    ).toMatchObject({ approvedRelease: "review" });
+      await queue.claimRun(task.id, task.revision!, runId, "assignment"),
+    ).toEqual(receipt);
     expect(await failure()).toBeUndefined();
     expect(sqlite.query("SELECT * FROM task_claim_failures").all()).toEqual([]);
   } finally {
@@ -1233,6 +1252,11 @@ it("binds an implementation request to its planning turn and its exact result", 
   expect(await submit({ implementation, proposal })).toBe(400);
   expect(
     await submit({
+      implementation: { ...implementation, complexity: "ultra" },
+    }),
+  ).toBe(400);
+  expect(
+    await submit({
       implementation: { ...implementation, requirementIndices: [0, 0] },
     }),
   ).toBe(400);
@@ -1268,6 +1292,7 @@ it("binds an implementation request to its planning turn and its exact result", 
   expect(data.tasks).toEqual([]);
   expect(data.decisions).toHaveLength(1);
   const offer = data.decisions[0]!;
+  expect(offer.implementation?.complexity).toBeUndefined();
   expect(offer).toMatchObject({
     id: turn.requestId,
     commit,
@@ -1775,6 +1800,7 @@ it("offers one automatic task against the exact inputs and waits for owner appro
   const result = automaticDraft(turn);
   const draft = {
     ...result.implementation,
+    complexity: "exceptional",
     prerequisiteIds: [prerequisite.id],
     requirementIndices: [1],
   };
@@ -1789,6 +1815,9 @@ it("offers one automatic task against the exact inputs and waits for owner appro
     expect(await save({ implementation: { ...draft, ...invalid } })).toBe(409);
   expect(await Promise.all([save({}), save({})])).toEqual([204, 204]);
   expect(
+    await save({ implementation: { ...draft, complexity: "routine" } }),
+  ).toBe(409);
+  expect(
     await save({ implementation: { ...draft, releaseMode: "review" } }),
   ).toBe(409);
   expect((await f.finish(turn)).status).toBe(409);
@@ -1800,6 +1829,7 @@ it("offers one automatic task against the exact inputs and waits for owner appro
   const offer = offers[0]!;
   expect(offer).toMatchObject({ id: turn.requestId, commit, goalId: g.id });
   expect(offer.implementation).toMatchObject({
+    complexity: "exceptional",
     goalRevision: g.revision,
     repositoryUrl: f.project.repositoryUrl,
     baseBranch: f.project.baseBranch,

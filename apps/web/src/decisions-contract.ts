@@ -9,6 +9,7 @@ import {
 import { Project } from "./task-projects-contract.ts";
 import {
   DeliveryAttempt,
+  TaskComplexity,
   TaskReleaseMode,
   TaskRun,
 } from "./task-run-contract.ts";
@@ -210,6 +211,8 @@ export const StoredProposal = Schema.Struct({
 
 const work = {
   title: TaskTitle,
+  // Older runners and saved proposals can omit the estimate.
+  complexity: Schema.optionalKey(TaskComplexity),
   scope: text(8000),
   productionChange: Schema.optionalKey(text(500)),
   exclusions: text(2000),
@@ -242,6 +245,7 @@ export const ImplementationDraft = Schema.Struct({
 export type ImplementationDraft = typeof ImplementationDraft.Type;
 const modelDraft = {
   ...ImplementationDraft.fields,
+  complexity: TaskComplexity,
   productionChange: Schema.NullOr(text(500)),
 };
 const runnerDraft = {

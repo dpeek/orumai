@@ -124,6 +124,12 @@ export const TaskRun = Schema.Struct({
 export type TaskRun = typeof TaskRun.Type;
 
 export const taskRunClaimSources = ["ready-tag", "assignment"] as const;
+export const TaskComplexity = Schema.Literals([
+  "routine",
+  "complex",
+  "exceptional",
+]);
+export type TaskComplexity = typeof TaskComplexity.Type;
 // A runner must explicitly support the approval protocol. Older runners
 // infer their release mode from the checkout and cannot enforce this limit.
 export const TaskReleaseMode = Schema.Literals(["review", "deploy"]);
@@ -145,6 +151,7 @@ export const TaskRunClaim = Schema.Struct({
 export const TaskRunClaimReceipt = Schema.Struct({
   revision: Schema.NullOr(ItemId),
   approvedRelease: Schema.optionalKey(TaskReleaseMode),
+  complexity: Schema.optionalKey(TaskComplexity),
 });
 export const TaskApprovalCheck = Schema.Struct({
   taskId: ItemId,

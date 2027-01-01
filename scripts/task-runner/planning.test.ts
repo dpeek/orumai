@@ -17,6 +17,7 @@ import {
 import { requirementChecks } from "../../apps/web/src/requirement-checks.ts";
 import { taskRunnerEventsPath } from "../../apps/web/src/workspace-change-contract.ts";
 import type { openAppServer } from "./codex-server.ts";
+import { planningProfile, type ModelProfile } from "./model-policy.ts";
 import { automaticPlanningWorker, planningWorker } from "./planning.ts";
 import { watchTaskQueue } from "./watch-queue.ts";
 
@@ -208,6 +209,8 @@ async function fixture(scripts?: Record<string, string>) {
   });
   const threads: object[] = [];
   const turns: object[] = [];
+  const profiles: (ModelProfile | undefined)[] = [];
+  const requestIds: (string | undefined)[] = [];
   const tools: object[] = [];
   const replies: unknown[] = [];
   const beforeReply = vi.fn();
@@ -216,7 +219,13 @@ async function fixture(scripts?: Record<string, string>) {
     .fn<(params: object) => Promise<unknown>>()
     .mockResolvedValue(usage);
   const close = vi.fn(async () => {});
-  const open: typeof openAppServer = (_directory, _signal, receive) => ({
+  const open: typeof openAppServer = (
+    _directory,
+    _signal,
+    receive,
+    profile,
+    requestId,
+  ) => ({
     drained: new Promise<never>(() => {}),
     close,
     send() {},
@@ -228,6 +237,8 @@ async function fixture(scripts?: Record<string, string>) {
         return { config: { mcp_servers: { inherited: {} } } } as T;
       if (method === "thread/start") threads.push(params);
       if (method === "turn/start") {
+        profiles.push(profile);
+        requestIds.push(requestId);
         turns.push(params);
         for (const { tool, args } of [
           ...[
@@ -306,6 +317,8 @@ async function fixture(scripts?: Record<string, string>) {
     statuses,
     threads,
     turns,
+    profiles,
+    requestIds,
     tools,
     replies,
     beforeReply,
@@ -431,6 +444,11 @@ it("plans once per request with an isolated published revision and retries only 
   expect(await readdir(f.root)).toEqual([]);
   expect(f.close).toHaveBeenCalledTimes(2);
   expect(f.readUsage).not.toHaveBeenCalled();
+  expect(f.profiles).toEqual([
+    planningProfile("architecture"),
+    planningProfile("planning"),
+  ]);
+  expect(f.requestIds).toEqual([first.requestId, second.requestId]);
 }, 15_000);
 
 it("compares saved inspections to the actual published revision in manual planning", async () => {
@@ -569,6 +587,8 @@ it("investigates delivery evidence read-only and keeps review metadata out of pr
   });
   const turn = f.turns[0] as { input: [{ text: string }] };
   expect(JSON.parse(turn.input[0].text).subjects).toEqual(f.subjects);
+  expect(f.profiles).toEqual([planningProfile("review")]);
+  expect(f.requestIds).toEqual([goal.id]);
   expect(f.harness).not.toHaveBeenCalled();
   expect(f.tools[0]).toMatchObject({
     result: { success: true, contentItems: [{ text: "1: Published." }] },
@@ -949,6 +969,7 @@ it("discards an automatic result when the published base changes during the turn
 });
 
 const implementation = {
+  complexity: "routine",
   productionChange: null,
   title: "Include direct files",
   rationale: "Support the approved search scope.",
@@ -959,6 +980,88 @@ const implementation = {
   prerequisiteIds: [],
   sources: ["README.md"],
 };
+
+it("escalates discovery and unresolved failures without overthinking routine planning", async () => {
+  await using f = await fixture();
+  const taskId = crypto.randomUUID();
+  const task = { id: taskId, title: "Deliver search", status: "not-started" };
+  const attempt = {
+    attempt: "implementation",
+    runId: crypto.randomUUID(),
+    startedAt: 1,
+    finishedAt: 2,
+    outcome: "failed",
+  } as const;
+  const prior = {
+    ...proposal,
+    id: crypto.randomUUID(),
+    projectId: project.id,
+    goalId: goal.id,
+    createdAt: 1,
+    updatedAt: 2,
+    revision: crypto.randomUUID(),
+    status: "answered",
+    deferredUntil: null,
+    events: [],
+    commit: f.commit,
+    approvedTaskId: taskId,
+    deliveryAttempts: [attempt],
+  } as const;
+  const manual = { ...claim(), implementation: true };
+  for (const request of [
+    { ...manual, goal: { ...goal, brief: "" } },
+    { ...manual, goal: { ...goal, title: "Design the storage architecture" } },
+    { ...manual, goal: { ...goal, brief: "Review the code for consistency." } },
+    { ...manual, goal: { ...goal, brief: "List architecture documents." } },
+    { ...manual, tasks: [task], decisions: [prior] },
+    { ...manual, tasks: [{ ...task, status: "canceled" }], decisions: [prior] },
+  ]) {
+    f.queue.push(request);
+    f.replies.push({ ...quiet, proposal });
+    await (await f.worker.start())!.done;
+  }
+  expect(f.profiles).toEqual([
+    planningProfile("architecture"),
+    planningProfile("architecture"),
+    planningProfile("review"),
+    planningProfile("planning"),
+    planningProfile("diagnostic"),
+    planningProfile("planning"),
+  ]);
+});
+
+it("reserves automatic diagnostics for blockers that need investigation", async () => {
+  await using f = await fixture();
+  f.goals[0] = { ...goal, brief: "" };
+  await f.planIdle(quiet);
+  const taskId = crypto.randomUUID();
+  f.goals[0] = { ...goal, taskIds: [taskId] };
+  const title = "Search";
+  f.subjects[0] = {
+    goalId: goal.id,
+    taskId,
+    review: { kind: "blocker", taskId, title, detail: "Task blocked." },
+  };
+  for (const hold of ["approval", "prerequisites", null] as const) {
+    f.tasks[0] = {
+      id: taskId,
+      title,
+      description: "",
+      revision: crypto.randomUUID(),
+      status: "not-started",
+      hold,
+      latestRun: null,
+      prerequisites: [],
+    };
+    await f.planIdle(quiet);
+  }
+  expect(f.profiles).toEqual([
+    planningProfile("architecture"),
+    planningProfile("planning"),
+    planningProfile("planning"),
+    planningProfile("diagnostic"),
+  ]);
+});
 
 it("asks for a real choice when planning next steps, even without a release script", async () => {
   await using f = await fixture();
@@ -1020,6 +1123,7 @@ it("can propose a task while inspecting a delivery in one idle turn", async () =
   const draft = {
     ...subject,
     ...implementation,
+    complexity: "complex",
     requirementIndices: [0],
     prerequisiteIds: [prerequisite],
     productionChange: "Remove obsolete search index.",
@@ -1036,6 +1140,7 @@ it("can propose a task while inspecting a delivery in one idle turn", async () =
     inspections: [inspection],
   });
   expect(f.turns).toHaveLength(1);
+  expect(f.profiles).toEqual([planningProfile("review")]);
   expect(f.results).toEqual([]);
   expect(await readdir(f.root)).toEqual([]);
 });
@@ -1057,6 +1162,8 @@ it("only drafts against an eligible goal and validated project inputs when idle"
   });
   const failed = { action: "failed" };
   for (const invalid of [
+    { complexity: undefined },
+    { complexity: "ultra" },
     { goalId: crypto.randomUUID() },
     { releaseMode: "deploy" },
     { requirementIndices: [1] },
@@ -1137,6 +1244,7 @@ for (const releaseMode of ["review", "deploy"]) {
     };
     const draft = {
       ...implementation,
+      complexity: releaseMode === "deploy" ? "exceptional" : "routine",
       productionChange:
         releaseMode === "deploy" ? "Remove the retired column." : null,
       prerequisiteIds: [task.id],
@@ -1182,6 +1290,7 @@ for (const releaseMode of ["review", "deploy"]) {
       },
     });
     expect(JSON.stringify(f.turns[0])).not.toContain("releaseMode");
+    expect(f.profiles).toEqual([planningProfile("planning")]);
     expect(await readdir(f.root)).toEqual([]);
   });
 }

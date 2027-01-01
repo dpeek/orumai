@@ -1,3 +1,9 @@
+import { turnMetrics, type UsageNotification } from "./model-metrics.ts";
+import {
+  chatProfile,
+  modelConfigArgs,
+  type ModelProfile,
+} from "./model-policy.ts";
 import { commandEnv } from "./workflow.ts";
 
 type Message = {
@@ -7,6 +13,7 @@ type Message = {
   error?: unknown;
   params?: {
     threadId?: string;
+    tokenUsage?: UsageNotification;
     tool?: string;
     arguments?: unknown;
     itemId?: string;
@@ -16,18 +23,17 @@ type Message = {
   };
 };
 
-const profile = "orumai-chat";
+const permissions = "orumai-chat";
 const args = [
   "codex",
   "app-server",
   "--listen",
   "stdio://",
   ...[
-    'model="gpt-6.2-sol"',
     'approval_policy="never"',
-    `default_permissions="${profile}"`,
-    `permissions.${profile}.filesystem={":minimal"="read"}`,
-    `permissions.${profile}.network.enabled=false`,
+    `default_permissions="${permissions}"`,
+    `permissions.${permissions}.filesystem={":minimal"="read"}`,
+    `permissions.${permissions}.network.enabled=false`,
     'shell_environment_policy.inherit="none"',
     "mcp_servers={}",
     "project_doc_max_bytes=0",
@@ -50,18 +56,24 @@ export function openAppServer(
     message: Message,
     send: (message: object) => void,
   ) => Promise<void>,
+  profile: ModelProfile = chatProfile,
+  requestId?: string,
 ) {
-  const child = Bun.spawn(args, {
-    cwd,
-    env: {
-      ...commandEnv,
-      CODEX_HOME: process.env.CODEX_HOME,
-      CODEX_API_KEY: process.env.CODEX_API_KEY,
+  let metrics: ReturnType<typeof turnMetrics> | undefined;
+  const child = Bun.spawn(
+    [...args, "-c", `model="${profile.model}"`, ...modelConfigArgs(profile)],
+    {
+      cwd,
+      env: {
+        ...commandEnv,
+        CODEX_HOME: process.env.CODEX_HOME,
+        CODEX_API_KEY: process.env.CODEX_API_KEY,
+      },
+      stdin: "pipe",
+      stdout: "pipe",
+      stderr: "ignore",
     },
-    stdin: "pipe",
-    stdout: "pipe",
-    stderr: "ignore",
-  });
+  );
   let closing: Promise<unknown> | undefined;
   const close = () =>
     (closing ??= (async () => {
@@ -106,6 +118,17 @@ export function openAppServer(
     const response = Promise.withResolvers<unknown>();
     pending.set(key, { method, response });
     try {
+      // Resuming or forking an older chat may restore its saved settings.
+      // Select all three explicitly on the new turn as well as at startup.
+      if (
+        method === "turn/start" &&
+        "threadId" in params &&
+        typeof params.threadId === "string"
+      ) {
+        const { model, effort, serviceTier } = profile;
+        metrics = turnMetrics(profile, params.threadId, requestId);
+        params = { ...params, model, effort, serviceTier };
+      }
       send({ method, id: key, params });
       return (await response.promise) as Result;
     } finally {
@@ -123,8 +146,10 @@ export function openAppServer(
         buffer = buffer.slice(lineEnd + 1);
         if (!line.trim()) continue;
         const message = JSON.parse(line) as Message;
-        if (message.method) await onMessage(message, send);
-        else if (typeof message.id === "number") {
+        if (message.method) {
+          metrics?.observe(message.method, message.params);
+          await onMessage(message, send);
+        } else if (typeof message.id === "number") {
           const request = pending.get(message.id);
           if (message.error)
             request?.response.reject(
@@ -147,6 +172,10 @@ export function openAppServer(
     async close() {
       signal.removeEventListener("abort", abort);
       await Promise.all([close(), drained]);
+      if (metrics) {
+        console.log(JSON.stringify(metrics.result()));
+        metrics = undefined;
+      }
     },
   };
 }
@@ -160,5 +189,5 @@ export async function initializeCodex(
     capabilities: { experimentalApi: true },
   });
   app.send({ method: "initialized" });
-  return { cwd, approvalPolicy: "never", permissions: profile };
+  return { cwd, approvalPolicy: "never", permissions };
 }

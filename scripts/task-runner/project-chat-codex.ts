@@ -19,6 +19,7 @@ import {
   sessionTools,
   type ChatRunner,
 } from "./project-chat-session.ts";
+import { chatProfile, planningProfile, requestedWork } from "./model-policy.ts";
 import { initializeCodex, openAppServer } from "./codex-server.ts";
 
 type Activity = typeof ProjectChatActivity.Type;
@@ -125,6 +126,7 @@ export async function runProjectChatCodex(
   };
   const toolSignal = AbortSignal.any([signal, stop]);
   await using session = openSession(workspace, workspace.runner, toolSignal);
+  const kind = requestedWork(turn.body);
   const app = openServer(
     directory,
     signal,
@@ -217,6 +219,7 @@ export async function runProjectChatCodex(
       if (method === "turn/completed" && params.turn)
         completion.resolve(params.turn);
     },
+    kind ? planningProfile(kind) : chatProfile,
   );
 
   const interrupted = Promise.withResolvers<null>();

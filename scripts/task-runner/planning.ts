@@ -24,6 +24,11 @@ import {
 } from "../../apps/web/src/decisions-contract.ts";
 import { requirementChecks } from "../../apps/web/src/requirement-checks.ts";
 import { initializeCodex, openAppServer } from "./codex-server.ts";
+import {
+  planningProfile,
+  requestedWork,
+  type ModelProfile,
+} from "./model-policy.ts";
 import { planningCapacity } from "./planning-capacity.ts";
 import {
   fetchProjectBase,
@@ -48,6 +53,7 @@ const nextSteps = [
   "Use proposal only when an unresolved owner choice would change the next action. Explain why now, the evidence and the trade-offs. Offer 2 to 5 distinct actionable options and recommend one by its zero-based index. Never ask the owner to approve a release.",
   "Use noTask for a satisfied goal (satisfied) or when progress requires access or an external prerequisite (blocked). Summarize the evidence and, when relevant, the exact action or new fact needed to proceed. Never invent a question, repeat a blocked experiment in the same environment, duplicate existing work, or create a task just to verify a report or collect more proof.",
   "For an implementation, explain the concrete change and why it matters. Give a short title, rationale, sources, scope, exclusions and acceptance checks that test the result. Use prerequisiteIds only for unfinished tasks in the supplied task list that must finish first. Use an empty list if none. The owner reviews the task verbatim. Keep discussion and private data out of the title, scope, exclusions and checks. Never include release or queue instructions.",
+  "Set complexity only on an implementation. Estimate the proposed change itself, independent of the size of the overall goal. Default to routine for a bounded change with a clear approach. Use complex for coupled changes, difficult diagnosis, migrations or consequential design choices. Reserve exceptional for unusually hard problems with several interacting unknowns that cannot be split into smaller useful tasks.",
   "Set requirementIndices to the unique zero-based positions in goal.requirements that this task directly implements and checks. Use [] for enabling work that closes no requirement. Exclude requirements merely discussed, preserved or left to a later task.",
   "If a change needs separate owner approval for production, scope this task to staging it outside automatic deployment. Set productionChange to a concise description of the exact deferred operation and its impact. The owner will see that decision after delivery. Otherwise set productionChange to null. Never rely on exclusions alone to hold a production change.",
 ].join("\n\n");
@@ -62,6 +68,75 @@ const Reply = Schema.Struct({
 class UnknownReleaseMode extends Error {}
 
 type PublishedRevision = Awaited<ReturnType<typeof fetchProjectBase>>;
+
+// Choose from the work in this turn. A reference to an older failure or
+// architecture discussion in the project history shouldn't escalate new work.
+function initialWork(goal: PlanningClaim["goal"]) {
+  if (goal.taskIds.length) return;
+  const explicit = requestedWork(goal.title) ?? requestedWork(goal.brief);
+  if (explicit) return explicit;
+  if (!goal.brief.trim() && !goal.requirements.length) return "architecture";
+}
+
+function requestedProfile(
+  claim: PlanningClaim,
+  subject: PlanningClaim["decisions"][number] | undefined,
+) {
+  if (subject?.productionReview) return planningProfile("review");
+  if (subject) {
+    const complexity = subject.implementation?.complexity;
+    return planningProfile(
+      complexity === "complex" || complexity === "exceptional"
+        ? "architecture"
+        : "planning",
+    );
+  }
+  if (!claim.decisions.length) {
+    const kind = initialWork(claim.goal);
+    if (kind) return planningProfile(kind);
+  }
+  if (!claim.implementation) return planningProfile("architecture");
+  const failedWork = claim.decisions.some((decision) => {
+    const latest = decision.deliveryAttempts?.at(-1);
+    return (
+      (latest?.outcome === "failed" ||
+        latest?.outcome === "release-unconfirmed") &&
+      claim.tasks.some(
+        (task) =>
+          task.id === decision.approvedTaskId &&
+          task.status !== "completed" &&
+          task.status !== "canceled",
+      )
+    );
+  });
+  return planningProfile(failedWork ? "diagnostic" : "planning");
+}
+
+function automaticProfile({
+  subjects,
+  goals,
+  directions,
+  tasks,
+}: Omit<AutomaticPlanningClaim, "requestId" | "leaseId">) {
+  if (subjects.some(({ review }) => review?.kind === "evidence"))
+    return planningProfile("review");
+  if (
+    subjects.some(
+      ({ review, taskId }) =>
+        review?.kind === "blocker" &&
+        !tasks.find((task) => task.id === taskId)?.hold,
+    )
+  )
+    return planningProfile("diagnostic");
+  for (const { goalId, review } of subjects) {
+    if (review || directions.some((direction) => direction.goalId === goalId))
+      continue;
+    const goal = goals.find((g) => g.id === goalId);
+    const kind = goal && initialWork(goal);
+    if (kind) return planningProfile(kind);
+  }
+  return planningProfile("planning");
+}
 
 // Questions and notes are useful even before a project has a release script.
 // Resolve the release target only for a draft, from the exact inspected commit.
@@ -197,6 +272,8 @@ async function plan(
   ).schema;
 
   const result = await askPlanner(directory, signal, openServer, {
+    profile: requestedProfile(claim, subject),
+    requestId: claim.requestId,
     checkout,
     revision,
     prompt: [
@@ -255,6 +332,8 @@ async function askPlanner(
   signal: AbortSignal,
   openServer: typeof openAppServer,
   {
+    profile,
+    requestId,
     checkout,
     revision,
     prompt,
@@ -262,6 +341,8 @@ async function askPlanner(
     snapshot,
     readLines,
   }: {
+    profile: ModelProfile;
+    requestId: string;
     checkout: string;
     revision: PublishedRevision;
     prompt: string;
@@ -335,6 +416,8 @@ async function askPlanner(
       if (method === "turn/completed" && params.turn)
         completed.resolve(params.turn.status);
     },
+    profile,
+    requestId,
   );
   try {
     const settings = await initializeCodex(app, directory);
@@ -669,6 +752,8 @@ export function automaticPlanningWorker(
             : [];
         work.throwIfAborted();
         const raw = await askPlanner(directory, work, openServer, {
+          profile: automaticProfile(snapshot),
+          requestId,
           checkout,
           revision,
           prompt: readLines ? inspectionPrompt : prompt,

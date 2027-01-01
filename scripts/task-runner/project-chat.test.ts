@@ -613,6 +613,7 @@ it("upgrades a writable chat once, retains its history and passes the preview on
     _,
     __,
     receive,
+    profile,
   ) => ({
     drained: new Promise<never>(() => {}),
     close: async () => {},
@@ -635,6 +636,11 @@ it("upgrades a writable chat once, retains its history and passes the preview on
           params as { dynamicTools: { name: string }[] }
         ).dynamicTools.map((tool) => tool.name);
       if (method === "turn/start") {
+        expect(profile).toEqual(
+          prompts.length === 0
+            ? { kind: "chat", model: "gpt-6.2-sol", effort: "medium", serviceTier: "ultrafast" }
+            : { kind: "review", model: "gpt-6.3-astra", effort: "high", serviceTier: "priority" },
+        );
         prompts.push(JSON.stringify(params));
         await receive(
           {
@@ -667,7 +673,7 @@ it("upgrades a writable chat once, retains its history and passes the preview on
         {
           sequence,
           previousSequence: sequence - 1,
-          body: "Check the page",
+          body: sequence === 2 ? "Check the page" : "Please review the diff",
           imageUrls: [],
         },
         { signal: f.signal, stop: f.signal, progress() {}, async upload() {} },
