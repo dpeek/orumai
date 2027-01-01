@@ -349,7 +349,7 @@ const emptyList = (model: Model, data: Data, h: H) => {
           : active.some((goal) => goal.planningNote)
             ? "Oru left a planning note in Plan. No task was queued."
             : goals.size
-              ? "Open a goal to ask Oru for a proposal."
+              ? "Oru’s task proposals and questions will appear here."
               : "Add or reactivate a goal in Plan.",
       action: button(h, {
         size: "sm",
@@ -413,7 +413,7 @@ const list = (model: Model, data: Data, h: H) => {
             ({ projectId }) =>
               !model.projectIds.length || model.projectIds.includes(projectId),
           )
-          .map(({ projectId, enabled }) =>
+          .flatMap(({ projectId, enabled }) => [
             button(h, {
               variant: "outline",
               size: "sm",
@@ -431,7 +431,13 @@ const list = (model: Model, data: Data, h: H) => {
               .children(
                 `${enabled ? "Pause" : "Enable"} automatic planning for ${names.get(projectId)}`,
               ),
-          ),
+            !enabled &&
+              h.span
+                .class("decision-muted")
+                .children(
+                  "When work runs out, Oru can use one read-only turn per UTC day to suggest a task, ask a question or leave a note in Plan. Tasks need your approval.",
+                ),
+          ]),
       tab === "history" &&
         data.projects.length > 0 &&
         h.input
@@ -742,9 +748,7 @@ const planning = (job: PlanningJob | undefined, pending: boolean, h: H) =>
               ? "Waiting for the runner…"
               : job.decisionId
                 ? "Oru is writing a reply…"
-                : job.implementation
-                  ? "Oru is looking for a useful next task…"
-                  : "Oru is reviewing the project…",
+                : "Oru is planning next steps…",
           );
 
 const projectLink = (data: Data, id: string, h: H) =>
@@ -752,32 +756,44 @@ const projectLink = (data: Data, id: string, h: H) =>
     .attr("href", taskProjectPath(id))
     .children(data.projects.find((p) => p.id === id)?.name ?? "Project");
 
-const proposalButton = (
+const planButton = (
   model: Model,
   data: Data,
   goal: Goal,
   job: PlanningJob | undefined,
   h: H,
 ) => {
-  const open = data.decisions.find(
+  const pending = data.decisions.filter(
     (d) =>
       d.goalId === goal.id &&
-      d.implementation &&
       !d.approvedTaskId &&
-      effectiveStatus(d, model.now) === "open" &&
-      !approvalIssue(data, d),
+      effectiveStatus(d, model.now) === "open",
   );
+  // Oru's questions carry the inspected commit. A manually added question
+  // or one from before the goal changed shouldn't hide the planning action.
+  const open =
+    pending.find((d) => d.implementation && !approvalIssue(data, d)) ??
+    pending.find(
+      (d) =>
+        !d.implementation &&
+        (d.productionReview || (d.commit && d.createdAt >= goal.updatedAt)),
+    );
   return button(h, {
     size: "sm",
     props: {
       disabled:
         model.pending ||
         !!model.note.trim() ||
-        !!proposalLimit(goal) ||
-        (!open && !!job),
+        (!open && (!!job || !!proposalLimit(goal))),
     },
-    onPress: open ? Message.OpenDecision({ id: open.id }) : Message.Implement(),
-  }).children(open ? "Review task proposal" : "Ask Oru for a task proposal");
+    onPress: open ? Message.OpenDecision({ id: open.id }) : Message.Plan(),
+  }).children(
+    open
+      ? open.implementation
+        ? "Review task proposal"
+        : "Review question"
+      : "Plan next steps",
+  );
 };
 
 const backlogReview = (model: Model, data: Data, goal: Goal, h: H) => {
@@ -899,7 +915,7 @@ const planningNote = (goal: Goal, h: H) => {
           .children(
             "Reviewed ",
             h.code.children(note.commit.slice(0, 8)),
-            ". Automatic planning for this goal is paused. Edit the goal or ask Oru to review it again.",
+            ". Automatic planning for this goal is paused. Edit the goal or choose Plan next steps to review it again.",
           ),
       ],
     },
@@ -951,13 +967,7 @@ const goalDetail = (model: Model, data: Data, goal: Goal, h: H) => {
     !job && planningNote(goal, h),
     active &&
       h.div.class("decision-actions").children(
-        proposalButton(model, data, goal, job, h),
-        button(h, {
-          size: "sm",
-          variant: "outline",
-          props: { disabled: pending || !!job },
-          onPress: Message.Plan(),
-        }).children("Ask Oru to propose a decision"),
+        planButton(model, data, goal, job, h),
         button(h, {
           variant: "outline",
           size: "sm",
@@ -1144,7 +1154,7 @@ const choices = (model: Model, decision: Decision, h: H) => {
           key: "draft-task",
           props: {
             controlId: "decision-draft-task",
-            label: "Have Oru draft a task for my review",
+            label: "Have Oru plan next steps",
             checked: draftTaskAfterAnswer(model),
             disabled: pending,
             trailing: false,
@@ -1177,7 +1187,7 @@ const choices = (model: Model, decision: Decision, h: H) => {
           writingNote
             ? "Send or discard your message before deciding."
             : draftTaskAfterAnswer(model)
-              ? "Oru uses one read-only turn to propose a task or explain why it stopped. A task starts only after approval."
+              ? "Oru uses one read-only turn to suggest a task or ask a question. If there’s no useful next step, check Plan for a note. Tasks need your approval."
               : "Saving direction records your choice. No tasks start.",
         ),
     );
@@ -1331,7 +1341,7 @@ const approval = (
         ),
     h.div.class("decision-actions").children(
       issue
-        ? proposalButton(model, data, goal, goalJob, h)
+        ? planButton(model, data, goal, goalJob, h)
         : button(h, {
             size: "sm",
             props: { disabled: model.pending || !!model.note.trim() },
@@ -1448,7 +1458,7 @@ const decisionDetail = (
             status === "deferred" &&
               decision.deferredUntil !== null &&
               timestamp(decision.deferredUntil, model.now, h),
-            answered && proposalButton(model, data, goal, goalJob, h),
+            answered && planButton(model, data, goal, goalJob, h),
             active &&
               button(h, {
                 size: "sm",

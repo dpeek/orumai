@@ -6,6 +6,7 @@ import {
   planningLeaseMs,
   type AutomaticPlanningClaim,
   type AutomaticPlanningRequest,
+  type Implementation,
   type Proposal,
 } from "../decisions-contract.ts";
 import {
@@ -19,6 +20,7 @@ import {
   outstandingAutomaticDecision,
   ownsPlanningProject,
 } from "./decisions-store.ts";
+import { taskProposal } from "./planning-jobs.ts";
 import {
   inspectionTargets,
   recordInspections,
@@ -42,7 +44,7 @@ const busyProject = `active_or_ready AS MATERIALIZED (
     ON t.workspace_id = r.workspace_id AND t.item_id = r.task_id
   WHERE r.workspace_id = (${initialWorkspace}) AND t.project_id = ?2 AND r.expires_at > ?4
   UNION ALL
-  SELECT 1 FROM planning_jobs j WHERE j.project_id = ?2 AND j.implementation = 1
+  SELECT 1 FROM planning_jobs j WHERE j.project_id = ?2 AND j.decision_id IS NULL
     AND (j.status = 'queued' OR (j.status = 'active' AND j.lease_until > ?4))
   LIMIT 1
 )`;
@@ -187,9 +189,10 @@ export async function startAutomaticPlanning(
         directions: evidence.directions,
         tasks: evidence.tasks,
         ...(targets.length ? { inspectionTargets: targets } : {}),
-        subjects: subjects.map(({ goalId, taskId, review }) => ({
+        subjects: subjects.map(({ goalId, taskId, review, canDraft }) => ({
           goalId,
           taskId,
+          ...(canDraft && { canDraft }),
           ...(review ? { review } : {}),
         })),
       }
@@ -259,7 +262,7 @@ export async function finishAutomaticPlanning(
     return false;
   const inspections = recordInspections(turn.inspections, input, evidence);
   if (inspections === false) return false;
-  const draft = input.proposal;
+  const draft = input.proposal ?? input.implementation ?? input.noTask;
   const subject =
     draft &&
     (turn.outcome === "completed"
@@ -269,12 +272,40 @@ export async function finishAutomaticPlanning(
       : await eligibleSubjects(db, turn.projectId, evidence, turn.commit)
     ).find((s) => s.goalId === draft.goalId && s.taskId === draft.taskId);
   if (draft && !subject) return false;
+  const goal = evidence.goals.find((g) => g.id === subject?.goalId);
   let proposal: Proposal | null = null;
-  if (draft && subject) {
-    const goal = evidence.goals.find((g) => g.id === subject.goalId)!;
+  let implementation: Implementation | undefined;
+  let note: string | undefined;
+  if (input.implementation && subject && goal) {
+    if (!subject.canDraft || !evidence.directionVersions) return false;
+    const { goalId, taskId, ...work } = input.implementation;
+    if (taskId !== null) return false;
+    const offer = taskProposal(
+      work,
+      {
+        directions: evidence.directionVersions
+          .filter((d) => d.goalId === goalId)
+          .map(({ id, revision }) => ({ id, revision })),
+        tasks: evidence.tasks
+          .filter((t) => t.status !== "canceled" && t.status !== "completed")
+          .map(({ id, title, revision }) => ({ id, title, revision })),
+        reviewedRequirements: goal.requirementVersions,
+      },
+      {
+        goalRevision: goal.revision,
+        repositoryUrl: turn.repositoryUrl,
+        baseBranch: turn.baseBranch,
+      },
+    );
+    if (!offer) return false;
+    ({ proposal, implementation } = offer);
+  } else if (input.noTask && subject && goal) {
+    const { reason, summary } = input.noTask;
+    note = JSON.stringify({ noTask: { reason, summary, commit: turn.commit } });
+  } else if (input.proposal && subject && goal) {
     const task = evidence.tasks.find((t) => t.id === subject.taskId);
     const direction = evidence.directions.find((d) => d.goalId === goal.id);
-    const { question, rationale, options, recommended } = draft;
+    const { question, rationale, options, recommended } = input.proposal;
     proposal = {
       question,
       rationale,
@@ -331,7 +362,21 @@ export async function finishAutomaticPlanning(
       insertDecision(db, requestId, proposal, now, {
         goalId: subject.goalId,
         commit: turn.commit,
+        ...(implementation && { implementation }),
       }),
+    );
+  // Reuse the same revision-scoped Plan note as a manual check. This row
+  // is already complete, so it cannot claim a second turn or start work.
+  if (note && goal)
+    writes.push(
+      db
+        .prepare(
+          `INSERT INTO planning_jobs (request_id, project_id, goal_id, created_at, status,
+           repository_url, base_branch, goal_revision, implementation, proposal_context)
+         SELECT request_id, project_id, ?2, ?3, 'completed', repository_url, base_branch, ?4, 1, ?5
+         FROM automatic_planning_turns WHERE request_id = ?1 AND changes() = 1`,
+        )
+        .bind(requestId, goal.id, now, goal.revision, note),
     );
   writes.push(
     db
@@ -339,7 +384,9 @@ export async function finishAutomaticPlanning(
         `SELECT 1 FROM automatic_planning_turns turn WHERE ${identity} AND ${authorized}
     AND turn.outcome = 'completed' AND turn.subject_id IS ?7 AND turn.inspections IS ?10
     AND (?7 IS NULL OR EXISTS (SELECT 1 FROM decisions d WHERE d.id = ?5
-      AND d.goal_id = ?8 AND d.proposal = ?9))`,
+      AND d.goal_id = ?8 AND d.proposal = ?9 AND d.implementation IS ?11)
+      OR EXISTS (SELECT 1 FROM planning_jobs j WHERE j.request_id = ?5
+        AND j.goal_id = ?8 AND j.proposal_context = ?12))`,
       )
       .bind(
         ...args,
@@ -347,6 +394,8 @@ export async function finishAutomaticPlanning(
         subject?.goalId ?? null,
         proposal ? JSON.stringify(proposal) : null,
         inspections,
+        implementation ? JSON.stringify(implementation) : null,
+        note ?? null,
       ),
   );
   const result = await db.batch(writes);

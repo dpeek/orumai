@@ -96,7 +96,7 @@ reconnecting checks for missed updates.
   goal replaces it. Add a reason if useful. Only **Active** goals accept
   new planning and approvals. Changing status preserves History and does
   not cancel approved tasks. Reopen a goal by setting it to **Active**.
-- **Needs you** shows open questions. Choose an option, write an answer,
+- **Needs you** shows task proposals and open questions. Choose an option, write an answer,
   discuss it with Oru, defer for 24 hours or decline. **Save direction**
   records the answer without starting a task or authorizing a release.
 - **History** searches past choices and discussions. **Reconsider** reopens
@@ -109,13 +109,18 @@ In **Needs you**, choose **Enable automatic planning for Orumai**. The pilot
 starts off. With an eligible active goal and no ready or running work in Orumai,
 the runner can use one read-only planning turn per UTC day. It checks on
 startup, after changes and reconnects, and every minute. A turn counts when
-it starts, even if it fails or finds nothing useful to ask.
+it starts, even if it fails or finds nothing useful to suggest.
 
 Oru looks first for blocked tasks and unconfirmed releases, then for stale
-task proposals and gaps in delivery evidence. It can ask one question at a
-time. Deferring the question keeps its place. Declining it suppresses that
-topic until the supporting evidence changes. If Oru finds no useful question,
-it waits for the project evidence or published revision to change.
+task proposals and gaps in delivery evidence. After a clean delivery it
+can still look for the next useful change toward the goal.
+
+Oru can propose one task for approval or ask a question when your choice
+would change the work. Deferring keeps the proposal in place. Declining
+suppresses the topic until its evidence changes. If the goal looks complete
+or needs outside help, Oru can leave a note in **Plan**. Otherwise it can
+stay quiet until the evidence or published revision changes. Automatic
+planning never approves, queues or releases work.
 
 Open a goal in **Plan** and expand **Backlog review** to inspect issues
 without using a planning turn. Follow the links to the task, proposal or
@@ -148,32 +153,31 @@ inconclusive findings remain visible in Plan. The latest completed automatic
 turn determines which revision is current. Earlier reviews remain labeled
 with their commit, and a new requirement version starts without an inspection.
 
-When planning is enabled, **Save direction** also requests a task draft
-by default. Clear **Have Oru draft a task for my review** to save just the
-answer. Each requested draft uses a separate read-only turn, independent of
-the daily idle check. Oru uses the saved answers and requirements for that
-goal. The proposal arrives in **Needs you** for your approval. Saving a
-direction cannot create, assign or release a task.
+When planning is enabled, **Save direction** also requests next steps
+by default. Clear **Have Oru plan next steps** to save just the answer.
+Each follow-up uses a separate read-only turn, independent of the daily
+idle check. Oru uses the saved answers and requirements for that goal.
+Saving a direction cannot create, assign or release a task.
 
 When a proposal stages a change that needs separate production approval,
 Oru names the deferred operation in the proposal. After the preparation
 ships, **Needs you** shows a production review linked to that task and
 commit. A release held by the storage check also opens a review. Saving
-the direction skips the automatic task draft. The operator still needs
+the direction skips the automatic follow-up. The operator still needs
 to approve the exact release. This follow-up uses no daily planning turn.
 
 **Pause automatic planning for Orumai** discards pending automatic results,
-including drafts requested with a direction. You can still ask Oru directly
-while paused or after the daily turn. If another question is already being
-planned for the goal, you can request a task from History when it finishes.
+including plans requested with a direction. You can still choose **Plan next
+steps** while paused or after the daily turn.
 
 ### From a goal to one task
 
-1. Choose **Ask Oru for a task proposal** from the goal in Plan or from a
-   saved direction in History. Oru can draft one change in **Needs you**.
+1. Choose **Plan next steps** from a goal in Plan or a saved direction in
+   History. Oru can draft one change or ask a question in **Needs you**.
+   If there's already a proposal or question ready to review, open it there.
    If the goal looks satisfied, progress is blocked or no useful task remains,
-   Oru leaves its reasoning and the inspected commit in Plan. This pauses
-   automatic planning for that goal. Edit the goal or request a fresh plan
+   Oru leaves its reasoning and the inspected commit in Plan. A planning note
+   pauses automatic planning for that goal. Edit it or request a fresh plan
    to revisit it. Only the owner changes the goal's status.
 2. Review its scope, exclusions, requirements, acceptance checks and release
    target. The runner reads the published branch's `package.json`. Projects

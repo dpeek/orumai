@@ -67,7 +67,9 @@ const planningNote = `(SELECT json_extract(j.proposal_context, '$.noTask')
   ORDER BY j.created_at DESC, j.rowid DESC LIMIT 1)`;
 export const automaticGoal = `${activeGoal} AND ${planningNote} IS NULL
   AND NOT EXISTS (SELECT 1 FROM decisions review WHERE review.goal_id = g.id
-    AND review.status IN ('open', 'deferred') AND json_extract(review.proposal, '$.productionReview') IS NOT NULL)`;
+    AND review.status IN ('open', 'deferred') AND review.implementation IS NULL
+    AND ((review.commit_sha IS NOT NULL AND review.created_at >= g.updated_at)
+      OR json_extract(review.proposal, '$.productionReview') IS NOT NULL))`;
 
 export const outstandingAutomaticDecision = (
   projectId: string,
@@ -403,7 +405,7 @@ export const insertDecision = (
   now: number,
   target:
     | { goalId: string; commit?: string }
-    | { commit: string; implementation?: Implementation },
+    | { goalId?: string; commit: string; implementation?: Implementation },
 ) =>
   db
     .prepare(
@@ -413,7 +415,7 @@ export const insertDecision = (
     )
     .bind(
       id,
-      "goalId" in target ? target.goalId : null,
+      target.goalId ?? null,
       crypto.randomUUID(),
       JSON.stringify(Schema.decodeUnknownSync(Proposal)(input)),
       now,
@@ -730,12 +732,24 @@ export async function applyDecision(
       insertDecision(db, requestId, cmd, now, { goalId: cmd.goalId }),
     );
   } else if (action === "plan" || action === "implement") {
+    // An automatic result can arrive between opening Plan and clicking
+    // the button without changing the goal revision. Let stale offers
+    // be replaced, but don't spend a second turn on a current one.
     writes.push(
       accept(
-        `EXISTS (SELECT 1 FROM planning_goals g
-      WHERE g.id = ? AND g.revision = ? AND g.project_id = ?2 AND ${activeGoal} AND NOT EXISTS (
+        `EXISTS (WITH offers AS MATERIALIZED (
+        SELECT d.implementation, d.created_at, ${draftIssue("?3", "?4")} AS problem
+        FROM decisions d JOIN automatic_planning_turns turn ON turn.request_id = d.id
+        JOIN planning_goals g ON g.id = d.goal_id
+        WHERE d.goal_id = ?10 AND (d.status = 'open' OR (d.status = 'deferred' AND d.deferred_until <= ?9))
+      )
+      SELECT 1 FROM planning_goals g
+      WHERE g.id = ?10 AND g.revision = ?11 AND g.project_id = ?2 AND ${activeGoal} AND NOT EXISTS (
         SELECT 1 FROM planning_jobs j WHERE j.goal_id = g.id AND j.decision_id IS NULL
           AND j.status IN ('queued','active')
+      ) AND NOT EXISTS (
+        SELECT 1 FROM offers WHERE problem IS NULL
+          OR (implementation IS NULL AND created_at >= g.updated_at)
       ))`,
         cmd.goalId,
         cmd.revision,

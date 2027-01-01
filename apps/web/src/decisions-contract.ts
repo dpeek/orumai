@@ -240,20 +240,26 @@ export const ImplementationDraft = Schema.Struct({
   ),
 });
 export type ImplementationDraft = typeof ImplementationDraft.Type;
+const modelDraft = {
+  ...ImplementationDraft.fields,
+  productionChange: Schema.NullOr(text(500)),
+};
+const runnerDraft = {
+  ...ImplementationDraft.fields,
+  releaseMode: TaskReleaseMode,
+};
+type NextStep = {
+  proposal: unknown;
+  implementation?: unknown;
+  noTask?: unknown;
+};
+const stepCount = ({ proposal, implementation, noTask }: NextStep) =>
+  [proposal, implementation, noTask].filter(Boolean).length;
 export const ImplementationAnswer = Schema.Struct({
-  implementation: Schema.NullOr(
-    Schema.Struct({
-      ...ImplementationDraft.fields,
-      productionChange: Schema.NullOr(text(500)),
-    }),
-  ),
+  implementation: Schema.NullOr(Schema.Struct(modelDraft)),
+  proposal: Schema.NullOr(Proposal),
   noTask: Schema.NullOr(noTask),
-}).check(
-  Schema.makeFilter(
-    ({ implementation, noTask }) =>
-      (implementation === null) !== (noTask === null),
-  ),
-);
+}).check(Schema.makeFilter((step) => stepCount(step) === 1));
 export type ImplementationAnswer = typeof ImplementationAnswer.Type;
 export const DirectionReference = Schema.Struct({
   id: ItemId,
@@ -437,13 +443,26 @@ export const AutomaticProposal = Schema.Struct({
   options: proposal.options,
   recommended: proposal.recommended,
 }).check(validRecommendation);
-export const AutomaticAnswer = Schema.Struct({
+// An idle check may find nothing worth surfacing. An inspection can
+// accompany a single next step, or be the only result of the turn.
+const automaticStep = {
   proposal: Schema.NullOr(AutomaticProposal),
-});
+  implementation: Schema.NullOr(
+    Schema.Struct({ ...AutomaticSubject.fields, ...modelDraft }),
+  ),
+  noTask: Schema.NullOr(
+    Schema.Struct({ ...AutomaticSubject.fields, ...noTask.fields }),
+  ),
+};
+const atMostOneStep = Schema.makeFilter(
+  (step: NextStep) => stepCount(step) <= 1,
+);
+export const AutomaticAnswer =
+  Schema.Struct(automaticStep).check(atMostOneStep);
 export const InspectionAnswer = Schema.Struct({
-  ...AutomaticAnswer.fields,
+  ...automaticStep,
   inspections: inspectionResults,
-});
+}).check(atMostOneStep);
 const ReviewFinding = Schema.Struct({
   kind: Schema.Literals(["blocker", "stale", "evidence"]),
   title: Schema.String,
@@ -463,6 +482,7 @@ export const AutomaticPlanningClaim = Schema.Struct({
   subjects: Schema.Array(
     Schema.Struct({
       ...AutomaticSubject.fields,
+      canDraft: Schema.optionalKey(Schema.Boolean),
       review: Schema.optionalKey(ReviewFinding),
     }),
   ),
@@ -496,9 +516,19 @@ export const AutomaticPlanningRequest = Schema.Union([
     ...lease,
     action: Schema.Literal("finish"),
     commit,
-    ...AutomaticAnswer.fields,
+    proposal: automaticStep.proposal,
+    implementation: Schema.optionalKey(
+      Schema.Struct({ ...AutomaticSubject.fields, ...runnerDraft }),
+    ),
+    noTask: Schema.optionalKey(
+      Schema.Struct({
+        ...AutomaticSubject.fields,
+        reason: Schema.Literals(["satisfied", "blocked"]),
+        summary: noTask.fields.summary,
+      }),
+    ),
     inspections: Schema.optionalKey(runnerInspections),
-  }),
+  }).check(atMostOneStep),
   Schema.Struct({ ...lease, action: Schema.Literal("failed") }),
 ]);
 export type AutomaticPlanningRequest = typeof AutomaticPlanningRequest.Type;
@@ -530,12 +560,7 @@ export const PlanningResult = Schema.Union([
     proposal: Schema.NullOr(Proposal),
     reply: Schema.NullOr(text(4000)),
     noTask: Schema.optionalKey(noTask),
-    implementation: Schema.optionalKey(
-      Schema.Struct({
-        ...ImplementationDraft.fields,
-        releaseMode: TaskReleaseMode,
-      }),
-    ),
+    implementation: Schema.optionalKey(Schema.Struct(runnerDraft)),
   }).check(
     Schema.makeFilter(
       ({ proposal, reply, implementation, noTask }) =>

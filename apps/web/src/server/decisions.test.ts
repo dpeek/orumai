@@ -1045,21 +1045,17 @@ it("rechecks workspace access for a stale browser and an in-flight planner", asy
   ]);
 });
 
-it("claims only one plan per project and fences duplicate, foreign and stale completions", async () => {
+it("lets next-step planning ask a question and fences duplicate, foreign and stale completions", async () => {
   using db = new Database(":memory:");
   const { snapshot, browser, post, claim, create, issue, other } =
     await fixture(db);
   const g = (await snapshot(create)).goals[0]!;
   await snapshot({ ...create, projectId: other, requestId: id() });
-  const plan = {
-    action: "plan",
-    goalId: g.id,
-    revision: g.revision,
-    requestId: id(),
-  };
+  const plan = requestWork(g);
   expect((await snapshot(plan)).planning[0]!.status).toBe("queued");
   expect((await browser({ ...plan, requestId: id() })).status).toBe(409);
   const leased = await claim();
+  expect(leased.implementation).toBe(true);
   expect(leased.project).toMatchObject({
     id: g.projectId,
     description: "Project brief.",
@@ -1197,6 +1193,18 @@ it("expires dead leases and rechecks goal revisions and repository bindings", as
   expect((await snapshot()).planning).toEqual([]);
 });
 
+const implementation = {
+  title: "Add search opt-in",
+  requirementIndices: [],
+  scope: "Only directly linked documents.",
+  exclusions: "No changes to existing saved searches.",
+  rationale: "Keep search predictable.",
+  checks: ["Deduplicate shared files."],
+  prerequisiteIds: [],
+  releaseMode: "deploy",
+  sources: ["search.ts"],
+};
+
 it("binds an implementation request to its planning turn and its exact result", async () => {
   using db = new Database(":memory:");
   const f = await fixture(db);
@@ -1219,20 +1227,8 @@ it("binds an implementation request to its planning turn and its exact result", 
     proposal: null,
     reply: null,
   };
-  const implementation = {
-    title: "Add search opt-in",
-    requirementIndices: [],
-    scope: "Only directly linked documents.",
-    exclusions: "No changes to existing saved searches.",
-    rationale: "Keep search predictable.",
-    checks: ["Deduplicate shared files."],
-    prerequisiteIds: [],
-    releaseMode: "deploy",
-    sources: ["search.ts"],
-  };
   const submit = async (patch: object) =>
     (await f.post(planningResultApi, { ...base, ...patch })).status;
-  expect(await submit({ proposal })).toBe(409);
   expect(await submit({ reply: "OK" })).toBe(409);
   expect(await submit({ implementation, proposal })).toBe(400);
   expect(
@@ -1262,6 +1258,7 @@ it("binds an implementation request to its planning turn and its exact result", 
   ).toBe(409);
   expect(await submit({ implementation })).toBe(204);
   expect(await submit({ implementation })).toBe(204);
+  expect(await submit({ proposal })).toBe(409);
   expect(
     await submit({
       implementation: { ...implementation, releaseMode: "review" },
@@ -1312,6 +1309,17 @@ it("binds an implementation request to its planning turn and its exact result", 
 
 const day = 86_400_000;
 const owner = { accountId: "owner", kind: "owner" } as const;
+const automaticResult = ({
+  requestId,
+  leaseId,
+  commit,
+}: AutomaticPlanningClaim) => ({
+  action: "finish",
+  requestId,
+  leaseId,
+  commit,
+  proposal: null,
+});
 
 async function automaticFixture(db: Database) {
   const f = await fixture(db, true);
@@ -1339,15 +1347,12 @@ async function automaticFixture(db: Database) {
     );
   };
   const finish = (
-    { requestId, leaseId, commit }: AutomaticPlanningClaim,
+    turn: AutomaticPlanningClaim,
     selected: AutomaticPlanningClaim["subjects"][number] | null = null,
     question = "Who can clear this blocker?",
   ) =>
     auto({
-      action: "finish",
-      requestId,
-      leaseId,
-      commit,
+      ...automaticResult(turn),
       proposal: selected && {
         goalId: selected.goalId,
         taskId: selected.taskId,
@@ -1388,14 +1393,8 @@ async function automaticFixture(db: Database) {
     return state.decisions.find((d) => d.id === requestId)!;
   };
   const manual = async (g: { id: string; revision: string }) => {
-    const requestId = id();
-    await f.snapshot({
-      action: "plan",
-      requestId,
-      goalId: g.id,
-      revision: g.revision,
-    });
-    const { leaseId } = await f.claim();
+    await f.snapshot(requestWork(g));
+    const { requestId, leaseId } = await f.claim();
     expect(
       (
         await f.post(planningResultApi, {
@@ -1408,6 +1407,7 @@ async function automaticFixture(db: Database) {
         })
       ).status,
     ).toBe(204);
+    return (await f.snapshot()).decisions.find((d) => d.id === requestId)!;
   };
   return {
     ...f,
@@ -1723,6 +1723,129 @@ it("cancels active and queued answer drafts on pause without resurrecting them o
   expect((await f.post(planningClaimApi, {})).status).toBe(204);
 });
 
+const automaticDraft = (turn: AutomaticPlanningClaim) => ({
+  ...automaticResult(turn),
+  implementation: {
+    ...implementation,
+    goalId: turn.subjects[0]!.goalId,
+    taskId: null,
+  },
+});
+
+it("offers one automatic task against the exact inputs and waits for owner approval", async () => {
+  using db = new Database(":memory:");
+  const f = await automaticFixture(db);
+  const prerequisite = await f.task("Expose links in search");
+  const original = (await f.snapshot(f.create)).goals[0]!;
+  const requirements = [...goal.requirements, "Make linked files opt-in"];
+  const g = (
+    await f.snapshot({ ...editState(original, "active"), requirements })
+  ).goals[0]!;
+  for (let i = 0; i < 5; i++)
+    await f.snapshot({
+      ...draftAnswer(await f.question(g.id)),
+      draftTask: false,
+    });
+  await f.toggle(true);
+  const turn = await f.decode(await f.start());
+  expect(turn.directions).toHaveLength(4);
+  expect(turn.subjects[0]?.canDraft).toBe(true);
+  const result = automaticDraft(turn);
+  const draft = {
+    ...result.implementation,
+    prerequisiteIds: [prerequisite.id],
+    requirementIndices: [1],
+  };
+  const save = async (patch: object) =>
+    (await f.auto({ ...result, implementation: draft, ...patch })).status;
+  expect(await save({ proposal: pauseQuestion(g.id) })).toBe(400);
+  for (const invalid of [
+    { goalId: id() },
+    { requirementIndices: [2] },
+    { prerequisiteIds: [id()] },
+  ])
+    expect(await save({ implementation: { ...draft, ...invalid } })).toBe(409);
+  expect(await Promise.all([save({}), save({})])).toEqual([204, 204]);
+  expect(
+    await save({ implementation: { ...draft, releaseMode: "review" } }),
+  ).toBe(409);
+  expect((await f.finish(turn)).status).toBe(409);
+  const state = await f.snapshot();
+  expect(state.tasks.map((t) => t.id)).toEqual([prerequisite.id]);
+  expect(db.query("SELECT * FROM task_approvals").all()).toEqual([]);
+  const offers = state.decisions.filter((d) => d.status === "open");
+  expect(offers).toHaveLength(1);
+  const offer = offers[0]!;
+  expect(offer).toMatchObject({ id: turn.requestId, commit, goalId: g.id });
+  expect(offer.implementation).toMatchObject({
+    goalRevision: g.revision,
+    repositoryUrl: f.project.repositoryUrl,
+    baseBranch: f.project.baseBranch,
+    releaseMode: "deploy",
+    reviewedRequirements: [g.requirementVersions![1]],
+    prerequisites: [{ id: prerequisite.id, revision: prerequisite.revision }],
+  });
+  expect(offer.implementation!.directions).toHaveLength(5);
+  // A tab left open before the automatic offer still has the same revision.
+  expect((await f.browser(requestWork(g))).status).toBe(409);
+  expect((await f.snapshot()).planning).toEqual([]);
+  const approved = await f.snapshot({
+    action: "approve",
+    requestId: id(),
+    decisionId: turn.requestId,
+    revision: offer.revision,
+  });
+  expect(approved.tasks).toHaveLength(2);
+  expect(approved.tasks.find((t) => t.id !== prerequisite.id)).toMatchObject({
+    title: draft.title,
+    hold: "prerequisites",
+  });
+});
+
+it("drops an automatic draft when the owner already requested next steps", async () => {
+  using db = new Database(":memory:");
+  const f = await automaticFixture(db);
+  const g = (await f.snapshot(f.create)).goals[0]!;
+  await f.toggle(true);
+  const result = automaticDraft(await f.decode(await f.start()));
+  await f.snapshot(requestWork(g));
+  expect((await f.auto(result)).status).toBe(409);
+  expect(
+    (await f.post(planningResultApi, draftResult(await f.claim()))).status,
+  ).toBe(204);
+  expect((await f.auto(result)).status).toBe(409);
+  expect((await f.snapshot()).decisions).toHaveLength(1);
+});
+
+it("records an automatic stop on the goal without changing its status or opening a decision", async () => {
+  for (const reason of ["blocked", "satisfied"]) {
+    using db = new Database(":memory:");
+    const f = await automaticFixture(db);
+    const g = (await f.snapshot(f.create)).goals[0]!;
+    await f.toggle(true);
+    const turn = await f.decode(await f.start());
+    const summary =
+      reason === "blocked"
+        ? "Waiting on access."
+        : "All files are listed once.";
+    const noTask = { goalId: g.id, taskId: null, reason, summary };
+    const result = { ...automaticResult(turn), noTask };
+    for (let i = 0; i < 2; i++) expect((await f.auto(result)).status).toBe(204);
+    expect(
+      (await f.auto({ ...result, noTask: { ...noTask, summary: "Changed." } }))
+        .status,
+    ).toBe(409);
+    expect((await f.finish(turn)).status).toBe(409);
+    const state = await f.snapshot();
+    expect(state.goals).toEqual([
+      { ...g, planningNote: { commit, reason, summary } },
+    ]);
+    expect(state).toMatchObject({ planning: [], decisions: [], tasks: [] });
+    await f.snapshot(requestWork(g));
+    expect((await f.claim()).goal.id).toBe(g.id);
+  }
+});
+
 it("reserves one automatic turn and Decision across runners, with the blocker and project evidence", async () => {
   using db = new Database(":memory:");
   const f = await automaticFixture(db);
@@ -2029,11 +2152,20 @@ it("counts turns on start, drops paused results and preserves manual planning", 
     const paused = await f.decode(await f.start());
     await f.toggle(false);
     expect((await f.finish(paused, paused.subjects[0])).status).toBe(409);
-    await f.manual(g);
+    const first = await f.manual(g);
+    await f.snapshot({ ...draftAnswer(first), draftTask: false });
     await f.toggle(true);
     expect((await f.start()).status).toBe(204);
-    await f.manual(g);
+    const pending = await f.manual(g);
     clock.mockReturnValue(beforeMidnight + planningLeaseMs + 1_000);
+    // Even on a new day, an unanswered manual plan already asks the owner.
+    expect((await f.start()).status).toBe(204);
+    await f.snapshot({
+      action: "decline",
+      requestId: id(),
+      decisionId: pending.id,
+      revision: pending.revision,
+    });
     const failed = await f.decode(await f.start());
     expect(
       (
@@ -2138,6 +2270,7 @@ it("prioritizes the stale proposal and cites its real title without changing it"
       },
     },
   ]);
+  expect((await f.auto(automaticDraft(turn))).status).toBe(409);
   expect((await f.finish(turn, turn.subjects[0])).status).toBe(204);
   const state = await f.snapshot();
   expect(state.decisions.find((d) => d.id === offer.id)).toEqual(offer);
@@ -2381,17 +2514,9 @@ const supported = {
   test: { path: "apps/web/src/search.test.ts", line: 40 },
 };
 
-function inspectionResult({
-  requestId,
-  leaseId,
-  commit,
-}: AutomaticPlanningClaim) {
+function inspectionResult(turn: AutomaticPlanningClaim) {
   return {
-    action: "finish",
-    requestId,
-    leaseId,
-    commit,
-    proposal: null,
+    ...automaticResult(turn),
     inspections: [{ target: 0, ...supported }],
   };
 }
@@ -2842,6 +2967,10 @@ it("releases a no-task hold after a goal revision and rejects late results or a 
       })
     ).status,
   ).toBe(204);
+  await f.snapshot({
+    ...draftAnswer((await f.snapshot()).decisions[0]!),
+    draftTask: false,
+  });
   await f.snapshot(requestWork(g));
   const first = await f.claim();
   expect((await f.post(planningResultApi, noWork(first))).status).toBe(204);
@@ -2956,7 +3085,7 @@ it("credits just the selected wording and version, including explicit empty or h
   }
 });
 
-it("stops proposing evidence after a clean scoped delivery without reopening an earlier caveat", async () => {
+it("can plan the next change after a clean scoped delivery without reopening an earlier caveat", async () => {
   for (const requirements of [[], goal.requirements]) {
     using db = new Database(":memory:");
     const f = await automaticFixture(db);
@@ -2970,7 +3099,12 @@ it("stops proposing evidence after a clean scoped delivery without reopening an 
     const clean = await createAttempt(f, g.id, "review");
     expect((await clean.report(publishedReview)).status).toBe("updated");
     await f.toggle(true);
-    expect((await f.start()).status).toBe(204);
+    const turn = await f.decode(await f.start());
+    expect(turn.subjects).toEqual([
+      { goalId: g.id, taskId: null, canDraft: true },
+    ]);
+    expect(turn.inspectionTargets).toBeUndefined();
+    expect((await f.finish(turn)).status).toBe(204);
   }
 });
 

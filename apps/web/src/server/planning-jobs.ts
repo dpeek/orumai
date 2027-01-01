@@ -43,6 +43,47 @@ const ProposalContext = Schema.Struct({
   reviewedRequirements: Implementation.fields.reviewedRequirements,
 });
 
+type Draft = NonNullable<
+  Extract<PlanningResult, { outcome: "completed" }>["implementation"]
+>;
+
+// Both planners can only offer work against the versions they were given.
+// Resolving the references here keeps the owner approval path identical.
+export function taskProposal(
+  { prerequisiteIds, rationale, sources, ...work }: Draft,
+  { tasks, directions, reviewedRequirements }: typeof ProposalContext.Type,
+  source: Pick<Implementation, "goalRevision" | "repositoryUrl" | "baseBranch">,
+) {
+  const selected = work.requirementIndices.flatMap(
+    (index) => reviewedRequirements?.[index] ?? [],
+  );
+  if (selected.length !== work.requirementIndices.length) return null;
+  const prerequisites = prerequisiteIds.flatMap((id) =>
+    tasks.filter((t) => t.id === id),
+  );
+  if (prerequisites.length !== prerequisiteIds.length) return null;
+  const implementation = Implementation.make({
+    ...source,
+    ...work,
+    directions,
+    prerequisites,
+    reviewedRequirements: selected,
+  });
+  const proposal = Proposal.make({
+    question: work.title,
+    rationale,
+    sources,
+    options: [
+      work.releaseMode === "deploy"
+        ? "Queue and deploy after checks"
+        : "Queue for branch review",
+      "Decline",
+    ],
+    recommended: 0,
+  });
+  return { implementation, proposal };
+}
+
 export async function claimPlanning(
   db: D1Database,
   files: R2Bucket,
@@ -162,7 +203,7 @@ export async function finishPlanning(
       : input.implementation || input.noTask
         ? "j.implementation = 1 AND j.decision_id IS NULL"
         : input.proposal
-          ? "j.implementation = 0 AND j.decision_id IS NULL"
+          ? "j.decision_id IS NULL"
           : "j.decision_id IS NOT NULL";
   // An advisory stop is a successful, revision-scoped planning result.
   // It never closes a goal for the owner or creates an approval.
@@ -221,39 +262,13 @@ export async function finishPlanning(
       }>();
     if (!job?.context) return false;
     const { context, ...source } = job;
-    const { tasks, directions, reviewedRequirements } =
-      Schema.decodeUnknownSync(Schema.fromJsonString(ProposalContext))(context);
-    const { prerequisiteIds, rationale, sources, ...work } =
-      input.implementation;
-    // Select from the original lease, never from text or versions supplied
-    // by Codex. Empty scope deliberately credits no requirements.
-    const selected = work.requirementIndices.flatMap(
-      (index) => reviewedRequirements?.[index] ?? [],
+    const offer = taskProposal(
+      input.implementation,
+      Schema.decodeUnknownSync(Schema.fromJsonString(ProposalContext))(context),
+      source,
     );
-    if (selected.length !== work.requirementIndices.length) return false;
-    const prerequisites = prerequisiteIds.flatMap((id) =>
-      tasks.filter((t) => t.id === id),
-    );
-    if (prerequisites.length !== prerequisiteIds.length) return false;
-    const implementation = Implementation.make({
-      ...source,
-      ...work,
-      directions,
-      prerequisites,
-      reviewedRequirements: selected,
-    });
-    const proposal = Proposal.make({
-      question: work.title,
-      rationale,
-      sources,
-      options: [
-        work.releaseMode === "deploy"
-          ? "Queue and deploy after checks"
-          : "Queue for branch review",
-        "Decline",
-      ],
-      recommended: 0,
-    });
+    if (!offer) return false;
+    const { implementation, proposal } = offer;
     writes.push(
       insertDecision(db, requestId, proposal, now, {
         commit: input.commit,
@@ -272,7 +287,7 @@ export async function finishPlanning(
         commit: input.commit,
       }),
       receipt(
-        `EXISTS (SELECT 1 FROM decisions WHERE id = j.request_id AND proposal = ? AND commit_sha = ?)`,
+        `EXISTS (SELECT 1 FROM decisions WHERE id = j.request_id AND proposal = ? AND commit_sha = ? AND implementation IS NULL)`,
         JSON.stringify(input.proposal),
         input.commit,
       ),

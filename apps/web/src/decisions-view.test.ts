@@ -2,6 +2,7 @@ import { it } from "@effect/vitest";
 import { Effect } from "effect";
 import type { Html } from "effect/ui/html";
 import { HtmlLocator } from "effect/ui/html/testing";
+import { Locator } from "effect/ui/testing";
 import { vi } from "vitest";
 import type {
   Decision,
@@ -149,7 +150,7 @@ it.effect("keeps a typed answer visible and saves it with a preset", () =>
   }),
 );
 
-it.effect("explains whether saving a direction requests a draft", () =>
+it.effect("explains whether saving a direction requests planning", () =>
   Effect.gen(function* () {
     const detail = HtmlLocator.role("region", { name: "Decision details" });
     const pilot = {
@@ -170,6 +171,7 @@ it.effect("explains whether saving a direction requests a draft", () =>
     };
     const withDraft = yield* routeScene(route, pilot);
     withDraft.expect(detail).toHaveText(/one read-only turn/);
+    withDraft.expect(detail).toHaveText(/task or ask a question/);
     withDraft
       .click(button("Save direction"))
       .emitted({ ...answer, draftTask: true });
@@ -191,9 +193,7 @@ it.effect("explains whether saving a direction requests a draft", () =>
     review
       .expect(HtmlLocator.role("button", { name: /Production review/ }))
       .toHaveAttribute("aria-current", "page");
-    review
-      .expect(HtmlLocator.label("Have Oru draft a task for my review"))
-      .toBeAbsent();
+    review.expect(detail).toHaveText(/No tasks start/);
     review.click(button("Save direction")).emitted(answer);
   }),
 );
@@ -216,8 +216,9 @@ it.effect(
           selectedId: goalId,
           data: { ...data, planning: [job] },
         });
-        scene.expect(button("Ask Oru to propose a decision")).toBeDisabled();
-        scene.expect(button("Ask Oru for a task proposal")).toBeDisabled();
+        if (status === "active")
+          scene.expect(Locator.text("Oru is planning next steps…")).toExist();
+        scene.expect(button("Plan next steps")).toBeDisabled();
         if (status === "failed") {
           scene.click(button("Try again")).emitted({
             action: "retry",
@@ -250,6 +251,52 @@ const proposal: Decision = {
 
 const review = HtmlLocator.role("group", { name: "Backlog review" });
 const plan = { ...selected, tab: "plan" as const, selectedId: goalId };
+
+it.effect("explains the idle planning limit before enabling it", () =>
+  Effect.gen(function* () {
+    const scene = yield* routeScene(route, {
+      ...selected,
+      data: {
+        ...data,
+        automaticPlanning: [{ projectId, enabled: false, revision: null }],
+      },
+    });
+    scene.expect(Locator.text("one read-only turn per UTC day")).toExist();
+    scene.click(button("Enable automatic planning for Library")).emitted({
+      action: "setAutomaticPlanning",
+      projectId,
+      enabled: true,
+      revision: null,
+    });
+  }),
+);
+
+it.effect(
+  "reviews an open Oru question or task instead of requesting another plan",
+  () =>
+    Effect.gen(function* () {
+      const asked = { ...question, commit: proposal.commit };
+      for (const [decision, reviewLabel, nextAction] of [
+        [asked, "Review question", "Save direction"],
+        [proposal, "Review task proposal", "Queue for branch review"],
+      ] as const) {
+        const scene = yield* routeScene(route, {
+          ...plan,
+          data: { ...data, decisions: [decision] },
+        });
+        scene.expect(button("Plan next steps")).toBeAbsent();
+        scene.click(button(reviewLabel)).expectMount(FocusDecision());
+        scene.expect(button(nextAction)).toBeDisabled(false);
+      }
+      for (const decision of [question, { ...asked, createdAt: 0 }]) {
+        const scene = yield* routeScene(route, {
+          ...plan,
+          data: { ...data, decisions: [decision] },
+        });
+        scene.expect(button("Plan next steps")).toBeDisabled(false);
+      }
+    }),
+);
 
 it.effect(
   "supports blocking and resuming from Edit goal without dropping links",
@@ -299,7 +346,7 @@ it.effect(
       view
         .expect(HtmlLocator.role("region", { name: "Plan details" }))
         .toHaveText(/Awaiting access/);
-      view.expect(button("Ask Oru for a task proposal")).toBeAbsent();
+      view.expect(button("Plan next steps")).toBeAbsent();
       view.expect(button("Add question")).toBeAbsent();
       view
         .click(button("Edit goal"))
@@ -337,7 +384,7 @@ it.effect(
           "Queue for branch review",
           "Save direction",
           "Reconsider",
-          "Ask Oru for a task proposal",
+          "Plan next steps",
         ]) {
           scene.expect(button(caption)).toBeAbsent();
         }
@@ -351,7 +398,7 @@ it.effect(
 );
 
 it.effect(
-  "explains a stopped draft and offers a fresh review on the active goal",
+  "explains a planning note and offers a fresh review on the active goal",
   () =>
     Effect.gen(function* () {
       const note = {
@@ -373,7 +420,7 @@ it.effect(
         .toHaveText(/Automatic planning for this goal is paused/);
       scene.expect(button("Try again")).toBeAbsent();
       scene
-        .click(button("Ask Oru for a task proposal"))
+        .click(button("Plan next steps"))
         .emitted({ action: "implement", goalId, revision: record.revision });
     }),
 );
@@ -698,7 +745,7 @@ it.effect(
           "Queue for branch review",
           "Reconsider",
           "Try again",
-          "Ask Oru for a task proposal",
+          "Plan next steps",
         ])
           scene.expect(button(name)).toBeAbsent();
       }
@@ -706,7 +753,7 @@ it.effect(
 );
 
 it.effect(
-  "requests one draft from Plan or an answered direction without approving work",
+  "offers one planning action from Plan or an answered direction without approving work",
   () =>
     Effect.gen(function* () {
       const answered: Decision = {
@@ -721,7 +768,9 @@ it.effect(
           selectedId: tab === "plan" ? goalId : id,
           data: { ...data, decisions: [answered] },
         });
-        scene.click(button("Ask Oru for a task proposal")).emitted({
+        scene.expect(button("Ask Oru to propose a decision")).toBeAbsent();
+        scene.expect(button("Ask Oru for a task proposal")).toBeAbsent();
+        scene.click(button("Plan next steps")).emitted({
           action: "implement",
           goalId,
           revision: record.revision,
@@ -784,7 +833,7 @@ it.effect(
       });
       stale.expect(button("Queue for branch review")).toBeAbsent();
       stale
-        .click(button("Ask Oru for a task proposal"))
+        .click(button("Plan next steps"))
         .emitted({ action: "implement", goalId, revision: record.revision });
       const taskId = crypto.randomUUID();
       const reviewUrl = "https://github.com/example/library/tree/review";

@@ -143,7 +143,6 @@ export const Message = UiSchema.TaggedEnum({
   Cancel: {},
   Plan: {},
   SetAutomaticPlanning: { projectId: ItemId, enabled: Schema.Boolean },
-  Implement: {},
   Approve: { id: ItemId, revision: ItemId },
   Retry: { jobId: ItemId },
   AddQuestion: {},
@@ -554,7 +553,10 @@ function received(m: Model, data: DecisionsSnapshot): Model {
         notice: "Task queued for Oru.",
       };
     case "implement":
-      return { ...updated, notice: "Oru is looking for a useful next task." };
+      return {
+        ...updated,
+        notice: "Planning requested. Tasks need your approval.",
+      };
     case "retry":
     case "plan":
       return { ...updated, notice: "Request queued for Oru." };
@@ -569,8 +571,8 @@ function received(m: Model, data: DecisionsSnapshot): Model {
         notice: !job
           ? "Direction saved. No task started."
           : job.status === "failed"
-            ? "Direction saved. Oru couldn’t draft a task. Retry from Plan."
-            : "Direction saved. Oru is looking for a useful next task.",
+            ? "Direction saved. Oru couldn’t plan next steps. Retry from Plan."
+            : "Direction saved. Oru is planning next steps.",
       };
     }
     default:
@@ -962,16 +964,15 @@ export function update(m: Model, msg: Message): Result {
       });
     }
     case "Plan":
-    case "Implement":
       return goal &&
         isActiveGoal(goal) &&
-        (msg._tag === "Plan" || !proposalLimit(goal)) &&
+        !proposalLimit(goal) &&
         !m.data?.planning.some(
           (job) => job.goalId === goal.id && !job.decisionId,
         )
         ? request(m, {
             requestId: crypto.randomUUID(),
-            action: msg._tag === "Plan" ? "plan" : "implement",
+            action: "implement",
             goalId: goal.id,
             revision: goal.revision,
           })

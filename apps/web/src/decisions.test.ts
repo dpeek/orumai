@@ -402,6 +402,25 @@ const activeJob = {
   error: null,
 };
 
+it("surfaces a proactive question or task in the empty inbox without starting work", () => {
+  const idle = receive(step(pilot(), M.Poll()), {
+    ...data,
+    decisions: [],
+    automaticPlanning,
+  });
+  expect(needsCount(idle)).toBe(0);
+  for (const incoming of [question, offer]) {
+    const arrived = receive(step(idle, M.LiveChanged()), {
+      ...proposed,
+      automaticPlanning,
+      decisions: incoming === question ? [question] : [direction, offer],
+    });
+    expect(needsCount(arrived)).toBe(1);
+    expect(selectedDecision(arrived)).toBe(incoming);
+    expect(arrived.attempt).toBeNull();
+  }
+});
+
 it("offers an optional draft only for an eligible direction on an enabled project", () => {
   const m = pilot();
   expect(draftTaskAfterAnswer(m)).toBe(true);
@@ -473,7 +492,7 @@ it("follows a live change racing an answer with a read and reports only the save
     attempt: null,
     loading: true,
   });
-  expect(reading.model.notice).toContain("looking for a useful next task");
+  expect(reading.model.notice).toContain("planning next steps");
   expect(reading.commands).toHaveLength(1);
   const ready = receive(reading.model, proposed);
   expect(ready).toMatchObject({
@@ -628,18 +647,10 @@ it("only lets owners dismiss pending work for an inactive goal and keeps the his
     expect(step(blocked, M.Defer()).attempt).toMatchObject({ action: "defer" });
     const directionView = step(blocked, M.OpenDecision({ id: direction.id }));
     expect(directionView.tab).toBe("history");
-    expect(step(directionView, M.Reconsider(), M.Implement())).toBe(
-      directionView,
-    );
+    expect(step(directionView, M.Reconsider(), M.Plan())).toBe(directionView);
     const plan = step(blocked, M.OpenGoal({ id: goal.id }));
     expect(
-      step(
-        plan,
-        M.Implement(),
-        M.Plan(),
-        M.AddQuestion(),
-        M.Retry({ jobId: uuid() }),
-      ),
+      step(plan, M.Plan(), M.AddQuestion(), M.Retry({ jobId: uuid() })),
     ).toBe(plan);
     const withQuestion = step(
       receive(step(pilot(), M.Poll()), {

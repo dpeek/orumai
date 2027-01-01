@@ -5,7 +5,10 @@ import {
   reviewTables,
   type ReviewContext,
 } from "./automatic-planning-review.ts";
-import type { AutomaticPlanningClaim } from "../decisions-contract.ts";
+import {
+  goalTaskLimit,
+  type AutomaticPlanningClaim,
+} from "../decisions-contract.ts";
 import { automaticGoal } from "./decisions-store.ts";
 import { validItemId } from "./items-store.ts";
 import { initialWorkspace } from "./soup-scope.ts";
@@ -16,7 +19,14 @@ export type AutomaticEvidence = Pick<
   AutomaticPlanningClaim,
   "goals" | "directions" | "tasks"
 > &
-  Partial<ReviewContext> & { project: { name: string; description: string } };
+  Partial<ReviewContext> & {
+    project: { name: string; description: string };
+    directionVersions?: Pick<
+      AutomaticPlanningClaim["directions"][number],
+      "goalId" | "id" | "revision"
+    >[];
+    fullGoals?: string[];
+  };
 
 const workspace = `(${initialWorkspace})`;
 
@@ -90,17 +100,25 @@ export const automaticEvidence = `
     SELECT json_object(
       ${reviewFields},
       'project', json_object('name', p.name, 'description', substr(p.description, 1, 1600)),
+      'fullGoals', json((SELECT json_group_array(id) FROM project_goals
+        WHERE json_array_length(fields,'$.taskIds') >= ${goalTaskLimit})),
       'goals', json((SELECT json_group_array(json(fields)) FROM (
         SELECT json_object(
           'id', g.id, 'projectId', g.project_id, 'revision', g.revision, 'createdAt', g.created_at, 'updatedAt', g.updated_at,
           'title', json_extract(g.fields, '$.title'), 'brief', substr(json_extract(g.fields, '$.brief'), 1, 1600),
           'horizon', json_extract(g.fields, '$.horizon'),
           'requirements', json((SELECT json_group_array(value) FROM
-            (SELECT value FROM json_each(g.fields, '$.requirements') LIMIT 8))),
+            (SELECT value FROM criteria WHERE id = g.id ORDER BY key LIMIT 8))),
+          'requirementVersions', json((SELECT json_group_array(json_object('text',value,'version',version)) FROM
+            (SELECT value, version FROM criteria WHERE id = g.id ORDER BY key LIMIT 8))),
           'taskIds', json((SELECT json_group_array(value) FROM json_each(g.fields, '$.taskIds')
             WHERE value IN (SELECT id FROM sampled_tasks)))
         ) AS fields FROM project_goals g ORDER BY g.id
       ))),
+      -- Only four excerpts go into the prompt. Pin every saved direction so a
+      -- changed older answer invalidates the offer just like a manual plan.
+      'directionVersions', json((SELECT json_group_array(json_object('id',id,'goalId',goal_id,'revision',revision))
+        FROM (SELECT * FROM ranked_directions ORDER BY id))),
       'directions', json((SELECT json_group_array(json_object('id', id, 'goalId', goal_id,
         'revision', revision, 'question', question, 'answer', answer, 'note', note))
         FROM (SELECT * FROM ranked_directions WHERE rank <= 4 ORDER BY id))),
@@ -158,6 +176,11 @@ export function automaticSubjects(context: AutomaticEvidence, commit: string) {
       subjects.push({
         goalId: goal.id,
         taskId: null,
+        canDraft:
+          !blocked.length &&
+          priority >= 2 &&
+          context.fullGoals?.includes(goal.id) === false &&
+          !context.drafts?.some((d) => d.goalId === goal.id),
         ...(review ? { review } : {}),
         priority,
         key: review ? `${review.kind}:${review.decisionId}` : `goal:${goal.id}`,

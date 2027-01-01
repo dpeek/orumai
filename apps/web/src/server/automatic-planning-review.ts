@@ -168,7 +168,11 @@ export function goalReviews(
       (text) => !reviewed.some((c) => c.text === text),
     );
     const gap = deliveryFinding({ ...delivery, missing });
-    if (!gap) return topics;
+    // A clean delivery closes this review, not necessarily the whole goal.
+    if (!gap) {
+      if (!draft) topics.push({ priority: 3, basis: delivery });
+      return topics;
+    }
     const uncertain = delivery.outcome === "release-unconfirmed";
     // Rechecking previously supported code on a new commit shouldn't
     // crowd out forward planning on an active repository.

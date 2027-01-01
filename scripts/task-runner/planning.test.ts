@@ -46,6 +46,7 @@ const proposal = {
   recommended: 0,
   sources: ["README.md"],
 };
+const quiet = { proposal: null, implementation: null, noTask: null };
 function claim(): PlanningClaim {
   return {
     project,
@@ -131,8 +132,9 @@ async function fixture(scripts?: Record<string, string>) {
   const inspectionTargets: InspectionTarget[] = [];
   const reads: { path: string; startLine?: number }[] = [];
   const subjects: AutomaticPlanningClaim["subjects"][number][] = [
-    { goalId: goal.id, taskId: null },
+    { goalId: goal.id, taskId: null, canDraft: true },
   ];
+  const tasks: AutomaticPlanningClaim["tasks"][number][] = [];
   const goals: AutomaticPlanningClaim["goals"][number][] = [goal];
   const pilot = {
     ...project,
@@ -175,7 +177,7 @@ async function fixture(scripts?: Record<string, string>) {
             goals,
             subjects,
             ...(inspectionTargets.length && { inspectionTargets }),
-            tasks: [],
+            tasks,
             directions: [],
           });
         }
@@ -297,6 +299,7 @@ async function fixture(scripts?: Record<string, string>) {
     inspectionTargets,
     reads,
     subjects,
+    tasks,
     goals,
     automaticWorker,
     target,
@@ -304,6 +307,12 @@ async function fixture(scripts?: Record<string, string>) {
     connection,
     failed,
     shutdown,
+    async planIdle(answer: object) {
+      availability.idle = true;
+      replies.push({ ...quiet, ...answer });
+      await (await automaticWorker.start())!.done;
+      return automatic.at(-1);
+    },
     advanceBase: () => git("commit", "--allow-empty", "-m", "Advance base"),
     async [Symbol.asyncDispose]() {
       await listener.stop(true);
@@ -496,7 +505,7 @@ it("discovers an idle pilot on periodic reconciliation without a work notificati
       ),
     );
     expect(f.turns).toHaveLength(0);
-    f.replies.push({ proposal: null });
+    f.replies.push(quiet);
     f.availability.idle = true;
     await vi.waitFor(() =>
       expect(f.automatic).toContainEqual({
@@ -529,12 +538,7 @@ it("investigates delivery evidence read-only and keeps review metadata out of pr
   f.subjects[0] = { ...subject, review };
   const { sources: _sources, ...draft } = proposal;
   const answer = { ...draft, ...subject };
-  const run = async (proposal: object) => {
-    f.availability.idle = true;
-    f.replies.push({ proposal });
-    await (await f.automaticWorker.start())!.done;
-    return f.automatic.at(-1);
-  };
+  const run = (proposal: object) => f.planIdle({ proposal });
   expect(await run(answer)).toEqual({
     action: "finish",
     requestId: goal.id,
@@ -592,12 +596,7 @@ it("records only requirement citations read from the published code and tests in
     code: { path: "search.ts", line: 3 },
     test: { path: "search.test.ts", line: 1 },
   };
-  const run = async (...inspections: object[]) => {
-    f.availability.idle = true;
-    f.replies.push({ proposal: null, inspections });
-    await (await f.automaticWorker.start())!.done;
-    return f.automatic.at(-1);
-  };
+  const run = (...inspections: object[]) => f.planIdle({ inspections });
   expect(await run(supported)).toEqual({
     action: "finish",
     requestId: goal.id,
@@ -613,7 +612,7 @@ it("records only requirement citations read from the published code and tests in
   expect(turn).toMatchObject({
     outputSchema: {
       additionalProperties: false,
-      required: ["proposal", "inspections"],
+      required: ["proposal", "implementation", "noTask", "inspections"],
     },
   });
   const failed = {
@@ -687,12 +686,8 @@ it("only attaches the runner's own result to a read citation inside the checked 
     code: { path: "search.ts", line: 3 },
     test: { path: race.file, line: 2 },
   };
-  const inspect = async (inspection: object) => {
-    f.availability.idle = true;
-    f.replies.push({ proposal: null, inspections: [inspection] });
-    await (await f.automaticWorker.start())!.done;
-    return f.automatic.at(-1);
-  };
+  const inspect = (inspection: object) =>
+    f.planIdle({ inspections: [inspection] });
   expect(await inspect(report)).toMatchObject({
     action: "finish",
     commit: f.commit,
@@ -779,7 +774,10 @@ it("discards an automatic result when the published base changes during the turn
   f.availability.idle = true;
   f.beforeReply.mockImplementationOnce(f.advanceBase);
   const { sources: _sources, ...draft } = proposal;
-  f.replies.push({ proposal: { ...draft, goalId: goal.id, taskId: null } });
+  f.replies.push({
+    ...quiet,
+    proposal: { ...draft, goalId: goal.id, taskId: null },
+  });
   await (
     await f.automaticWorker.start()
   )?.done;
@@ -802,6 +800,170 @@ const implementation = {
   prerequisiteIds: [],
   sources: ["README.md"],
 };
+
+it("asks for a real choice when planning next steps, even without a release script", async () => {
+  await using f = await fixture();
+  const ask = async () => {
+    f.queue.push({ ...claim(), implementation: true });
+    f.replies.push({ ...quiet, proposal });
+    await (await f.worker.start())!.done;
+  };
+  await ask();
+  expect(f.results[0]).toMatchObject({
+    outcome: "completed",
+    commit: f.commit,
+    proposal,
+    reply: null,
+  });
+  expect(f.results[0]).not.toHaveProperty("implementation");
+  f.beforeReply.mockImplementationOnce(f.advanceBase);
+  await ask();
+  expect(f.results[1]).toMatchObject({ outcome: "failed" });
+});
+
+it("can propose a task while inspecting a delivery in one idle turn", async () => {
+  await using f = await fixture({
+    "orumai:verify": "check",
+    "orumai:deploy": "release",
+  });
+  const subject = { goalId: goal.id, taskId: null };
+  f.subjects[0] = {
+    ...subject,
+    canDraft: true,
+    review: {
+      kind: "evidence",
+      title: "Check search",
+      detail: "Check direct files.",
+    },
+  };
+  const prerequisite = crypto.randomUUID();
+  f.tasks.push({
+    id: prerequisite,
+    title: "Confirm search scope",
+    description: "",
+    revision: crypto.randomUUID(),
+    status: "not-started",
+    hold: null,
+    latestRun: null,
+    prerequisites: [],
+  });
+  const text = "Include direct files.";
+  f.goals[0] = { ...goal, requirements: [text] };
+  f.inspectionTargets.push({ goalId: goal.id, version: goal.id, text });
+  f.reads.push({ path: "search.ts" });
+  const inspection = {
+    target: 0,
+    status: "gap",
+    summary: "The search only deduplicates matches.",
+    code: { path: "search.ts", line: 3 },
+    test: null,
+  };
+  const draft = {
+    ...subject,
+    ...implementation,
+    requirementIndices: [0],
+    prerequisiteIds: [prerequisite],
+    productionChange: "Remove obsolete search index.",
+  };
+  expect(
+    await f.planIdle({ implementation: draft, inspections: [inspection] }),
+  ).toEqual({
+    action: "finish",
+    requestId: goal.id,
+    leaseId: goal.revision,
+    commit: f.commit,
+    proposal: null,
+    implementation: { ...draft, releaseMode: "deploy" },
+    inspections: [inspection],
+  });
+  expect(f.turns).toHaveLength(1);
+  expect(f.results).toEqual([]);
+  expect(await readdir(f.root)).toEqual([]);
+});
+
+it("only drafts against an eligible goal and validated project inputs when idle", async () => {
+  await using f = await fixture({ "orumai:verify": "check" });
+  const subject = { goalId: goal.id, taskId: null };
+  const draft = { ...subject, ...implementation };
+  const { productionChange: _unused, ...work } = draft;
+  const plan = (fields: object = {}) =>
+    f.planIdle({ implementation: { ...draft, ...fields } });
+  expect(await plan()).toEqual({
+    action: "finish",
+    requestId: goal.id,
+    leaseId: goal.revision,
+    commit: f.commit,
+    proposal: null,
+    implementation: { ...work, releaseMode: "review" },
+  });
+  const failed = { action: "failed" };
+  for (const invalid of [
+    { goalId: crypto.randomUUID() },
+    { releaseMode: "deploy" },
+    { requirementIndices: [1] },
+    { prerequisiteIds: [crypto.randomUUID()] },
+  ])
+    expect(await plan(invalid)).toMatchObject(failed);
+  const noTask = {
+    ...subject,
+    reason: "satisfied",
+    summary: "Search is complete.",
+  };
+  expect(await f.planIdle({ implementation: draft, noTask })).toMatchObject(
+    failed,
+  );
+  f.subjects[0] = subject;
+  expect(await plan()).toMatchObject(failed);
+  f.subjects[0] = {
+    ...subject,
+    canDraft: false,
+    review: {
+      kind: "evidence",
+      title: "Release",
+      detail: "The release is unconfirmed.",
+    },
+  };
+  expect(await plan()).toMatchObject(failed);
+  f.subjects[0] = {
+    ...subject,
+    canDraft: true,
+    review: {
+      kind: "stale",
+      title: "Older scope",
+      detail: "The goal changed.",
+    },
+  };
+  expect(await plan()).toMatchObject(failed);
+  const taskId = crypto.randomUUID();
+  f.subjects[0] = { ...subject, canDraft: true, taskId };
+  expect(await plan({ taskId })).toMatchObject(failed);
+  f.subjects[0] = { ...subject, canDraft: true };
+  f.beforeReply.mockImplementationOnce(f.advanceBase);
+  expect(await plan()).toMatchObject(failed);
+}, 15_000);
+
+it("records an idle hold or completion, stays quiet without progress and requires a release mode only for drafts", async () => {
+  await using f = await fixture();
+  const subject = { goalId: goal.id, taskId: null };
+  const finish = {
+    action: "finish",
+    requestId: goal.id,
+    leaseId: goal.revision,
+    commit: f.commit,
+    proposal: null,
+  };
+  for (const reason of ["satisfied", "blocked", "no-progress"]) {
+    const noTask = { ...subject, reason, summary: "Published evidence." };
+    expect(await f.planIdle({ noTask })).toEqual(
+      reason === "no-progress" ? finish : { ...finish, noTask },
+    );
+  }
+  expect(
+    await f.planIdle({ implementation: { ...subject, ...implementation } }),
+  ).toMatchObject({
+    action: "failed",
+  });
+});
 
 for (const releaseMode of ["review", "deploy"]) {
   it(`derives ${releaseMode} from the published manifest while drafting a task`, async () => {
@@ -830,7 +992,7 @@ for (const releaseMode of ["review", "deploy"]) {
       },
       tasks: [task],
     });
-    f.replies.push({ implementation: draft, noTask: null });
+    f.replies.push({ ...quiet, implementation: draft });
     await (await f.worker.start())!.done;
     const { productionChange, ...work } = draft;
     expect(f.results[0]).toMatchObject({
@@ -847,7 +1009,7 @@ for (const releaseMode of ["review", "deploy"]) {
     expect(f.turns[0]).toMatchObject({
       outputSchema: {
         additionalProperties: false,
-        required: ["implementation", "noTask"],
+        required: ["implementation", "proposal", "noTask"],
         properties: {
           implementation: {
             anyOf: expect.arrayContaining([
@@ -872,13 +1034,16 @@ it("returns a pinned reason for stopping without a task or a decision", async ()
   });
   for (const [reason, summary] of [
     ["satisfied", "The published search.ts already deduplicates matches."],
-    ["blocked", "The owner must decide whether to include indirect files."],
+    [
+      "blocked",
+      "The index is unavailable until the external importer finishes.",
+    ],
     ["no-progress", "An existing task covers the remaining work."],
   ]) {
     const request = { ...claim(), implementation: true };
     const noTask = { reason, summary };
     f.queue.push(request);
-    f.replies.push({ implementation: null, noTask });
+    f.replies.push({ ...quiet, noTask });
     await (await f.worker.start())!.done;
     expect(f.results.at(-1)).toEqual({
       outcome: "completed",
@@ -902,12 +1067,14 @@ it("rejects ambiguous answers, invented or duplicate scope, and stale no-task no
       implementation: true,
       goal: { ...goal, requirements: ["Include direct files."] },
     });
-    f.replies.push(reply);
+    f.replies.push({ ...quiet, ...reply });
     await (await f.worker.start())!.done;
     expect(f.results.at(-1)).toMatchObject({ outcome: "failed" });
   };
   await inspect({ implementation, noTask });
-  await inspect({ implementation: null, noTask: null });
+  await inspect({ implementation, proposal });
+  await inspect({ proposal, noTask });
+  await inspect(quiet);
   await inspect({
     implementation: null,
     noTask: { ...noTask, releaseMode: "deploy" },
@@ -931,7 +1098,7 @@ it("rejects invented prerequisites, model-supplied release modes and unsupported
     { ...implementation, releaseMode: "deploy" },
   ]) {
     f.queue.push({ ...claim(), implementation: true });
-    f.replies.push({ implementation: reply, noTask: null });
+    f.replies.push({ ...quiet, implementation: reply });
     await (await f.worker.start())!.done;
   }
   expect(f.results).toMatchObject([
@@ -940,10 +1107,11 @@ it("rejects invented prerequisites, model-supplied release modes and unsupported
   ]);
   await using unsupported = await fixture();
   unsupported.queue.push({ ...claim(), implementation: true });
+  unsupported.replies.push({ ...quiet, implementation });
   await (await unsupported.worker.start())!.done;
   expect(unsupported.results[0]).toMatchObject({
     outcome: "failed",
     error: expect.stringContaining("release mode"),
   });
-  expect(unsupported.turns).toHaveLength(0);
+  expect(unsupported.turns).toHaveLength(1);
 }, 15000);

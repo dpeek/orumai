@@ -160,7 +160,7 @@ it("sends private Decisions invalidations to the owner browser for saved changes
   await post(planningResultApi, result, 204);
   expectSignals("owner");
 
-  await post(
+  const enabled = await post(
     decisionsApi,
     {
       action: "setAutomaticPlanning",
@@ -168,6 +168,22 @@ it("sends private Decisions invalidations to the owner browser for saved changes
       projectId: project.id,
       enabled: true,
       revision: null,
+    },
+    200,
+  );
+  expectSignals("owner and runner");
+  await post(automaticPlanningApi, { action: "start", project, commit }, 204);
+  expectSignals("none");
+  const [question] = (await enabled.json()).decisions;
+  await post(
+    decisionsApi,
+    {
+      action: "answer",
+      requestId: id(),
+      decisionId: question.id,
+      revision: question.revision,
+      choice: 1,
+      text: "",
     },
     200,
   );
