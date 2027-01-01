@@ -155,6 +155,13 @@ the daily idle check. Oru uses the saved answers and requirements for that
 goal. The proposal arrives in **Needs you** for your approval. Saving a
 direction cannot create, assign or release a task.
 
+When a proposal stages a change that needs separate production approval,
+Oru names the deferred operation in the proposal. After the preparation
+ships, **Needs you** shows a production review linked to that task and
+commit. A release held by the storage check also opens a review. Saving
+the direction skips the automatic task draft. The operator still needs
+to approve the exact release. This follow-up uses no daily planning turn.
+
 **Pause automatic planning for Orumai** discards pending automatic results,
 including drafts requested with a direction. You can still ask Oru directly
 while paused or after the daily turn. If another question is already being
@@ -468,8 +475,8 @@ deletions that predate tag items.
 The migration preserves `tags`, `item_tags` and existing change history.
 It repairs missing tag items, stale titles and missing publication keys.
 An ID collision or a tag item without a matching source tag stops the
-upgrade for inspection. The legacy Tasks and Files snapshots still include
-tags and their version counters continue to advance.
+upgrade for inspection. Tag edits in the initial workspace still advance
+the live Tasks and Files version counters used by the shared feed.
 
 Run `bun --no-env-file scripts/audit-tags.ts /path/to/snapshot.sqlite`
 before and after the single tag feed migration. Use a snapshot that already
@@ -620,8 +627,9 @@ are informational. Check attachments and backups separately.
 The old Links, Tasks and Files sync endpoints return HTTP 410. Reload an
 older tab to start using the shared feed. The Worker sends workspace
 notifications and no longer delivers snapshots to these Durable Objects
-or schedules retries. The HTTP lists, version counters and source records
-remain available.
+or schedules retries. The [delivery column migration](apps/web/drizzle/20270101220836_retire_task_file_delivery_columns/migration.sql)
+removes `projected_version` from `task_changes` and `file_changes`.
+The HTTP lists and shared feed continue to use the live `version` counters.
 
 Keep the three SQLite bindings and class exports until storage removal
 is approved. Removing a binding can delete its namespace. Only account
@@ -642,10 +650,10 @@ bun --no-env-file scripts/audit-soup.ts /path/to/migrated.sqlite
 bun --no-env-file --env-file=.env.production scripts/audit-soup.ts --production
 ```
 
-Exit code 0 means all checks passed. Code 1 flags gaps, invalid counters or
-undelivered Links entries. Code 2 means the audit could not run. Tasks and
-Files audits validate the live D1 `version` counters and work on snapshots
-with or without the retired `projected_version` columns.
+Exit code 0 means all checks passed. Code 1 flags gaps or invalid counters.
+Code 2 means the audit could not run. Tasks and Files audits validate the
+live D1 `version` counters and work on snapshots with or without the retired
+`projected_version` columns.
 Verify backups, attachments and object storage separately.
 
 The [Soup workspace rehearsal](doc/soup-workspace-rehearsal.md#verify-the-combined-soup-audit)
@@ -933,6 +941,27 @@ After confirming the new SHA, the release script signs a request to
 item feed from D1 starting at zero, validates each page and checks the
 project, task, file, link, tag and contact lists. It returns only health flags.
 The release fails if the feed is unreadable or a list is incomplete.
+
+### Storage changes requiring approval
+
+The Orumai runner checks the full Git diff from the live Worker to the
+candidate. It holds automatic releases that drop D1 tables or columns
+in active migrations or remove or change existing Durable Object bindings
+in `alchemy.run.ts`. Routine task approval cannot clear the hold.
+
+For a separately approved change, review the exact commits and confirm
+the affected writes are paused and the backup covers them. From the
+runner's source checkout, use the full live and candidate commit IDs.
+
+```sh
+bun --no-env-file scripts/approve-cutover.ts "$LIVE_SHA" "$CANDIDATE_SHA"
+oru runner --deploy-main
+```
+
+The verified manual release consumes the matching private, single-use
+`.alchemy/approved-cutover.json` before Alchemy runs. If either commit
+changes, inspect the new diff and replace any obsolete approval after
+review. Check integrity and the affected workflows before resuming writes.
 
 If Cloudflare rejects authentication during deployment, check `deploy.log`
 for the live SHA and Worker version comparison. When a new Worker version

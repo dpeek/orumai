@@ -2,7 +2,7 @@ import type { Database } from "bun:sqlite";
 import { readFileSync } from "node:fs";
 
 export const deliveryColumnsMigration = new URL(
-  "../../apps/web/drizzle-staged/retire-task-file-delivery-columns/migration.sql",
+  "../../apps/web/drizzle/20270101220836_retire_task_file_delivery_columns/migration.sql",
   import.meta.url,
 );
 

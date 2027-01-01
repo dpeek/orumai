@@ -7,10 +7,7 @@ import { Effect, Schema } from "effect";
 import { convertV4MiniflareOptions, Miniflare } from "miniflare";
 import { fileURLToPath } from "node:url";
 import type { WorkerEnv } from "../../../../alchemy.run.ts";
-import {
-  deliveryColumnsMigration,
-  retireDeliveryColumns,
-} from "../../../../scripts/fixtures/retire-delivery-columns.ts";
+import { deliveryColumnsMigration } from "../../../../scripts/fixtures/retire-delivery-columns.ts";
 import { fileNameHeader, filesApi, StoredFile } from "../files-contract.ts";
 import {
   itemChangesApi,
@@ -41,24 +38,17 @@ const expectIntegrity = (db: Database) => {
   expect(db.query("PRAGMA foreign_key_check").all()).toEqual([]);
 };
 
-it("keeps the staged file out of Alchemy discovery and drops both columns on a fresh database", async () => {
+it("includes both delivery column drops in the active Alchemy history", async () => {
   using db = new Database(":memory:");
   // This is the D1 migration directory passed to Alchemy in alchemy.run.ts.
   const directory = fileURLToPath(new URL("../../drizzle/", import.meta.url));
   const history = await Effect.runPromise(
     readMigrationRecords(directory).pipe(Effect.provide(BunServices.layer)),
   );
-  const stagedSql = await Bun.file(deliveryColumnsMigration).text();
-  expect(history.some(({ sql }) => sql === stagedSql)).toBe(false);
+  const retirement = await Bun.file(deliveryColumnsMigration).text();
+  expect(history.filter(({ sql }) => sql === retirement)).toHaveLength(1);
   for (const { sql } of history) db.exec(sql);
 
-  for (const table of counterTables)
-    expect(columns(db, table)).toEqual([
-      ["account_id"],
-      ["version"],
-      ["projected_version"],
-    ]);
-  retireDeliveryColumns(db);
   for (const table of counterTables)
     expect(columns(db, table)).toEqual([["account_id"], ["version"]]);
   expectIntegrity(db);
@@ -119,7 +109,15 @@ it("rolls back both drops when the second statement fails in a D1 batch", async 
 
 it("preserves populated records and replays Tasks, Files and Related from pre-drop cursors", async () => {
   using db = new Database(":memory:");
-  const { call, cookies, env, origin, request, signIn } = await setupWorker(
+  const {
+    applyRemainingMigrations,
+    call,
+    cookies,
+    env,
+    origin,
+    request,
+    signIn,
+  } = await setupWorker(
     db,
     {
       FILE_UPLOADS: {
@@ -128,6 +126,7 @@ it("preserves populated records and replays Tasks, Files and Related from pre-dr
         }),
       } as unknown as WorkerEnv["FILE_UPLOADS"],
     },
+    "retire_task_file_delivery_columns",
   );
   const cookie = cookies(await signIn(password));
   const headers = {
@@ -263,7 +262,7 @@ it("preserves populated records and replays Tasks, Files and Related from pre-dr
     ].map((table) => db.query(`SELECT * FROM ${table} ORDER BY 1, 2, 3`).all()),
   ];
   const baseline = records();
-  retireDeliveryColumns(db);
+  await applyRemainingMigrations();
   for (const table of counterTables)
     expect(columns(db, table)).toEqual([["account_id"], ["version"]]);
   expect(records()).toEqual(baseline);

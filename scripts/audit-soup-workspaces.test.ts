@@ -109,7 +109,7 @@ it("accounts for both copies of a shared item ID, legacy rows and retained clean
 it("fingerprints live Tasks and Files versions independently of retired delivery columns", async () => {
   using db = new Database(":memory:");
   await seedSoupWorkspaceFixture(db);
-  await upgradeSoupWorkspaceFixture(db);
+  await upgradeSoupWorkspaceFixture(db, { beforeDeliveryRetirement: true });
   const baseline = audit(db);
   expect(workspaceAuditHasGaps(baseline)).toBe(false);
 

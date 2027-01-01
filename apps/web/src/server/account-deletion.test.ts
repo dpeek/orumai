@@ -5,7 +5,6 @@ import {
 } from "@orumai/core/extension-auth";
 import { Database } from "bun:sqlite";
 import type { WorkerEnv } from "../../../../alchemy.run.ts";
-import { retireDeliveryColumns } from "../../../../scripts/fixtures/retire-delivery-columns.ts";
 import {
   deleteAccountPath,
   disablePilotPath,
@@ -324,7 +323,6 @@ it("revokes access atomically, preserves shared data and resumes an interrupted 
       "INSERT INTO extension_tokens (id, owner_id, digest, scope, created_at) VALUES ('token', $member, $tokenDigest, 'links', 1)",
     );
   })();
-  retireDeliveryColumns(sqlite);
   const db = fixture.env.DB;
   await writeProfile(
     db,

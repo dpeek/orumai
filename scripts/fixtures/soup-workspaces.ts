@@ -210,7 +210,11 @@ export async function seedSoupWorkspaceFixture(
 
 export async function upgradeSoupWorkspaceFixture(
   db: Database,
-  { beforeContacts = false, beforeMirrorRetirement = false } = {},
+  {
+    beforeContacts = false,
+    beforeMirrorRetirement = false,
+    beforeDeliveryRetirement = false,
+  } = {},
 ) {
   const root = new URL("../../apps/web/drizzle/", import.meta.url).pathname;
   const migrations = [...new Bun.Glob("*/migration.sql").scanSync(root)].sort();
@@ -223,6 +227,11 @@ export async function upgradeSoupWorkspaceFixture(
     if (
       beforeMirrorRetirement &&
       path.endsWith("_retire_task_view_mirror/migration.sql")
+    )
+      break;
+    if (
+      beforeDeliveryRetirement &&
+      path.endsWith("_retire_task_file_delivery_columns/migration.sql")
     )
       break;
     const sql = await Bun.file(root + path).text();

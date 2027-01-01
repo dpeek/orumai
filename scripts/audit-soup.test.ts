@@ -640,7 +640,6 @@ it("audits populated mirrored and canonical fixtures over D1 at expression depth
     });
 
     retireTaskViewMirror(db);
-    await migrateAfterMirrorDrop();
     const retired = await readProduction(0);
     expect(retired).toEqual(auditSoup(db));
     expect(retired.views).toMatchObject({
@@ -649,7 +648,7 @@ it("audits populated mirrored and canonical fixtures over D1 at expression depth
       hiddenTaskViewsWithoutItemKey: 1,
       missingItemKeys: 0,
     });
-    retireDeliveryColumns(db);
+    await migrateAfterMirrorDrop();
     expect(await readProduction(0)).toEqual(retired);
     const linkKey = "WHERE resource='item' AND id IN (SELECT id FROM links)";
     const { version } = db
