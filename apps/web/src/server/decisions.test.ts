@@ -152,6 +152,7 @@ function draftResult(
   prerequisiteIds: string[] = [],
   releaseMode: "review" | "deploy" = "review",
   requirementIndices = goal.requirements.map((_, index) => index),
+  productionChange?: string,
 ) {
   return {
     requestId,
@@ -161,6 +162,7 @@ function draftResult(
     proposal: null,
     reply: null,
     implementation: {
+      ...(productionChange && { productionChange }),
       requirementIndices,
       title: "Include project files",
       scope: "Offer a switch to include directly linked files.",
@@ -183,6 +185,7 @@ async function proposeImplementation(
   prerequisiteIds: string[] = [],
   releaseMode: "review" | "deploy" = "review",
   requirementIndices?: number[],
+  productionChange?: string,
 ) {
   const requestId = id();
   const queued = await f.snapshot({
@@ -199,6 +202,7 @@ async function proposeImplementation(
       prerequisiteIds,
       releaseMode,
       requirementIndices,
+      productionChange,
     ),
   );
   expect(result.status).toBe(204);
@@ -338,6 +342,7 @@ const createAttempt = async (
   goalId: string,
   releaseMode: "review" | "deploy",
   requirementIndices?: number[],
+  productionChange?: string,
 ) => {
   const g = (await f.snapshot()).goals.find((goal) => goal.id === goalId)!;
   const { offer, approve } = await proposeImplementation(
@@ -346,6 +351,7 @@ const createAttempt = async (
     [],
     releaseMode,
     requirementIndices,
+    productionChange,
   );
   const data = await f.snapshot(approve);
   const decision = data.decisions.find((d) => d.id === offer.id)!;
@@ -1428,6 +1434,88 @@ const draftAnswer = (d: { id: string; revision: string }) => ({
   choice: 0,
   text: "Check the current behavior first.",
   draftTask: true,
+});
+
+for (const held of [false, true]) {
+  it(`opens one production review after a ${held ? "held release" : "staging deployment"} without queuing more work`, async () => {
+    using db = new Database(":memory:");
+    const f = await automaticFixture(db);
+    const g = (await f.snapshot(f.create)).goals[0]!;
+    await f.toggle(true);
+    const change = "Drop the unused search index.";
+    const a = await createAttempt(
+      f,
+      g.id,
+      "deploy",
+      [],
+      held ? undefined : change,
+    );
+    if (!held)
+      expect(
+        (await getTask(f.env.DB, "owner", a.task.id))?.description,
+      ).toContain(change);
+    await a.report({ phase: "deployment" });
+    const result = held
+      ? ({
+          phase: "finished",
+          outcome: "deployment-failed",
+          delivery: {
+            candidateCommit: commit,
+            confirmedFailure: true,
+            approvalRequired: true,
+          },
+        } as const)
+      : ({
+          phase: "finished",
+          outcome: "deployed",
+          delivery: { resultCommit: commit },
+        } as const);
+    await a.report(result);
+    await a.report(result);
+    const snapshot = await f.snapshot();
+    const reviews = snapshot.decisions.filter((d) => d.productionReview);
+    expect(reviews).toMatchObject([
+      { productionReview: a.decision.id, status: "open", goalId: g.id, commit },
+    ]);
+    expect(reviews[0]!.rationale).toContain(held ? "held before" : change);
+    expect((await f.start()).status).toBe(204);
+    const saved = await f.snapshot(draftAnswer(reviews[0]!));
+    expect(saved.planning).toHaveLength(0);
+    expect(saved.tasks).toHaveLength(1);
+    expect(saved.decisions.find((d) => d.productionReview)?.status).toBe(
+      "answered",
+    );
+  });
+}
+
+it("does not prompt for a failed preparation, ordinary delivery or parked goal", async () => {
+  using db = new Database(":memory:");
+  const f = await automaticFixture(db);
+  const g = (await f.snapshot(f.create)).goals[0]!;
+  const change = "Remove the old table.";
+  const failed = await createAttempt(f, g.id, "deploy", [], change);
+  await failed.report({ phase: "deployment" });
+  await failed.report({
+    phase: "finished",
+    outcome: "deployment-failed",
+    delivery: { confirmedFailure: true },
+  });
+  const ordinary = await createAttempt(f, g.id, "deploy");
+  await ordinary.report({ phase: "deployment" });
+  await ordinary.report({ phase: "finished", outcome: "deployed" });
+  const parked = await createAttempt(f, g.id, "deploy", [], change);
+  await parked.report({ phase: "deployment" });
+  db.run(
+    "UPDATE planning_goals SET fields=json_set(fields,'$.state','achieved')",
+  );
+  await parked.report({
+    phase: "finished",
+    outcome: "deployed",
+    delivery: { resultCommit: commit },
+  });
+  expect(
+    (await f.snapshot()).decisions.filter((d) => d.productionReview),
+  ).toHaveLength(0);
 });
 
 it("saves a direction and requests one reviewable draft atomically across retries", async () => {

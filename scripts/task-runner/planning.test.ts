@@ -792,6 +792,7 @@ it("discards an automatic result when the published base changes during the turn
 });
 
 const implementation = {
+  productionChange: null,
   title: "Include direct files",
   rationale: "Support the approved search scope.",
   scope: "Include directly linked files.",
@@ -815,6 +816,8 @@ for (const releaseMode of ["review", "deploy"]) {
     };
     const draft = {
       ...implementation,
+      productionChange:
+        releaseMode === "deploy" ? "Remove the retired column." : null,
       prerequisiteIds: [task.id],
       requirementIndices: releaseMode === "review" ? [1] : [],
     };
@@ -829,10 +832,15 @@ for (const releaseMode of ["review", "deploy"]) {
     });
     f.replies.push({ implementation: draft, noTask: null });
     await (await f.worker.start())!.done;
+    const { productionChange, ...work } = draft;
     expect(f.results[0]).toMatchObject({
       outcome: "completed",
       commit: f.commit,
-      implementation: { ...draft, releaseMode },
+      implementation: {
+        ...work,
+        ...(productionChange && { productionChange }),
+        releaseMode,
+      },
       reply: null,
       proposal: null,
     });

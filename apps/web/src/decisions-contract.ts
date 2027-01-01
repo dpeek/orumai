@@ -202,10 +202,16 @@ const validRecommendation = Schema.makeFilter(
 );
 export const Proposal = Schema.Struct(proposal).check(validRecommendation);
 export type Proposal = typeof Proposal.Type;
+// Only the Worker can tie a production review to an approved implementation.
+export const StoredProposal = Schema.Struct({
+  ...proposal,
+  productionReview: Schema.optionalKey(ItemId),
+}).check(validRecommendation);
 
 const work = {
   title: TaskTitle,
   scope: text(8000),
+  productionChange: Schema.optionalKey(text(500)),
   exclusions: text(2000),
   checks: Schema.Array(text(500)).check(
     Schema.isMinLength(1),
@@ -235,7 +241,12 @@ export const ImplementationDraft = Schema.Struct({
 });
 export type ImplementationDraft = typeof ImplementationDraft.Type;
 export const ImplementationAnswer = Schema.Struct({
-  implementation: Schema.NullOr(ImplementationDraft),
+  implementation: Schema.NullOr(
+    Schema.Struct({
+      ...ImplementationDraft.fields,
+      productionChange: Schema.NullOr(text(500)),
+    }),
+  ),
   noTask: Schema.NullOr(noTask),
 }).check(
   Schema.makeFilter(
@@ -269,9 +280,20 @@ export const implementationDescription = ({
   scope,
   exclusions,
   checks,
-}: Pick<Implementation, "scope" | "exclusions" | "checks">) =>
+  productionChange,
+}: Pick<
+  Implementation,
+  "scope" | "exclusions" | "checks" | "productionChange"
+>) =>
   [
     scope,
+    ...(productionChange
+      ? [
+          "## Separate production approval required",
+          "Stage this change outside automatic deployment and leave it unapplied.",
+          productionChange,
+        ]
+      : []),
     "## Out of scope",
     exclusions,
     "## Acceptance checks",
@@ -295,7 +317,7 @@ export const DecisionEvent = Schema.Struct({
 export type DecisionEvent = typeof DecisionEvent.Type;
 export const Decision = Schema.Struct({
   ...record,
-  ...proposal,
+  ...StoredProposal.fields,
   goalId: ItemId,
   status: Schema.Literals(["open", "answered", "declined", "deferred"]),
   deferredUntil: Schema.NullOr(Schema.Int),

@@ -9,6 +9,10 @@ import {
   writeFile,
 } from "node:fs/promises";
 import { basename, join } from "node:path";
+import {
+  authorizeCutover,
+  CutoverApprovalRequired,
+} from "../production-cutover.ts";
 import type { ProductionDeployment } from "./cloudflare.ts";
 import { notifyDeploymentChange } from "./deployments.ts";
 import { GitSha } from "./git.ts";
@@ -35,6 +39,7 @@ const Release = Schema.fromJsonString(
       diagnostic: Schema.optionalKey(Schema.String),
       retrySafe: Schema.optionalKey(Schema.Boolean),
       repairAllowed: Schema.optionalKey(Schema.Boolean),
+      approvalRequired: Schema.optionalKey(Schema.Literal(true)),
     }),
   ]),
 );
@@ -47,6 +52,7 @@ class ReleaseError extends Error {
     readonly diagnostic: string,
     readonly retrySafe: boolean,
     readonly repairAllowed: boolean,
+    readonly approvalRequired?: true,
   ) {
     super(message);
   }
@@ -63,6 +69,7 @@ const ScriptResult = Schema.fromJsonString(
       diagnostic: Schema.String,
       retrySafe: Schema.Boolean,
       repairAllowed: Schema.Boolean,
+      approvalRequired: Schema.optionalKey(Schema.Literal(true)),
     }),
   ]),
 );
@@ -77,6 +84,7 @@ export async function productionDeployer(options: {
   buildUrl?: string;
   environment?: Record<string, string | undefined>;
   legacyScript?: string;
+  automaticBaseline?: (signal: AbortSignal) => Promise<string>;
   interrupted?: () => Promise<string>;
 }) {
   const { directory, remote, source, signal, baseBranch } = options;
@@ -185,6 +193,18 @@ export async function productionDeployer(options: {
         ["checkout", "--quiet", "--detach", sha],
         attemptSignal,
       );
+      // Inspect the full branch clone with installed runner code, before
+      // running any candidate scripts. The manual release checks the exact
+      // pair and consumes its receipt after verification in the deploy script.
+      if (!verify && options.automaticBaseline) {
+        const from = await options.automaticBaseline(attemptSignal);
+        await authorizeCutover(
+          (...args) => git(checkout, args, attemptSignal),
+          source,
+          false,
+          { from, to: sha },
+        );
+      }
       const scripts = await projectScripts(checkout);
       const deployArgs =
         !scripts.deploy && options.legacyScript
@@ -237,6 +257,7 @@ export async function productionDeployer(options: {
           result.diagnostic,
           result.retrySafe,
           result.repairAllowed,
+          result.approvalRequired,
         );
       }
       const result = await readResult();
@@ -246,11 +267,20 @@ export async function productionDeployer(options: {
           result.diagnostic,
           result.retrySafe,
           result.repairAllowed,
+          result.approvalRequired,
         );
       await log.write(`\nDeployment script succeeded for ${sha}.\n`);
       return result?.versionId;
     } catch (error) {
       if (error instanceof ReleaseError || signal.aborted) throw error;
+      if (error instanceof CutoverApprovalRequired)
+        throw new ReleaseError(
+          error.message,
+          error.message,
+          false,
+          false,
+          true,
+        );
       const message = error instanceof Error ? error.message : String(error);
       const diagnostic = applying
         ? `The deployment script did not return a confirmed result for ${sha}.`
@@ -303,6 +333,9 @@ export async function productionDeployer(options: {
               diagnostic: error.diagnostic,
               retrySafe: error.retrySafe,
               repairAllowed: error.repairAllowed,
+              ...(error.approvalRequired && {
+                approvalRequired: true as const,
+              }),
             }
           : {}),
       };
@@ -380,6 +413,9 @@ export async function productionDeployer(options: {
             diagnostic: receipt.diagnostic,
             retrySafe: receipt.retrySafe,
             repairAllowed: receipt.repairAllowed,
+            ...(receipt.approvalRequired && {
+              approvalRequired: true as const,
+            }),
           };
         if (active) return;
         const detail = await options.interrupted?.();

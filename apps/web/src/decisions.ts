@@ -270,6 +270,7 @@ export const canDraftTaskAfterAnswer = (model: Model) => {
     data &&
     decision &&
     !decision.implementation &&
+    !decision.productionReview &&
     !decision.approvedTaskId &&
     effectiveStatus(decision, model.now) === "open" &&
     goal &&

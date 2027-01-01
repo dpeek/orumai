@@ -66,6 +66,7 @@ const EvidenceUrl = DeploymentUrl.check(
   }),
 );
 export const DeliveryDetails = Schema.Struct({
+  approvalRequired: Schema.optionalKey(Schema.Literal(true)),
   summary: Schema.optionalKey(TaskRunSummary),
   candidateCommit: Schema.optionalKey(Commit),
   resultCommit: Schema.optionalKey(Commit),

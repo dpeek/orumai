@@ -194,6 +194,8 @@ const decisionLabel = (data: Data, decision: Decision, now: number) => {
     const goal = data.goals.find((g) => g.id === decision.goalId);
     if (goal && !isActiveGoal(goal)) return "On hold · Goal " + goal.state;
   }
+  if (decision.productionReview && status === "open")
+    return "Production review";
   if (!decision.implementation) return statusLabels[status];
   if (status !== "open") return "Task proposal · " + statusLabels[status];
   if (approvalIssue(data, decision)) return "Task proposal · Needs revision";
@@ -391,7 +393,7 @@ const list = (model: Model, data: Data, h: H) => {
             title: d.question,
             context: [
               names.get(d.projectId),
-              tab === "history" || d.implementation
+              tab === "history" || d.implementation || d.productionReview
                 ? decisionLabel(data, d, model.now)
                 : goals.get(d.goalId),
             ]
@@ -1193,6 +1195,14 @@ const implementationReview = (
   const task = approvedTask(data, decision);
   const description = h.div.class("decision-implementation").children(
     detailSection({ title: "Scope", content: h.p.children(offer.scope) }, h),
+    offer.productionChange &&
+      detailSection(
+        {
+          title: "Separate production approval required",
+          content: h.p.children(offer.productionChange),
+        },
+        h,
+      ),
     detailSection(
       { title: "Out of scope", content: h.p.children(offer.exclusions) },
       h,
@@ -1313,9 +1323,11 @@ const approval = (
         .children(
           model.note.trim()
             ? "Send or discard your message before deciding."
-            : deploy
-              ? "Oru will implement one task, push to the base branch and deploy after checks pass."
-              : "Oru will implement one task and publish a branch for review. You decide when to merge.",
+            : deploy && decision.implementation?.productionChange
+              ? "Oru will deploy the preparation after checks. The staged change will return to Needs you for separate review."
+              : deploy
+                ? "Oru will implement one task, push to the base branch and deploy after checks pass."
+                : "Oru will implement one task and publish a branch for review. You decide when to merge.",
         ),
     h.div.class("decision-actions").children(
       issue

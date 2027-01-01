@@ -46,6 +46,7 @@ const implementationPrompt = [
   "Use noTask when the goal is satisfied (satisfied), progress needs an owner decision, access or an external prerequisite (blocked), or no useful change remains for this runner (no-progress). Give a short summary with the evidence and, when relevant, the exact action or new fact needed to proceed. Do not repeat a blocked experiment in the same environment, duplicate existing work, or create a task just to verify a report or collect more proof.",
   "For an implementation, explain the concrete change and why it matters. Give a short title, rationale, sources, scope, exclusions and acceptance checks that test the result. Use prerequisiteIds only for unfinished tasks in recentTasks that must finish first. Use an empty list if none. The owner reviews the task verbatim. Keep discussion and private data out of the title, scope, exclusions and checks. Never include release or queue instructions.",
   "Set requirementIndices to the unique zero-based positions in goal.requirements that this task directly implements and checks. Use [] for enabling work that closes no requirement. Exclude requirements merely discussed, preserved or left to a later task.",
+  "If a change needs separate owner approval for production, scope this task to staging it outside automatic deployment. Set productionChange to a concise description of the exact deferred operation and its impact. The owner will see that decision after delivery. Otherwise set productionChange to null. Never rely on exclusions alone to hold a production change.",
 ].join("\n\n");
 
 const Reply = Schema.Struct({
@@ -211,11 +212,16 @@ async function plan(
       )
     )
       throw new Error("Unavailable prerequisite.");
+    const { productionChange, ...work } = draft;
     return {
       commit: revision.commit,
       proposal: null,
       reply: null,
-      implementation: { ...draft, releaseMode },
+      implementation: {
+        ...work,
+        ...(productionChange && { productionChange }),
+        releaseMode,
+      },
     };
   }
   return {

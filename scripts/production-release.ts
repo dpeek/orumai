@@ -5,6 +5,10 @@ import { access, mkdtemp, open, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { setTimeout } from "node:timers/promises";
+import {
+  authorizeCutover,
+  CutoverApprovalRequired,
+} from "./production-cutover.ts";
 import { verifyLiveItemFeed } from "./replica-release.ts";
 import { GitSha } from "./task-runner/git.ts";
 import { commandEnv, gitEnv } from "./task-runner/workflow.ts";
@@ -161,6 +165,14 @@ export async function orumaiDeployment(source: string, signal: AbortSignal) {
     },
     // Old, already-published Orumai commits can still have pending release journals.
     legacyScript: join(source, "scripts", "production-release.ts"),
+    automaticBaseline: async (attemptSignal: AbortSignal) => {
+      const { sha } = await readProductionHealth(attemptSignal);
+      if (!sha)
+        throw new Error(
+          "Could not determine the live commit before deployment.",
+        );
+      return sha;
+    },
     interrupted: async () => {
       const health = await readProductionHealth(signal, 2_000).catch(
         () => undefined,
@@ -185,7 +197,7 @@ export async function deployProduction(options: {
     signal.throwIfAborted();
     const command = Bun.spawn(["git", ...args], {
       cwd: checkout,
-      env: { ...commandEnv, ...gitEnv },
+      env: { ...commandEnv, ...gitEnv, GIT_NO_REPLACE_OBJECTS: "1" },
       stdin: "ignore",
       stderr: "inherit",
       signal: AbortSignal.any([signal, AbortSignal.timeout(30_000)]),
@@ -220,6 +232,7 @@ export async function deployProduction(options: {
   let applying = false;
   let applied = false;
   let authFailed = false;
+  let cutover = false;
   let diagnostic: string | undefined;
   try {
     await requireProductionEnv(envFile);
@@ -255,16 +268,19 @@ export async function deployProduction(options: {
       !(await Bun.file(
         join(checkout, "apps/web/src/replica-release-proof.ts"),
       ).exists());
-    let replicaProbeKey: string | undefined;
-    if (!legacy) {
-      if (!baseline)
-        throw new Error("Could not read the live release before deployment.");
-      replicaProbeKey = randomBytes(32).toString("base64url");
-    }
+    const replicaProbeKey = legacy
+      ? undefined
+      : randomBytes(32).toString("base64url");
     if ((await readBase()) !== sha)
       throw new Error(
         `origin/${baseBranch} moved away from ${sha} before deployment.`,
       );
+    if (!baseline?.sha)
+      throw new Error("Could not determine the live commit before deployment.");
+    cutover = await authorizeCutover(git, source, verified, {
+      from: baseline.sha,
+      to: sha,
+    });
     const apply = async () => {
       signal.throwIfAborted();
       applying = true;
@@ -359,6 +375,7 @@ export async function deployProduction(options: {
 
     let failed = await apply();
     if (
+      !cutover &&
       failed?.rejected &&
       baseline?.sha &&
       baseline.versionId &&
@@ -401,20 +418,26 @@ export async function deployProduction(options: {
     return versionId;
   } catch (error) {
     if (!signal.aborted) {
+      const held = error instanceof CutoverApprovalRequired;
+      if (held) diagnostic = error.message;
       const health =
         applying && !diagnostic
           ? await readProductionHealth(signal, 2_000).catch(() => undefined)
           : undefined;
       await saveResult({
         status: "failure",
+        ...(held && { approvalRequired: true }),
         diagnostic:
           diagnostic ??
           (applying
             ? `${applied ? "Alchemy finished but the health check did not confirm the release." : "Alchemy did not return a confirmed result."} ${health?.sha ? `Production reports ${health.sha}.` : "The live SHA could not be confirmed."}`
             : `Orumai release preparation failed before deployment for ${sha}.`),
-        retrySafe: !applying,
+        retrySafe: !held && !cutover && !applying,
         repairAllowed:
-          !authFailed && (!applying || applied || diagnostic !== undefined),
+          !held &&
+          !cutover &&
+          !authFailed &&
+          (!applying || applied || diagnostic !== undefined),
       });
     }
     throw error;

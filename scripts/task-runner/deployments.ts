@@ -515,8 +515,13 @@ export async function watchDeployments(options: {
           reason =
             production.reason ??
             `Cloudflare reported ${production.conclusion}.`;
+        const needsApproval =
+          production?.conclusion === "failure" && production.approvalRequired;
+        if (needsApproval)
+          reason = `Release of ${sha} is on hold for separate production approval.`;
         if (
           production?.conclusion === "failure" &&
+          !needsApproval &&
           deployment.direct &&
           !deployment.repair &&
           !deployment.recovery &&
@@ -582,6 +587,9 @@ export async function watchDeployments(options: {
                         ...evidence,
                         attempt,
                         confirmedFailure: !!production?.conclusion,
+                        ...(needsApproval && {
+                          approvalRequired: true as const,
+                        }),
                       },
                     }
                   : {}),

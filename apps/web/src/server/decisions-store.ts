@@ -9,6 +9,7 @@ import {
   Implementation,
   PlanningNote,
   Proposal,
+  StoredProposal,
   ReviewedRequirements,
   automaticPlanningPilot,
   goalTaskLimit,
@@ -64,7 +65,9 @@ const planningNote = `(SELECT json_extract(j.proposal_context, '$.noTask')
     AND j.status = 'completed' AND j.decision_id IS NULL
     AND j.repository_url = p.repository_url AND j.base_branch = p.base_branch
   ORDER BY j.created_at DESC, j.rowid DESC LIMIT 1)`;
-export const automaticGoal = `${activeGoal} AND ${planningNote} IS NULL`;
+export const automaticGoal = `${activeGoal} AND ${planningNote} IS NULL
+  AND NOT EXISTS (SELECT 1 FROM decisions review WHERE review.goal_id = g.id
+    AND review.status IN ('open', 'deferred') AND json_extract(review.proposal, '$.productionReview') IS NOT NULL)`;
 
 export const outstandingAutomaticDecision = (
   projectId: string,
@@ -159,7 +162,7 @@ type AttemptRow = Pick<
 
 const decodeGoal = Schema.decodeUnknownSync(Schema.fromJsonString(GoalFields));
 const decodeProposal = Schema.decodeUnknownSync(
-  Schema.fromJsonString(Proposal),
+  Schema.fromJsonString(StoredProposal),
 );
 const decodeImplementation = Schema.decodeUnknownSync(
   Schema.fromJsonString(Implementation),
@@ -841,6 +844,7 @@ export async function applyDecision(
          FROM decisions d JOIN planning_goals g ON g.id = d.goal_id
          JOIN automatic_planning_settings s ON s.project_id = g.project_id
          WHERE d.id = ?6 AND d.revision = ?7 AND s.enabled = 1
+           AND json_extract(d.proposal, '$.productionReview') IS NULL
            AND json_array_length(${linkedTaskIds}) < ${goalTaskLimit}
            AND NOT EXISTS (SELECT 1 FROM planning_jobs busy WHERE busy.goal_id = g.id
              AND busy.decision_id IS NULL AND busy.status IN ('queued','active'))`,

@@ -8,8 +8,10 @@ import {
   replicaProbePath,
   verifyReplicaProbe,
 } from "../../apps/web/src/replica-release-proof.ts";
+import { approveCutover } from "../production-cutover.ts";
 import {
   deployProduction,
+  orumaiDeployment,
   rejectedWorkerUpload,
 } from "../production-release.ts";
 import { PublishQueue } from "./publish-queue.ts";
@@ -75,6 +77,10 @@ it.each([
   "the web build is required",
   "item feed failed",
   "legacy success",
+  "missing live SHA",
+  "automatic drop",
+  "approved manual drop",
+  "retired namespace",
   "second rejection",
   "main advanced",
   "live version changed",
@@ -87,6 +93,12 @@ it.each([
   "auth interrupted",
 ] as const)("handles a Worker release when %s", async (scenario) => {
   const needsBuild = scenario === "the web build is required";
+  const drop =
+    scenario === "automatic drop" || scenario === "approved manual drop";
+  const held =
+    scenario === "missing live SHA" ||
+    scenario === "automatic drop" ||
+    scenario === "retired namespace";
   const auth = scenario.startsWith("auth ");
   const authLive =
     scenario === "auth target live" || scenario === "auth feed failed";
@@ -145,7 +157,7 @@ it.each([
         appendFileSync(file, process.env.ORUMAI_RELEASE_SHA + "\\n");
         if (process.env.ORUMAI_REPLICA_PROBE_KEY)
           await Bun.write(${JSON.stringify(key)}, process.env.ORUMAI_REPLICA_PROBE_KEY);
-        if (${!needsBuild} && (!retry || ${scenario === "second rejection"})) {
+        if (${!needsBuild && !drop} && (!retry || ${scenario === "second rejection"})) {
           console.log(${JSON.stringify(applyReport)});
           console.log("sensitive-fixture-value");
           process.exitCode = 1;
@@ -156,6 +168,29 @@ it.each([
     command(["git", "config", "user.name", "Fixture"]);
     command(["git", "config", "user.email", "fixture@example.test"]);
     command(["git", "config", "commit.gpgsign", "false"]);
+    const stack = join(source, "alchemy.run.ts");
+    const oldBinding =
+      'SAVED_LINKS: Cloudflare.DurableObject<SavedLinks>("SavedLinks", {storage:"sqlite"}),';
+    await writeFile(stack, `const env = { ${oldBinding} };`);
+    command(["git", "add", "."]);
+    command(["git", "commit", "--quiet", "-m", "Live"]);
+    const oldSha = command(["git", "rev-parse", "HEAD"]);
+    if (drop) {
+      const migration = join(source, "apps/web/drizzle/20270101000000_cleanup");
+      await mkdir(migration, { recursive: true });
+      await writeFile(
+        join(migration, "migration.sql"),
+        "DROP TABLE link_changes;",
+      );
+      command(["git", "add", "."]);
+      command(["git", "commit", "--quiet", "-m", "Pending migration"]);
+    }
+    // A harmless subsequent commit must not bypass an earlier pending drop.
+    await writeFile(
+      stack,
+      `const env = { ${scenario === "retired namespace" ? "" : oldBinding}
+      INBOX_UPDATES: Cloudflare.DurableObject("InboxUpdates") };`,
+    );
     command(["git", "add", "."]);
     command(["git", "commit", "--quiet", "-m", "Candidate"]);
     const sha = command(["git", "rev-parse", "HEAD"]);
@@ -204,14 +239,14 @@ it.each([
       });
       return;
     }
-    const oldSha = "b".repeat(40);
+    if (drop) await approveCutover(source, { from: oldSha, to: sha });
     const stop = new AbortController();
     let reads = 0;
     let probes = 0;
     vi.stubGlobal("fetch", async (url: URL, init: RequestInit) => {
       if (url.pathname === replicaProbePath) {
         probes++;
-        expect(reads).toBe(auth ? 2 : 3);
+        expect(reads).toBe(auth || drop ? 2 : 3);
         const secret = await readFile(key, "utf8");
         expect(
           await verifyReplicaProbe(new Request(url, init), secret, sha),
@@ -239,10 +274,15 @@ it.each([
         stop.abort();
       if (reads === 2 && scenario === "auth health unavailable")
         throw new Error("sensitive-fixture-value");
-      const deployed = reads >= 3 || (reads === 2 && authLive);
+      const deployed = reads >= 3 || (reads === 2 && (authLive || drop));
       return Response.json({
         ok: true,
-        sha: deployed || scenario === "auth same SHA unchanged" ? sha : oldSha,
+        sha:
+          scenario === "missing live SHA"
+            ? undefined
+            : deployed || scenario === "auth same SHA unchanged"
+              ? sha
+              : oldSha,
         versionId: deployed
           ? "deployed"
           : reads === 2 && scenario === "live version changed"
@@ -256,10 +296,39 @@ it.each([
       checkout: source,
       source,
       baseBranch: "main",
-      verified: true,
+      verified: scenario !== "automatic drop",
       signal: AbortSignal.any([stop.signal, AbortSignal.timeout(10_000)]),
     });
-    if (scenario === "success" || scenario === "legacy success") {
+    if (held) {
+      await expect(release).rejects.toThrow(
+        scenario === "missing live SHA"
+          ? "live commit"
+          : "Separate owner approval",
+      );
+      const failure = await Bun.file(resultFile).json();
+      expect(failure.status).toBe("failure");
+      if (scenario === "missing live SHA")
+        expect(failure.approvalRequired).toBeUndefined();
+      else
+        expect(failure).toMatchObject({
+          approvalRequired: true,
+          retrySafe: false,
+          repairAllowed: false,
+        });
+      expect(await Bun.file(attempts).exists()).toBe(false);
+      if (drop)
+        expect(
+          await Bun.file(
+            join(source, ".alchemy/approved-cutover.json"),
+          ).exists(),
+        ).toBe(true);
+      return;
+    } else if (scenario === "approved manual drop") {
+      await expect(release).resolves.toBe("deployed");
+      expect(
+        await Bun.file(join(source, ".alchemy/approved-cutover.json")).exists(),
+      ).toBe(false);
+    } else if (scenario === "success" || scenario === "legacy success") {
       await expect(release).resolves.toBe("deployed");
       expect(probes).toBe(scenario === "success" ? 2 : 0);
       expect(await Bun.file(resultFile).json()).toEqual({
@@ -384,6 +453,13 @@ it("deploys the confirmed project branch through its script and resumes from the
     await writeFile(
       join(source, "deploy.ts"),
       `import { appendFileSync } from "node:fs";
+      if (process.env.HOLD_CUTOVER) {
+        await Bun.write(process.env.ORUMAI_DEPLOY_RESULT, JSON.stringify({
+          status: "failure", diagnostic: "Needs approval",
+          retrySafe: false, repairAllowed: false, approvalRequired: true
+        }));
+        process.exit(1);
+      }
       const head = Bun.spawnSync(["git", "rev-parse", "HEAD"]);
       if (!head.success) process.exit(1);
       appendFileSync(${JSON.stringify(attempts)}, head.stdout);
@@ -464,6 +540,58 @@ it("deploys the confirmed project branch through its script and resumes from the
         reason: expect.stringContaining("Could not confirm task approval"),
       }),
     );
+    // A confirmed hold survives a restart. It needs an owner decision,
+    // never diagnostic recovery by the agent that published the candidate.
+    const hold = join(root, "cutover");
+    await mkdir(hold);
+    await savePendingDeployment(root, hold, {
+      ...approval,
+      sha,
+      origin,
+      repository,
+      sessionId: crypto.randomUUID(),
+      direct: true,
+      approvedRelease: "deploy",
+    });
+    const holding = await productionDeployer({
+      ...options,
+      environment: { HOLD_CUTOVER: "1" },
+    });
+    await holding.observe(sha, hold, false, async () => {});
+    await holding.close();
+    const recover = vi.fn(async () => "Unexpected recovery.");
+    const heldReports: unknown[] = [];
+    await expect(
+      watchDeployments({
+        directory: root,
+        origin,
+        repository,
+        signal: options.signal,
+        implementationFinished: AbortSignal.abort(),
+        release: restarted.observe,
+        recover,
+        complete: async () => {
+          throw new Error("Wrong completion path");
+        },
+        report: async (_taskId, _runId, update) => {
+          heldReports.push(update);
+          return "updated";
+        },
+      }),
+    ).rejects.toThrow("deployment failed");
+    expect(recover).not.toHaveBeenCalled();
+    expect(heldReports).toMatchObject([
+      {
+        phase: "finished",
+        outcome: "deployment-failed",
+        delivery: {
+          attempt: "implementation",
+          candidateCommit: sha,
+          approvalRequired: true,
+          confirmedFailure: true,
+        },
+      },
+    ]);
     const queue = new PublishQueue();
     const automatic = queue.request();
     const manual = await productionDeployer({
@@ -480,8 +608,40 @@ it("deploys the confirmed project branch through its script and resumes from the
     next.release();
     await manual.close();
     await restarted.close();
+
+    // The installed Orumai runner catches the entire pending range even
+    // with a project script that does not implement the cutover check.
+    const migrations = join(source, "apps/web/drizzle/20270101120000_removed");
+    await mkdir(migrations, { recursive: true });
+    await writeFile(
+      join(migrations, "migration.sql"),
+      "ALTER TABLE task_changes DROP COLUMN projected_version;",
+    );
+    git("add", ".");
+    git("commit", "-m", "Remove delivery column");
+    git("commit", "--allow-empty", "-m", "Newer change");
+    const candidate = git("rev-parse", "HEAD");
+    const protectedRun = join(root, "protected");
+    await mkdir(protectedRun);
+    const config = join(root, "fixture.env");
+    await writeFile(config, "");
+    vi.stubEnv("ORUMAI_DEPLOY_ENV_FILE", config);
+    vi.stubGlobal("fetch", async () => Response.json({ ok: true, sha }));
+    const installed = await productionDeployer({
+      ...options,
+      ...(await orumaiDeployment(source, options.signal)),
+    });
+    await installed.observe(candidate, protectedRun);
+    await installed.close();
+    expect(await installed.observe(candidate, protectedRun)).toMatchObject({
+      conclusion: "failure",
+      approvalRequired: true,
+      diagnostic: expect.stringContaining("D1 storage removal"),
+    });
     expect(await readFile(attempts, "utf8")).toBe(sha + "\n");
   } finally {
+    vi.unstubAllGlobals();
+    vi.unstubAllEnvs();
     await rm(root, { recursive: true, force: true });
   }
 });

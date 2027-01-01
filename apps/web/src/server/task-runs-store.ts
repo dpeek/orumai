@@ -73,6 +73,56 @@ function writeDeliveryEvidence(
     );
 }
 
+// Run immediately after the immutable delivery write. Its changes() guard
+// prevents duplicate questions on a lost response. An edited task, stale
+// repository target or parked goal must not ask for a production change.
+function productionReview(
+  db: D1Database,
+  target: readonly [string, string, string],
+  revision: string,
+  now: number,
+  held: boolean,
+) {
+  return db
+    .prepare(
+      `INSERT INTO decisions (id, goal_id, revision, proposal, status, created_at, updated_at, commit_sha)
+     SELECT ?4, g.id, ?5, json_object(
+       'productionReview', d.id,
+       'question', 'Proceed with a manual production change for “' || substr(json_extract(d.implementation, '$.title'), 1, 100) || '”?',
+       'rationale', CASE WHEN ?8 THEN 'The release was held before applying any changes. '
+                        ELSE 'The preparation shipped. ' END ||
+         coalesce(json_extract(d.implementation, '$.productionChange'), 'Review the pending storage removal in the candidate commit.') ||
+         ' Saving this direction leaves production unchanged. The operator must verify the change and approve the exact release separately.',
+       'options', json_array('Proceed to manual review and cutover after the required checks.', 'Keep the production change on hold.'),
+       'recommended', 1,
+       'sources', json_array('Approved task · ' || ?2, 'Delivery · ' || ?3,
+         'Commit · ' || coalesce(json_extract(x.evidence, '$.resultCommit'), json_extract(x.evidence, '$.candidateCommit'), 'unavailable'))
+     ), 'open', ?6, ?6, coalesce(json_extract(x.evidence, '$.resultCommit'), json_extract(x.evidence, '$.candidateCommit'))
+     FROM task_approvals a
+     JOIN decisions d ON d.id = a.decision_id AND d.status = 'answered'
+     JOIN planning_goals g ON g.id = d.goal_id AND g.project_id = a.project_id
+     JOIN task_projects p ON p.id = a.project_id AND p.repository_url = a.repository_url AND p.base_branch = a.base_branch
+     JOIN decision_delivery_attempts x ON x.decision_id = d.id AND x.run_id = ?3 AND x.finished_at = ?6
+     JOIN items i ON i.account_id = ?1 AND i.id = ?2 AND i.revision = ?7
+     WHERE changes() = 1 AND a.actor_id = ?1 AND a.task_id = ?2 AND a.release_mode = 'deploy'
+       AND coalesce(json_extract(g.fields, '$.state'), 'active') = 'active'
+       AND EXISTS (SELECT 1 FROM json_each(g.fields, '$.taskIds') WHERE value = ?2)
+       AND ((?8 AND x.outcome = 'failed' AND json_extract(x.evidence, '$.approvalRequired') = 1)
+         OR (NOT ?8 AND x.outcome = 'deployed' AND json_extract(d.implementation, '$.productionChange') IS NOT NULL))
+       AND NOT EXISTS (SELECT 1 FROM decisions previous WHERE previous.goal_id = g.id
+         AND json_extract(previous.proposal, '$.productionReview') = d.id)
+     LIMIT 1`,
+    )
+    .bind(
+      ...target,
+      crypto.randomUUID(),
+      crypto.randomUUID(),
+      now,
+      revision,
+      Number(held),
+    );
+}
+
 export const latestTaskDeployment = (db: D1Database, account: string) =>
   db
     .prepare(
@@ -448,6 +498,10 @@ export const updateTaskRun = async (
         : "failed";
   const otherPhase =
     update.outcome === "publish-failed" ? "implementation" : null;
+  const held =
+    update.outcome === "deployment-failed" &&
+    confirmedFailure === true &&
+    evidence.approvalRequired === true;
   const results = await db.batch<{ reason: string | null }>([
     db
       .prepare(
@@ -521,6 +575,9 @@ export const updateTaskRun = async (
       "changes() = 1 AND finished_at = ?5 AND outcome = ?8",
       update.outcome,
     ),
+    ...(deployed || held
+      ? [productionReview(db, target, revision, now, held)]
+      : []),
     db
       .prepare(`SELECT reason FROM task_runs WHERE ${match} AND outcome = ?4`)
       .bind(account, taskId, runId, update.outcome),

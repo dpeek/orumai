@@ -35,6 +35,7 @@ export type ProductionDeployment = {
   readonly diagnostic?: string;
   readonly retrySafe?: boolean;
   readonly repairAllowed?: boolean;
+  readonly approvalRequired?: true;
   readonly versionId?: string;
 };
 

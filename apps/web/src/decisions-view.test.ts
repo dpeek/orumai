@@ -179,6 +179,22 @@ it.effect("explains whether saving a direction requests a draft", () =>
     });
     withoutDraft.expect(detail).toHaveText(/No tasks start/);
     withoutDraft.click(button("Save direction")).emitted(answer);
+    const review = yield* routeScene(route, {
+      ...pilot,
+      data: {
+        ...pilot.data,
+        decisions: [
+          { ...data.decisions[0]!, productionReview: crypto.randomUUID() },
+        ],
+      },
+    });
+    review
+      .expect(HtmlLocator.role("button", { name: /Production review/ }))
+      .toHaveAttribute("aria-current", "page");
+    review
+      .expect(HtmlLocator.label("Have Oru draft a task for my review"))
+      .toBeAbsent();
+    review.click(button("Save direction")).emitted(answer);
   }),
 );
 
