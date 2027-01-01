@@ -868,12 +868,8 @@ it("shares an empty area of a populated initial workspace while legacy capture s
     ).status,
   ).toBe(201);
 
-  const erase = { getByName: () => ({ eraseAccount: async () => {} }) };
   Object.assign(env, {
     FILE_UPLOADS: { list: async () => ({ objects: [], truncated: false }) },
-    SAVED_LINKS: erase,
-    FILES_INDEX: erase,
-    TASKS_REPLICA: erase,
     INBOX_UPDATES: {
       getByName: () => ({
         disconnectAccount: async () => {},

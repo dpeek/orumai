@@ -268,22 +268,15 @@ const migrateRestoredD1 = async (storage: string, restore: string) => {
   return path;
 };
 
-const closeoutBindings = () => {
-  const namespace = {
+const closeoutBindings = () => ({
+  FILE_UPLOADS: { list: async () => ({ objects: [], truncated: false }) },
+  INBOX_UPDATES: {
     getByName: () => ({
       disconnectAccount: async () => {},
       publish: async () => {},
-      eraseAccount: async () => {},
     }),
-  };
-  return {
-    FILE_UPLOADS: { list: async () => ({ objects: [], truncated: false }) },
-    INBOX_UPDATES: namespace,
-    SAVED_LINKS: namespace,
-    FILES_INDEX: namespace,
-    TASKS_REPLICA: namespace,
-  };
-};
+  },
+});
 
 const connect = async (db: Database, restoredCookie?: string) => {
   const fixture = await connectWorkerFixture(db);

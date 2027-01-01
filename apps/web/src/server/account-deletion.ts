@@ -19,9 +19,6 @@ type DeletionEnv = Pick<
   | "INBOX_MESSAGES"
   | "SENT_MESSAGES"
   | "INBOX_UPDATES"
-  | "FILES_INDEX"
-  | "SAVED_LINKS"
-  | "TASKS_REPLICA"
 >;
 
 type Deletion = {
@@ -164,7 +161,7 @@ const beginDeletion = (db: D1Database, account: string) => {
 
     // Account cascades cover Vault and device credentials, Calendar and
     // reminders, Items (files, tasks, projects, views, runs and attachments),
-    // tags, replica outboxes, and per-reader mail state and grants.
+    // tags, sync counters, and per-reader mail state and grants.
     remove("accounts", "id = ?1"),
     // The cascades just queued deletions for these objects. The manifest and
     // account-scoped prefixes now own the work.
@@ -309,11 +306,6 @@ export const deleteAccount = async (
     for (const bucket of [env.INBOX_MESSAGES, env.SENT_MESSAGES])
       await removePrefix(bucket, `mailboxes/${mailbox}/`);
   }
-  // Historical Links had one generation. Files and Tasks each had two.
-  await env.SAVED_LINKS.getByName(account).eraseAccount();
-  for (const binding of [env.FILES_INDEX, env.TASKS_REPLICA])
-    for (const name of [account, `${account}:1`])
-      await binding.getByName(name).eraseAccount();
 
   await db.batch([
     db

@@ -631,12 +631,11 @@ or schedules retries. The [delivery column migration](apps/web/drizzle/202701012
 removes `projected_version` from `task_changes` and `file_changes`.
 The HTTP lists and shared feed continue to use the live `version` counters.
 
-Keep the three SQLite bindings and class exports until storage removal
-is approved. Removing a binding can delete its namespace. Only account
-deletion still addresses these objects, including historical generations.
-If rolling back, use a browser build that reads the shared feed. To restore
-legacy subscriptions, seed fresh namespaces from D1 first. In particular,
-the old Links queue cannot replay edits made since retirement.
+The `SavedLinks`, `FilesIndexReplica` and `TasksReplica` Durable Object
+namespaces have been retired. Account deletion cleans up private records
+and files and disconnects sessions through `INBOX_UPDATES`. Use builds
+that read the shared feed. D1 and R2 backups cover authoritative records
+and files. They cannot restore the obsolete copies.
 
 Run the combined audit against a migrated SQLite snapshot or production D1.
 It checks Tasks, Files, Tags, Links, Projects, saved views and Contacts in one

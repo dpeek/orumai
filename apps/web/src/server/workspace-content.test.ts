@@ -347,11 +347,7 @@ it("isolates links and content across workspaces and keeps bytes after the uploa
   ]);
   objects.set(retainedKey, objects.get(originalKey)!);
   objects.delete(originalKey);
-  const erase = { getByName: () => ({ eraseAccount: async () => {} }) };
   Object.assign(env, {
-    SAVED_LINKS: erase,
-    FILES_INDEX: erase,
-    TASKS_REPLICA: erase,
     INBOX_UPDATES: { getByName: () => ({ disconnectAccount: async () => {} }) },
   });
   await deleteAccount(env, owner);

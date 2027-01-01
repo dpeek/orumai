@@ -70,20 +70,10 @@ it("revokes access atomically, preserves shared data and resumes an interrupted 
       truncated: false,
     }),
   });
-  const historicalLinks = new Set<string>();
-  const historicalFiles = new Set<string>();
-  const historicalTasks = new Set<string>();
-  const eraseLinks = vi
-    .fn(async (name: string) => {
-      historicalLinks.delete(name);
-    })
-    .mockRejectedValueOnce(new Error("Interrupted replica cleanup"));
-  const eraseFiles = vi.fn(async (name: string) => {
-    historicalFiles.delete(name);
-  });
-  const eraseTasks = vi.fn(async (name: string) => {
-    historicalTasks.delete(name);
-  });
+  const sent = makeBucket(sentKeys);
+  const deleteSent = vi
+    .spyOn(sent, "delete")
+    .mockRejectedValueOnce(new Error("Interrupted mailbox cleanup"));
   const disconnected = vi.fn();
   const published = vi.fn();
   const connected: NonNullable<ReturnType<typeof socketSession>>[] = [];
@@ -95,9 +85,7 @@ it("revokes access atomically, preserves shared data and resumes an interrupted 
     INBOX_MESSAGES: makeBucket(
       inboxKeys,
     ) as unknown as WorkerEnv["INBOX_MESSAGES"],
-    SENT_MESSAGES: makeBucket(
-      sentKeys,
-    ) as unknown as WorkerEnv["SENT_MESSAGES"],
+    SENT_MESSAGES: sent as unknown as WorkerEnv["SENT_MESSAGES"],
     INBOX_UPDATES: {
       getByName: (name: string) => ({
         fetch: async (_url: string, init: RequestInit) => {
@@ -109,18 +97,7 @@ it("revokes access atomically, preserves shared data and resumes an interrupted 
       }),
     } as unknown as WorkerEnv["INBOX_UPDATES"],
   });
-  Object.assign(fixture.env, {
-    VAULT_FILES: makeBucket(vaultKeys),
-    SAVED_LINKS: {
-      getByName: (name: string) => ({ eraseAccount: () => eraseLinks(name) }),
-    },
-    FILES_INDEX: {
-      getByName: (name: string) => ({ eraseAccount: () => eraseFiles(name) }),
-    },
-    TASKS_REPLICA: {
-      getByName: (name: string) => ({ eraseAccount: () => eraseTasks(name) }),
-    },
-  });
+  Object.assign(fixture.env, { VAULT_FILES: makeBucket(vaultKeys) });
   const { call, signIn, cookies } = fixture;
   const owner = cookies(await signIn(password));
   const activate = async (address: string) => {
@@ -150,14 +127,6 @@ it("revokes access atomically, preserves shared data and resumes an interrupted 
   const member = await activate(pilotEmail);
   const peerEmail = "peer@example.net";
   const peer = await activate(peerEmail);
-  historicalLinks.add(member.id);
-  historicalLinks.add(peer.id);
-  for (const replica of [historicalFiles, historicalTasks]) {
-    for (const account of [member.id, peer.id]) {
-      replica.add(account);
-      replica.add(`${account}:1`);
-    }
-  }
   const shared = crypto.randomUUID();
   const pendingInvitation = crypto.randomUUID();
   const sharedAttachment = `task-attachments/${member.id}/shared-item/attachment`;
@@ -405,7 +374,7 @@ it("revokes access atomically, preserves shared data and resumes an interrupted 
     expect(snapshot("account_deletions")).toEqual([]);
     expect(snapshot("account_deletion_objects")).toEqual([]);
     expect(disconnected).not.toHaveBeenCalled();
-    expect(eraseLinks).not.toHaveBeenCalled();
+    expect(deleteSent).not.toHaveBeenCalled();
     expect((await checkToken()).status).toBe(204);
   };
   await expectBlocked();
@@ -504,18 +473,18 @@ it("revokes access atomically, preserves shared data and resumes an interrupted 
   }
 
   expect((await removeMember()).status).toBe(503);
+  expect([...inboxKeys]).toEqual(["mailboxes/shared-mail/message"]);
+  expect(sentKeys.has("mailboxes/private-mail/message")).toBe(true);
   expect(await (await call(usersPath, undefined, owner)).json()).toEqual(
     expect.arrayContaining([
       expect.objectContaining({ id: member.id, active: false, deleting: true }),
     ]),
   );
   expect((await removeMember()).status).toBe(204);
-  expect(eraseLinks.mock.calls).toEqual([[member.id], [member.id]]);
-  expect([...historicalLinks]).toEqual([peer.id]);
-  expect(eraseFiles.mock.calls).toEqual([[member.id], [`${member.id}:1`]]);
-  expect(eraseTasks.mock.calls).toEqual([[member.id], [`${member.id}:1`]]);
-  expect([...historicalFiles]).toEqual([peer.id, `${peer.id}:1`]);
-  expect([...historicalTasks]).toEqual([peer.id, `${peer.id}:1`]);
+  expect(deleteSent.mock.calls).toEqual([
+    [["mailboxes/private-mail/message"]],
+    [["mailboxes/private-mail/message"]],
+  ]);
   expect(
     sqlite.query("SELECT account_id, version FROM task_changes").all(),
   ).toEqual([{ account_id: peer.id, version: 5 }]);
