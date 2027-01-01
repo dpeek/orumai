@@ -32,18 +32,24 @@ const workspace = `(${initialWorkspace})`;
 
 // Keep the exact bounded snapshot as evidence. The same query runs inside
 // the reservation and result writes so independent readers cannot race them.
-// In these CTEs ?1 is the owner and ?2 is the project.
+// In these CTEs ?1 is the owner, ?2 the project and ?4 the current time.
+// Claiming a run sets in-progress and replaces the task revision. Those
+// identify the work until it finishes or expires. Ignore live phase changes,
+// summaries and heartbeats in both the evidence and the sample order.
 export const automaticEvidence = `
   project_goals AS MATERIALIZED (
     SELECT * FROM planning_goals g WHERE g.project_id = ?2 AND ${automaticGoal}
     ORDER BY CASE json_extract(fields, '$.horizon') WHEN 'now' THEN 0 WHEN 'next' THEN 1 ELSE 2 END,
       updated_at DESC, id LIMIT 12
   ),
+  planning_runs AS (
+    SELECT * FROM workspace_task_runs WHERE expires_at IS NULL OR expires_at <= ?4
+  ),
   sampled_tasks AS MATERIALIZED (
     SELECT t.*, i.id, i.title, i.revision, i.updated_at, r.updated_at AS run_at
     FROM workspace_tasks t
     JOIN workspace_items i ON i.workspace_id = t.workspace_id AND i.id = t.item_id AND i.kind = 'task'
-    LEFT JOIN workspace_task_runs r ON r.workspace_id = t.workspace_id AND r.task_id = t.item_id
+    LEFT JOIN planning_runs r ON r.workspace_id = t.workspace_id AND r.task_id = t.item_id
     WHERE t.workspace_id = ${workspace} AND t.project_id = ?2 AND ${validItemId("i.id")}
     ORDER BY t.status IN ('completed', 'canceled'),
       EXISTS (SELECT 1 FROM project_goals g, json_each(g.fields, '$.taskIds') linked WHERE linked.value = i.id) DESC,
@@ -82,7 +88,7 @@ export const automaticEvidence = `
       )))
     ) AS fields
     FROM sampled_tasks t JOIN task_holds h ON h.id = t.id
-    LEFT JOIN workspace_task_runs r ON r.workspace_id = t.workspace_id AND r.task_id = t.id
+    LEFT JOIN planning_runs r ON r.workspace_id = t.workspace_id AND r.task_id = t.id
   ),
   ranked_directions AS MATERIALIZED (
     SELECT d.id, d.revision, d.goal_id,

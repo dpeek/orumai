@@ -47,6 +47,11 @@ const proposal = {
   sources: ["README.md"],
 };
 const quiet = { proposal: null, implementation: null, noTask: null };
+const limits = {
+  primary: { usedPercent: 50, resetsAt: null },
+  secondary: null,
+};
+const usage = { ordinaryUsageAllowed: true, rateLimits: limits };
 function claim(): PlanningClaim {
   return {
     project,
@@ -140,7 +145,7 @@ async function fixture(scripts?: Record<string, string>) {
     ...project,
     repositoryUrl: "https://github.com/dpeek/orumai",
   };
-  const availability = { idle: false };
+  const availability = { idle: false, changed: true };
   const reserve = vi.fn(async () => true);
   const shutdown = new AbortController();
   const listener = Bun.serve({
@@ -157,15 +162,21 @@ async function fixture(scripts?: Record<string, string>) {
       }
       if (
         request.headers.get("authorization") !== "Bearer " + token ||
-        request.headers.get(planningVersionHeader) !== "3" ||
+        request.headers.get(planningVersionHeader) !==
+          (pathname === automaticPlanningApi ? "4" : "3") ||
         request.method !== "POST"
       )
         return new Response(null, { status: 403 });
       if (pathname === automaticPlanningApi) {
         const input = (await request.json()) as AutomaticPlanningRequest;
         automatic.push(input);
-        if (input.action === "check")
-          return new Response(null, { status: availability.idle ? 200 : 204 });
+        if (input.action === "check") {
+          const eligible =
+            availability.idle &&
+            (!input.commit ||
+              (input.commit === commit && availability.changed));
+          return new Response(null, { status: eligible ? 200 : 204 });
+        }
         if (input.action === "start" && availability.idle) {
           availability.idle = false;
           if (!(await reserve())) return new Response(null, { status: 204 });
@@ -200,6 +211,10 @@ async function fixture(scripts?: Record<string, string>) {
   const tools: object[] = [];
   const replies: unknown[] = [];
   const beforeReply = vi.fn();
+  const hasCapacity = vi.fn(() => true);
+  const readUsage = vi
+    .fn<(params: object) => Promise<unknown>>()
+    .mockResolvedValue(usage);
   const close = vi.fn(async () => {});
   const open: typeof openAppServer = (_directory, _signal, receive) => ({
     drained: new Promise<never>(() => {}),
@@ -207,6 +222,8 @@ async function fixture(scripts?: Record<string, string>) {
     send() {},
     async request<T>(method: string, params: object) {
       const threadId = "thread";
+      if (method === "account/rateLimits/read")
+        return (await readUsage(params)) as T;
       if (method === "config/read")
         return { config: { mcp_servers: { inherited: {} } } } as T;
       if (method === "thread/start") threads.push(params);
@@ -279,6 +296,7 @@ async function fixture(scripts?: Record<string, string>) {
     failed,
     harness,
     open,
+    hasCapacity,
   );
   return {
     worker,
@@ -293,6 +311,8 @@ async function fixture(scripts?: Record<string, string>) {
     beforeReply,
     root,
     close,
+    hasCapacity,
+    readUsage,
     availability,
     reserve,
     automatic,
@@ -410,6 +430,7 @@ it("plans once per request with an isolated published revision and retries only 
   });
   expect(await readdir(f.root)).toEqual([]);
   expect(f.close).toHaveBeenCalledTimes(2);
+  expect(f.readUsage).not.toHaveBeenCalled();
 }, 15_000);
 
 it("compares saved inspections to the actual published revision in manual planning", async () => {
@@ -738,7 +759,140 @@ it("only attaches the runner's own result to a read citation inside the checked 
   expect(await readdir(f.root)).toEqual([]);
 }, 15_000);
 
-it("only probes the published ref when a wake finds unchanged evidence", async () => {
+it("checks local capacity before discovery and again after the read-only Codex usage probe", async () => {
+  await using f = await fixture();
+  f.hasCapacity.mockReturnValue(false);
+  expect(await f.automaticWorker.start()).toBeUndefined();
+  expect(f.automatic).toEqual([]);
+  f.hasCapacity.mockReturnValue(true);
+  expect(await f.automaticWorker.start()).toBeUndefined();
+  expect(f.readUsage).not.toHaveBeenCalled();
+  expect(f.close).not.toHaveBeenCalled();
+
+  f.availability.idle = true;
+  f.readUsage.mockImplementationOnce(async () => {
+    f.hasCapacity.mockReturnValue(false);
+    return usage;
+  });
+  expect(await f.automaticWorker.start()).toBeUndefined();
+  expect(f.readUsage).toHaveBeenCalledWith({ excludeResetCreditDetails: true });
+  expect(f.close).toHaveBeenCalledTimes(1);
+  expect(f.threads).toEqual([]);
+  expect(f.reserve).not.toHaveBeenCalled();
+  expect(f.automatic.map((request) => request.action)).toEqual([
+    "check",
+    "check",
+    "check",
+  ]);
+});
+
+it("waits for the last exhausted Codex window and rechecks permission after reset", async () => {
+  await using f = await fixture();
+  f.availability.idle = true;
+  const now = Math.floor(Date.now() / 1000);
+  const clock = vi.spyOn(Date, "now").mockReturnValue(now * 1000);
+  try {
+    f.readUsage.mockResolvedValueOnce({
+      ...usage,
+      rateLimitsByLimitId: {
+        codex: {
+          primary: { usedPercent: 100, resetsAt: now + 60 },
+          secondary: { usedPercent: 100, resetsAt: now + 600 },
+        },
+      },
+    });
+    expect(await f.automaticWorker.start()).toBeUndefined();
+    clock.mockReturnValue((now + 599) * 1000);
+    expect(await f.automaticWorker.start()).toBeUndefined();
+    expect(f.readUsage).toHaveBeenCalledTimes(1);
+    expect(f.automatic).toHaveLength(2);
+    clock.mockReturnValue((now + 600) * 1000);
+    f.readUsage.mockResolvedValueOnce({
+      ...usage,
+      ordinaryUsageAllowed: false,
+    });
+    expect(await f.automaticWorker.start()).toBeUndefined();
+    expect(f.readUsage).toHaveBeenCalledTimes(2);
+    expect(f.reserve).not.toHaveBeenCalled();
+    expect(f.threads).toEqual([]);
+
+    clock.mockReturnValue((now + 660) * 1000);
+    f.readUsage.mockResolvedValueOnce({ rateLimits: limits });
+    expect(await f.planIdle(quiet)).toMatchObject({ action: "finish" });
+    expect(f.turns).toHaveLength(1);
+  } finally {
+    clock.mockRestore();
+  }
+});
+
+it("backs off on unavailable usage without exposing account errors or reserving a turn", async () => {
+  await using f = await fixture();
+  f.availability.idle = true;
+  f.readUsage
+    .mockRejectedValueOnce(new Error("private account data"))
+    .mockResolvedValueOnce({ ...usage, ordinaryUsageAllowed: null })
+    .mockResolvedValueOnce({ rateLimits: { primary: null, secondary: null } });
+  const now = Date.now();
+  const clock = vi.spyOn(Date, "now").mockReturnValue(now);
+  try {
+    let attemptAt = now;
+    for (const delay of [60_000, 120_000, 240_000]) {
+      clock.mockReturnValue(attemptAt);
+      await expect(f.automaticWorker.start()).rejects.toThrow(
+        /^Codex usage unavailable\. Automatic planning will retry\.$/,
+      );
+      attemptAt += delay;
+      clock.mockReturnValue(attemptAt - 1);
+      expect(await f.automaticWorker.start()).toBeUndefined();
+    }
+    expect(f.readUsage).toHaveBeenCalledTimes(3);
+    expect(f.close).toHaveBeenCalledTimes(3);
+    expect(f.reserve).not.toHaveBeenCalled();
+    expect(f.threads).toEqual([]);
+    clock.mockReturnValue(attemptAt);
+    expect(await f.planIdle(quiet)).toMatchObject({ action: "finish" });
+  } finally {
+    clock.mockRestore();
+  }
+});
+
+it("expires unused capacity and skips planning under new spend controls", async () => {
+  await using f = await fixture();
+  f.reserve.mockResolvedValueOnce(false);
+  f.availability.idle = true;
+  expect(await f.automaticWorker.start()).toBeUndefined();
+  f.availability.idle = true;
+  const clock = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 120_001);
+  try {
+    f.readUsage.mockResolvedValueOnce({
+      ...usage,
+      rateLimits: { ...limits, spendControlReached: true },
+    });
+    expect(await f.automaticWorker.start()).toBeUndefined();
+    expect(f.readUsage).toHaveBeenCalledTimes(2);
+    expect(f.reserve).toHaveBeenCalledTimes(1);
+    expect(f.threads).toEqual([]);
+  } finally {
+    clock.mockRestore();
+  }
+});
+
+it("only probes the published ref on unchanged evidence without starting Codex", async () => {
+  await using f = await fixture();
+  f.availability.idle = true;
+  f.availability.changed = false;
+  for (let wake = 0; wake < 2; wake++)
+    expect(await f.automaticWorker.start()).toBeUndefined();
+  const check = { action: "check", project: f.target.project };
+  const exact = { ...check, commit: f.commit };
+  expect(f.automatic).toEqual([check, exact, check, exact]);
+  expect(f.readUsage).not.toHaveBeenCalled();
+  expect(f.close).not.toHaveBeenCalled();
+  expect(f.reserve).not.toHaveBeenCalled();
+  expect(await readdir(f.root)).toEqual([]);
+});
+
+it("reuses a usage read after a lost reservation race but never across claimed turns", async () => {
   await using f = await fixture();
   f.availability.idle = true;
   let files: string[] | undefined;
@@ -753,6 +907,11 @@ it("only probes the published ref when a wake finds unchanged evidence", async (
   });
   expect(files).toEqual([]);
   expect(f.turns).toHaveLength(0);
+  expect(await f.planIdle(quiet)).toMatchObject({ action: "finish" });
+  expect(f.readUsage).toHaveBeenCalledTimes(1);
+  expect(await f.planIdle(quiet)).toMatchObject({ action: "finish" });
+  expect(f.readUsage).toHaveBeenCalledTimes(2);
+  expect(f.turns).toHaveLength(2);
 });
 
 it("rejects a changed ref before sending an automatic turn to the planner", async () => {

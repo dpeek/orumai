@@ -1,6 +1,7 @@
 import { Schema } from "effect";
 import { ItemId } from "./items-contract.ts";
 
+export const maxProjectSessions = 4;
 export const taskRunHeartbeatMs = 20_000;
 export const taskRunLeaseMs = 90_000;
 export const latestTaskDeploymentPath = "/api/tasks/latest-deployment";

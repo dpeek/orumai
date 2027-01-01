@@ -1,5 +1,6 @@
 import type { D1Database } from "@cloudflare/workers-types";
 import { taskRunnerScope } from "@orumai/core/cli-auth";
+import { maxProjectSessions } from "../task-run-contract.ts";
 import { instanceOwnerId } from "../auth-contract.ts";
 import {
   automaticPlanningPilot,
@@ -34,32 +35,39 @@ const authorized = `EXISTS (
   WHERE token.owner_id = ?1 AND token.id = ?3 AND scope.value = '${taskRunnerScope}'
     AND (token.expires_at IS NULL OR token.expires_at > ?4)
 ) AND ${ownsPlanningProject("?2")}`;
-// Planning evidence includes the latest run. A live lease renews it on every
-// heartbeat, so wait for that work to finish before spending the daily turn.
-const busyProject = `active_or_ready AS MATERIALIZED (
+// Count only work the runner could actually claim. Keep the last slot for
+// ready tasks when deciding whether to spend a turn on future work.
+const queue = `ready_work AS MATERIALIZED (
   SELECT 1 FROM workspace_tasks t JOIN workspace_items i ON i.workspace_id = t.workspace_id AND i.id = t.item_id
   WHERE t.workspace_id = (${initialWorkspace}) AND t.project_id = ?2 AND ${runnerQueueEligible(true, "?4")}
-  UNION ALL
+  LIMIT 2
+), running_work AS MATERIALIZED (
   SELECT 1 FROM workspace_task_runs r JOIN workspace_tasks t
     ON t.workspace_id = r.workspace_id AND t.item_id = r.task_id
   WHERE r.workspace_id = (${initialWorkspace}) AND t.project_id = ?2 AND r.expires_at > ?4
-  UNION ALL
-  SELECT 1 FROM planning_jobs j WHERE j.project_id = ?2 AND j.decision_id IS NULL
-    AND (j.status = 'queued' OR (j.status = 'active' AND j.lease_until > ?4))
-  LIMIT 1
+  LIMIT ${maxProjectSessions}
 )`;
-const idle = `NOT EXISTS (SELECT 1 FROM active_or_ready) AND NOT ${outstandingAutomaticDecision("?2")}`;
-const available = `s.enabled = 1 AND s.project_id = ?2 AND ${authorized} AND ${idle}`;
+const available = `s.enabled = 1 AND s.project_id = ?2 AND ${authorized}
+  AND (SELECT count(*) FROM ready_work) < 2
+  AND (SELECT count(*) FROM running_work) + (SELECT count(*) FROM ready_work) < ${maxProjectSessions}
+  AND NOT EXISTS (SELECT 1 FROM planning_jobs j WHERE j.project_id = ?2
+    AND (j.status = 'queued' OR (j.status = 'active' AND j.lease_until > ?4)))
+  AND NOT ${outstandingAutomaticDecision("?2")}`;
+const retryDelayMs = 5 * 60_000;
 const canStart = `${available} AND EXISTS (
   SELECT 1 FROM task_projects WHERE id = ?2 AND repository_url = ?5 AND base_branch = ?6
 ) AND EXISTS (SELECT 1 FROM planning_goals g WHERE g.project_id = ?2 AND ${automaticGoal})
 AND NOT EXISTS (SELECT 1 FROM automatic_planning_turns WHERE project_id = ?2
-  AND (day = ?7 OR (started_at > ?8 AND outcome IS NULL AND settings_revision = s.revision)))`;
-// A null result applies to the entire snapshot. A declined proposal only
-// settles its own subject. Other problems can still warrant a later turn.
+  AND settings_revision = s.revision
+  AND ((outcome IS NULL AND started_at > ?8) OR (outcome = 'failed' AND started_at > ?7)))`;
+// Quiet results settle this snapshot. A declined proposal settles only its
+// subject. Repeated failures or abandoned leases wait for changed inputs.
 const unevaluated = `NOT EXISTS (SELECT 1 FROM automatic_planning_turns t
   WHERE t.project_id = ?2 AND t.commit_sha = ?9 AND t.evidence = e.snapshot AND t.outcome = 'completed'
-    AND t.subject_id IS NULL)`;
+    AND t.subject_id IS NULL)
+  AND (SELECT count(*) FROM automatic_planning_turns t
+    WHERE t.project_id = ?2 AND t.commit_sha = ?9 AND t.settings_revision = s.revision
+      AND (t.outcome = 'failed' OR t.outcome IS NULL) AND t.evidence = e.snapshot) < 3`;
 const declined = (subject: string, evidence: string) => `EXISTS (
   SELECT 1 FROM automatic_planning_turns previous
   JOIN planning_history h ON h.decision_id = previous.request_id AND h.action = 'decline'
@@ -93,29 +101,56 @@ async function eligibleSubjects(
 
 type Check = Extract<AutomaticPlanningRequest, { action: "check" | "start" }>;
 
+function planningArgs(tokenId: string, project: Check["project"], now: number) {
+  return [
+    instanceOwnerId,
+    project.id,
+    tokenId,
+    now,
+    project.repositoryUrl,
+    project.baseBranch,
+    now - retryDelayMs,
+    now - planningLeaseMs,
+  ] as const;
+}
+
+// First check before contacting Git, then check the exact revision before
+// opening Codex. Neither read acquires the lease.
 export async function checkAutomaticPlanning(
   db: D1Database,
   tokenId: string,
-  { project }: Check,
+  { project, commit }: Check,
 ) {
   if (!automaticPlanningPilot(project)) return false;
-  const now = Date.now();
+  if (commit) return !!(await candidate(db, tokenId, project, commit));
   return !!(await db
     .prepare(
-      `WITH ${busyProject}
+      `WITH ${queue}
     SELECT 1 FROM automatic_planning_settings s WHERE ${canStart}`,
     )
-    .bind(
-      instanceOwnerId,
-      project.id,
-      tokenId,
-      now,
-      project.repositoryUrl,
-      project.baseBranch,
-      Math.floor(now / 86_400_000),
-      now - planningLeaseMs,
-    )
+    .bind(...planningArgs(tokenId, project, Date.now()))
     .first());
+}
+
+async function candidate(
+  db: D1Database,
+  tokenId: string,
+  project: Check["project"],
+  commit: string,
+) {
+  const snapshot = await db
+    .prepare(
+      `WITH ${queue}, ${automaticEvidence}
+    SELECT e.snapshot, s.revision FROM automatic_planning_settings s CROSS JOIN evidence e
+    WHERE ${canStart} AND ${unevaluated}`,
+    )
+    .bind(...planningArgs(tokenId, project, Date.now()), commit)
+    .first<{ snapshot: string; revision: string }>();
+  if (!snapshot) return null;
+  const evidence: AutomaticEvidence = JSON.parse(snapshot.snapshot);
+  const subjects = await eligibleSubjects(db, project.id, evidence, commit);
+  if (!subjects.length) return null;
+  return { snapshot, evidence, subjects };
 }
 
 export async function startAutomaticPlanning(
@@ -124,53 +159,25 @@ export async function startAutomaticPlanning(
   { project, commit }: Extract<AutomaticPlanningRequest, { action: "start" }>,
 ): Promise<AutomaticPlanningClaim | null> {
   if (!automaticPlanningPilot(project)) return null;
-  const now = Date.now();
-  const args = [
-    instanceOwnerId,
-    project.id,
-    tokenId,
-    now,
-    project.repositoryUrl,
-    project.baseBranch,
-    Math.floor(now / 86_400_000),
-    now - planningLeaseMs,
-    commit,
-  ] as const;
-  const snapshot = await db
-    .prepare(
-      `WITH ${busyProject}, ${automaticEvidence}
-    SELECT e.snapshot, s.revision FROM automatic_planning_settings s CROSS JOIN evidence e
-    WHERE ${canStart} AND ${unevaluated}`,
-    )
-    .bind(...args)
-    .first<{ snapshot: string; revision: string }>();
-  if (!snapshot) return null;
-  const evidence: AutomaticEvidence = JSON.parse(snapshot.snapshot);
-  const subjects = await eligibleSubjects(db, project.id, evidence, commit);
-  if (!subjects.length) return null;
+  const plan = await candidate(db, tokenId, project, commit);
+  if (!plan) return null;
+  const { snapshot, evidence, subjects } = plan;
   const targets = inspectionTargets(evidence, subjects, commit);
   const started = Date.now();
   const requestId = crypto.randomUUID();
   const leaseId = crypto.randomUUID();
   const reserved = await db
     .prepare(
-      `WITH ${busyProject}, ${automaticEvidence}
+      `WITH ${queue}, ${automaticEvidence}
     INSERT INTO automatic_planning_turns (request_id, lease_id, project_id, day, started_at, token_id,
       repository_url, base_branch, commit_sha, evidence, settings_revision, inspections)
-    SELECT ?12, ?13, ?2, ?7, ?4, ?3, ?5, ?6, ?9, e.snapshot, s.revision, ?14
+    SELECT ?12, ?13, ?2, CAST(?4 / 86400000 AS INTEGER), ?4, ?3, ?5, ?6, ?9, e.snapshot, s.revision, ?14
     FROM automatic_planning_settings s CROSS JOIN evidence e
     WHERE ${canStart} AND ${unevaluated} AND e.snapshot = ?10 AND s.revision = ?11
-    ON CONFLICT(project_id, day) DO NOTHING RETURNING 1`,
+    RETURNING 1`,
     )
     .bind(
-      instanceOwnerId,
-      project.id,
-      tokenId,
-      started,
-      project.repositoryUrl,
-      project.baseBranch,
-      Math.floor(started / 86_400_000),
-      started - planningLeaseMs,
+      ...planningArgs(tokenId, project, started),
       commit,
       snapshot.snapshot,
       snapshot.revision,
@@ -235,7 +242,11 @@ export async function finishAutomaticPlanning(
   ] as const;
   const identity =
     "turn.request_id = ?5 AND turn.lease_id = ?6 AND turn.token_id = ?3 AND turn.project_id = ?2";
-  const leased = `${identity} AND turn.outcome IS NULL AND turn.started_at > ?7`;
+  // The request clock alone cannot fence a previous runner whose write
+  // arrives just after a replacement has acquired the project lease.
+  const leased = `${identity} AND turn.outcome IS NULL AND turn.started_at > ?7
+    AND NOT EXISTS (SELECT 1 FROM automatic_planning_turns newer
+      WHERE newer.project_id = ?2 AND newer.rowid > turn.rowid)`;
   if (input.action === "failed") {
     const [, result] = await db.batch([
       db
@@ -338,7 +349,7 @@ export async function finishAutomaticPlanning(
   const writes = [
     db
       .prepare(
-        `WITH ${busyProject}, ${automaticEvidence},
+        `WITH ${queue}, ${automaticEvidence},
       eligible_settings AS MATERIALIZED (
         SELECT s.revision FROM automatic_planning_settings s WHERE ${available}
       )
@@ -378,7 +389,15 @@ export async function finishAutomaticPlanning(
         )
         .bind(requestId, goal.id, now, goal.revision, note),
     );
+  // A valid result can lose its snapshot while work is underway. Retire
+  // just that lease so a newly low queue can plan again immediately.
   writes.push(
+    db
+      .prepare(
+        `UPDATE automatic_planning_turns AS turn SET outcome = 'superseded'
+        WHERE ${leased} AND ${authorized}`,
+      )
+      .bind(...args, now - planningLeaseMs),
     db
       .prepare(
         `SELECT 1 FROM automatic_planning_turns turn WHERE ${identity} AND ${authorized}

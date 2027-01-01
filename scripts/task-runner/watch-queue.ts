@@ -1,3 +1,4 @@
+import { maxProjectSessions } from "../../apps/web/src/task-run-contract.ts";
 import {
   isRunnerWake,
   taskRunnerEventsPath,
@@ -5,7 +6,6 @@ import {
 
 const initialRetryMs = 1_000;
 const maxRetryMs = 30_000;
-export const maxProjectSessions = 4;
 // The workspace's DOM types omit Bun's header options.
 const BunWebSocket = WebSocket as typeof WebSocket & {
   new (url: URL, options: Bun.WebSocketOptions): WebSocket;

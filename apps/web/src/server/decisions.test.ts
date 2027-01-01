@@ -1336,8 +1336,8 @@ async function automaticFixture(db: Database) {
     });
   };
   const auto = (input: object, token?: string) =>
-    f.post(automaticPlanningApi, input, token);
-  const check = () => auto({ action: "check", project });
+    f.post(automaticPlanningApi, input, token, "4");
+  const check = (commit?: string) => auto({ action: "check", project, commit });
   const start = (token?: string, sha = commit) =>
     auto({ action: "start", project, commit: sha }, token);
   const decode = async (response: Response) => {
@@ -1371,6 +1371,27 @@ async function automaticFixture(db: Database) {
         Date.now(),
       )
     ).task!;
+  const runningTask = async (title: string) => {
+    const running = await task(title, { assignee: "oru" });
+    const actor = { accountId: "owner", kind: "oru" } as const;
+    const runId = id();
+    const result = await claimTaskRunWithApproval(
+      f.env.DB,
+      actor,
+      {
+        taskId: running.id,
+        revision: running.revision,
+        runId,
+        projectId: project.id,
+        source: "assignment",
+      },
+      Date.now(),
+    );
+    expect(result.revision).toBeTruthy();
+    const report = (update: TaskRunUpdate, now = Date.now()) =>
+      updateTaskRun(f.env.DB, actor, running.id, runId, update, now);
+    return { task: running, report };
+  };
   const edit = async (taskId: string, fields: object) => {
     const task = (await getTask(f.env.DB, "owner", taskId))!;
     const result = await updateTask(
@@ -1420,6 +1441,7 @@ async function automaticFixture(db: Database) {
     decode,
     finish,
     task,
+    runningTask,
     edit,
     question,
     manual,
@@ -1571,7 +1593,7 @@ it("saves a direction and requests one reviewable draft atomically across retrie
   expect(replay.tasks).toEqual([]);
   expect(db.query("SELECT * FROM task_approvals").all()).toEqual([]);
   expect(
-    db.query("SELECT day FROM automatic_planning_turns").all(),
+    db.query("SELECT request_id FROM automatic_planning_turns").all(),
   ).toHaveLength(1);
 });
 
@@ -1849,39 +1871,14 @@ it("records an automatic stop on the goal without changing its status or opening
 it("reserves one automatic turn and Decision across runners, with the blocker and project evidence", async () => {
   using db = new Database(":memory:");
   const f = await automaticFixture(db);
-  const base = Date.now();
   const prerequisite = await f.task("Review the design");
-  const task = await f.task("Finish search", { assignee: "oru" });
-  const result = await claimTaskRunWithApproval(
-    f.env.DB,
-    { accountId: "owner", kind: "oru" },
-    {
-      taskId: task.id,
-      revision: task.revision,
-      runId: id(),
-      projectId: f.project.id,
-      source: "assignment",
-    },
-    base,
-  );
-  expect(result.revision).toBeTruthy();
-  const running = (await getTask(f.env.DB, "owner", task.id))!.latestRun!;
-  expect(
-    (
-      await updateTaskRun(
-        f.env.DB,
-        { accountId: "owner", kind: "oru" },
-        task.id,
-        running.id,
-        {
-          phase: "finished",
-          outcome: "setup-failed",
-          summary: "Review failed",
-        },
-        base + 1,
-      )
-    ).status,
-  ).toBe("updated");
+  const { task, report } = await f.runningTask("Finish search");
+  const failed = await report({
+    phase: "finished",
+    outcome: "setup-failed",
+    summary: "Review failed",
+  });
+  expect(failed.status).toBe("updated");
   await f.edit(task.id, { status: "not-started" });
   await setTaskDependency(f.env.DB, "owner", task.id, prerequisite.id, true);
   const blocker = (await f.snapshot({ ...f.create, taskIds: [task.id] }))
@@ -1914,6 +1911,12 @@ it("reserves one automatic turn and Decision across runners, with the blocker an
   expect((await f.start()).status).toBe(204);
   await f.toggle(true);
   expect((await f.check()).status).toBe(200);
+  // A pre-upgrade runner cannot evaluate spare capacity.
+  for (const body of [
+    { action: "check", project: f.project },
+    { action: "start", project: f.project, commit },
+  ])
+    expect((await f.post(automaticPlanningApi, body)).status).toBe(204);
   const racingToken = f.issue();
   const claims = await Promise.all([f.start(), f.start(racingToken)]);
   expect(claims.map((response) => response.status).sort()).toEqual([200, 204]);
@@ -1999,51 +2002,67 @@ it("reserves one automatic turn and Decision across runners, with the blocker an
   });
   expect((await f.snapshot()).tasks).toHaveLength(2);
   expect(db.query("SELECT task_id FROM task_approvals").all()).toHaveLength(0);
+  // The owner's answer is new evidence. Race the same runners again today.
+  const next = await Promise.all([f.start(), f.start(racingToken)]);
+  expect(next.map((response) => response.status).sort()).toEqual([200, 204]);
 });
 
-it("preserves the daily turn until a running task's lease ends", async () => {
+it("plans alongside active work, ignores progress updates and notices an expired task lease", async () => {
   using db = new Database(":memory:");
   const f = await automaticFixture(db);
-  await f.snapshot(f.create);
-  const task = await f.task("Running checks", { assignee: "oru" });
-  const runId = id();
-  const actor = { accountId: "owner", kind: "oru" } as const;
-  const now = Date.now();
-  await claimTaskRunWithApproval(
-    f.env.DB,
-    actor,
-    {
-      taskId: task.id,
-      revision: task.revision,
-      runId,
-      projectId: f.project.id,
-      source: "assignment",
-    },
-    now,
-  );
+  const { task, report } = await f.runningTask("Running checks");
+  await f.snapshot({ ...f.create, taskIds: [task.id] });
   await f.toggle(true);
-  expect((await f.check()).status).toBe(204);
-  const heartbeat = await updateTaskRun(
-    f.env.DB,
-    actor,
-    task.id,
-    runId,
-    { phase: "heartbeat", activePhase: "setup" },
-    now + 20_000,
+  expect((await f.check()).status).toBe(200);
+  const turn = await f.decode(await f.start());
+  expect(turn.tasks.find((t) => t.id === task.id)?.status).toBe("in-progress");
+  const now = Date.now();
+  expect(
+    (await report({ phase: "heartbeat", activePhase: "setup" }, now + 20_000))
+      .lease,
+  ).toBeDefined();
+  expect(
+    (
+      await report(
+        { phase: "implementation", summary: "Work in progress" },
+        now + 21_000,
+      )
+    ).status,
+  ).toBe("updated");
+  expect((await f.finish(turn)).status).toBe(204);
+  const renewal = await report(
+    { phase: "heartbeat", activePhase: "implementation" },
+    now + 40_000,
   );
-  expect(heartbeat.lease).toBeDefined();
   expect((await f.start()).status).toBe(204);
-  const clock = vi
-    .spyOn(Date, "now")
-    .mockReturnValue(heartbeat.lease!.expiresAt);
+  const clock = vi.spyOn(Date, "now").mockReturnValue(renewal.lease!.expiresAt);
   try {
-    expect((await f.start()).status).toBe(200);
+    const expired = await f.decode(await f.start());
+    expect(expired.subjects[0]?.review).toMatchObject({
+      kind: "blocker",
+      taskId: task.id,
+      detail: expect.stringContaining("lease expired"),
+    });
   } finally {
     clock.mockRestore();
   }
 });
 
-it("checks both queue sources, ignores stale approvals and rejects a result when work becomes ready", async () => {
+it("leaves a slot for planning only while active and ready work total less than four", async () => {
+  using db = new Database(":memory:");
+  const f = await automaticFixture(db);
+  await f.snapshot(f.create);
+  await f.toggle(true);
+  for (let i = 0; i < 3; i++) await f.runningTask("Task " + i);
+  expect((await f.check()).status).toBe(200);
+  const ready = await f.task("Next task", { assignee: "oru" });
+  expect((await f.check()).status).toBe(204);
+  expect((await f.start()).status).toBe(204);
+  await f.edit(ready.id, { status: "completed" });
+  expect((await f.start()).status).toBe(200);
+});
+
+it("counts both queue sources, skips stale approvals and drops a result when a second task becomes ready", async () => {
   using db = new Database(":memory:");
   const f = await automaticFixture(db);
   const g = (await f.snapshot(f.create)).goals[0]!;
@@ -2057,9 +2076,10 @@ it("checks both queue sources, ignores stale approvals and rejects a result when
   await f.edit(approved.id, { title: "Changed since approval" });
   expect((await f.start()).status).toBe(204);
   await f.edit(tagged.id, { tagIds: [] });
-  expect((await f.start()).status).toBe(204);
+  expect((await f.check()).status).toBe(200);
   const gate = await f.task("Finish the prerequisite");
   await setTaskDependency(f.env.DB, "owner", assigned.id, gate.id, true);
+  await f.edit(tagged.id, { tagIds: [tag] });
   const claim = await f.decode(await f.start());
   expect(claim.tasks.find((task) => task.id === approved.id)?.hold).toBe(
     "approval",
@@ -2070,6 +2090,9 @@ it("checks both queue sources, ignores stale approvals and rejects a result when
     claim.requestId,
   );
   expect((await f.start()).status).toBe(204);
+  await f.edit(tagged.id, { tagIds: [] });
+  expect((await f.start()).status).toBe(200);
+  expect((await f.finish(claim, claim.subjects[0])).status).toBe(409);
 });
 
 it("keeps deferred Decisions outstanding and suppresses declined subjects across unrelated changes", async () => {
@@ -2140,58 +2163,108 @@ it("keeps deferred Decisions outstanding and suppresses declined subjects across
   }
 });
 
-it("counts turns on start, drops paused results and preserves manual planning", async () => {
+it("pauses automatic planning without blocking manual planning", async () => {
   using db = new Database(":memory:");
   const f = await automaticFixture(db);
-  const beforeMidnight = Math.floor(Date.now() / day) * day + day - 1_000;
-  const clock = vi.spyOn(Date, "now");
+  const g = (await f.snapshot(f.create)).goals[0]!;
+  await f.toggle(true);
+  const paused = await f.decode(await f.start());
+  await f.toggle(false);
+  expect((await f.finish(paused, paused.subjects[0])).status).toBe(409);
+  expect((await f.start()).status).toBe(204);
+  const pending = await f.manual(g);
+  await f.toggle(true);
+  expect((await f.finish(paused, paused.subjects[0])).status).toBe(409);
+  expect((await f.start()).status).toBe(204);
+  await f.snapshot({ ...draftAnswer(pending), draftTask: false });
+  const resumed = await f.decode(await f.start());
+  expect(resumed.directions).toMatchObject([{ id: pending.id }]);
+  expect((await f.snapshot()).decisions.map((d) => d.id)).toEqual([pending.id]);
+});
+
+it("replans after new evidence or a new commit but never repeats a quiet turn", async () => {
+  using db = new Database(":memory:");
+  const f = await automaticFixture(db);
+  const g = (await f.snapshot(f.create)).goals[0]!;
+  await f.toggle(true);
+  const first = await f.decode(await f.start());
+  // An older runner can finish a lease during an upgrade.
+  expect(
+    (await f.post(automaticPlanningApi, automaticResult(first))).status,
+  ).toBe(204);
+  expect((await f.finish(first)).status).toBe(204);
+  expect((await f.check(commit)).status).toBe(204);
+  expect((await f.start()).status).toBe(204);
+  const sha = "b".repeat(40);
+  expect((await f.check(sha)).status).toBe(200);
+  const changed = await f.decode(await f.start(undefined, sha));
+  expect((await f.finish(changed)).status).toBe(204);
+  expect((await f.check(sha)).status).toBe(204);
+  expect((await f.start(undefined, sha)).status).toBe(204);
+  await f.snapshot({
+    ...editState(g, "active"),
+    brief: "Include all attachments.",
+  });
+  expect((await f.check(sha)).status).toBe(200);
+  const fresh = await f.decode(await f.start(undefined, sha));
+  expect(fresh.goals[0]?.brief).toBe("Include all attachments.");
+  expect((await f.finish(fresh)).status).toBe(204);
+  const clock = vi.spyOn(Date, "now").mockReturnValue(Date.now() + day);
   try {
-    clock.mockReturnValue(beforeMidnight);
-    const g = (await f.snapshot(f.create)).goals[0]!;
-    await f.toggle(true);
-    const paused = await f.decode(await f.start());
-    await f.toggle(false);
-    expect((await f.finish(paused, paused.subjects[0])).status).toBe(409);
-    const first = await f.manual(g);
-    await f.snapshot({ ...draftAnswer(first), draftTask: false });
-    await f.toggle(true);
+    expect((await f.start(undefined, sha)).status).toBe(204);
+  } finally {
+    clock.mockRestore();
+  }
+});
+
+it("reclaims an abandoned planning lease and rejects its late result", async () => {
+  using db = new Database(":memory:");
+  const f = await automaticFixture(db);
+  await f.snapshot(f.create);
+  await f.toggle(true);
+  const now = Date.now();
+  const clock = vi.spyOn(Date, "now").mockReturnValue(now);
+  try {
+    const lost = await f.decode(await f.start());
+    clock.mockReturnValue(now + planningLeaseMs - 1);
     expect((await f.start()).status).toBe(204);
-    const pending = await f.manual(g);
-    clock.mockReturnValue(beforeMidnight + planningLeaseMs + 1_000);
-    // Even on a new day, an unanswered manual plan already asks the owner.
+    clock.mockReturnValue(now + planningLeaseMs);
+    const next = await f.decode(await f.start());
+    // A finish admitted just before expiry can reach the database after
+    // the new claim, still carrying its original timestamp.
+    clock.mockReturnValue(now + planningLeaseMs - 1);
+    expect((await f.finish(lost, lost.subjects[0])).status).toBe(409);
+    clock.mockReturnValue(now + planningLeaseMs);
+    expect((await f.finish(next)).status).toBe(204);
+    expect((await f.snapshot()).decisions).toEqual([]);
+  } finally {
+    clock.mockRestore();
+  }
+});
+
+it("backs off failed turns and stops after three failed or expired attempts on the same inputs", async () => {
+  using db = new Database(":memory:");
+  const f = await automaticFixture(db);
+  await f.snapshot(f.create);
+  await f.toggle(true);
+  const now = Date.now();
+  const clock = vi.spyOn(Date, "now").mockReturnValue(now);
+  const cooldown = 5 * 60_000;
+  try {
+    for (let i = 0; i < 2; i++) {
+      const { requestId, leaseId } = await f.decode(await f.start());
+      const failure = { action: "failed", requestId, leaseId };
+      expect((await f.auto(failure)).status).toBe(204);
+      expect((await f.auto(failure)).status).toBe(204);
+      const retryAt = now + (i + 1) * cooldown;
+      clock.mockReturnValue(retryAt - 1);
+      expect((await f.start()).status).toBe(204);
+      clock.mockReturnValue(retryAt);
+    }
+    await f.decode(await f.start());
+    clock.mockReturnValue(now + 2 * cooldown + planningLeaseMs);
     expect((await f.start()).status).toBe(204);
-    await f.snapshot({
-      action: "decline",
-      requestId: id(),
-      decisionId: pending.id,
-      revision: pending.revision,
-    });
-    const failed = await f.decode(await f.start());
-    expect(
-      (
-        await f.auto({
-          action: "failed",
-          requestId: failed.requestId,
-          leaseId: failed.leaseId,
-        })
-      ).status,
-    ).toBe(204);
-    expect((await f.start()).status).toBe(204);
-    clock.mockReturnValue(beforeMidnight + day + planningLeaseMs + 1_000);
-    const empty = await f.decode(await f.start());
-    expect((await f.finish(empty)).status).toBe(204);
-    expect((await f.finish(empty)).status).toBe(204);
-    clock.mockReturnValue(beforeMidnight + 2 * day + planningLeaseMs + 1_000);
-    expect((await f.start()).status).toBe(204);
-    expect((await f.snapshot()).decisions.map((d) => d.question)).toEqual([
-      proposal.question,
-      proposal.question,
-    ]);
-    expect(
-      db
-        .query("SELECT day FROM automatic_planning_turns ORDER BY day")
-        .values(),
-    ).toEqual([0, 1, 2].map((n) => [Math.floor(beforeMidnight / day) + n]));
+    expect((await f.start(undefined, "b".repeat(40))).status).toBe(200);
   } finally {
     clock.mockRestore();
   }
@@ -2490,20 +2563,15 @@ it("can still ask about a stale draft after a separate blocker on that goal is d
     decisionId: d.id,
     revision: d.revision,
   });
-  const clock = vi.spyOn(Date, "now").mockReturnValue(Date.now() + day);
-  try {
-    const next = await f.decode(await f.start());
-    expect(next.subjects).toMatchObject([
-      {
-        goalId: g.id,
-        taskId: null,
-        review: { kind: "stale", decisionId: offer.id },
-      },
-    ]);
-    expect((await f.finish(next, next.subjects[0])).status).toBe(204);
-  } finally {
-    clock.mockRestore();
-  }
+  const next = await f.decode(await f.start());
+  expect(next.subjects).toMatchObject([
+    {
+      goalId: g.id,
+      taskId: null,
+      review: { kind: "stale", decisionId: offer.id },
+    },
+  ]);
+  expect((await f.finish(next, next.subjects[0])).status).toBe(204);
 });
 
 const supported = {
@@ -2673,41 +2741,34 @@ it("rejects inspections on an ordinary planning turn or after a pause", async ()
   const { approve } = await proposeImplementation(f, g);
   const approved = await f.snapshot(approve);
   await f.edit(approved.tasks[0]!.id, { status: "completed" });
-  const clock = vi.spyOn(Date, "now").mockReturnValue(Date.now() + day);
-  try {
-    const next = await f.decode(await f.start());
-    expect(next.inspectionTargets).toHaveLength(1);
-    await f.toggle(false);
-    expect((await f.auto(inspectionResult(next))).status).toBe(409);
-    expect((await f.snapshot()).goals[0]!.inspections ?? []).toEqual([]);
-  } finally {
-    clock.mockRestore();
-  }
+  const next = await f.decode(await f.start());
+  expect(next.inspectionTargets).toHaveLength(1);
+  await f.toggle(false);
+  expect((await f.auto(inspectionResult(next))).status).toBe(409);
+  expect((await f.snapshot()).goals[0]!.inspections ?? []).toEqual([]);
 });
 
 it("continues a bounded inspection at the same commit and rechecks a new published base", async () => {
   using db = new Database(":memory:");
   const requirements = Array.from({ length: 6 }, (_, i) => "Requirement " + i);
   const f = await inspectionFixture(db, requirements);
-  const now = Date.now();
-  const first = await f.decode(await f.start());
-  expect(first.inspectionTargets).toHaveLength(5);
-  const inspected = first.inspectionTargets!.map((t) => t.text);
-  const result = {
-    ...inspectionResult(first),
-    inspections: inspected.map((_, target) => ({ ...supported, target })),
-  };
-  expect((await f.auto(result)).status).toBe(204);
-  expect((await f.start()).status).toBe(204);
-  const clock = vi.spyOn(Date, "now").mockReturnValue(now + day);
+  // Several turns may start in the same millisecond. The latest must win.
+  const clock = vi.spyOn(Date, "now").mockReturnValue(Date.now());
   try {
+    const first = await f.decode(await f.start());
+    expect(first.inspectionTargets).toHaveLength(5);
+    const inspected = first.inspectionTargets!.map((t) => t.text);
+    const result = {
+      ...inspectionResult(first),
+      inspections: inspected.map((_, target) => ({ ...supported, target })),
+    };
+    expect((await f.auto(result)).status).toBe(204);
     const next = await f.decode(await f.start());
     expect(next.inspectionTargets?.map((t) => t.text)).toEqual(
       requirements.filter((t) => !inspected.includes(t)),
     );
     expect((await f.auto(inspectionResult(next))).status).toBe(204);
     expect((await f.snapshot()).goals[0]!.inspections).toHaveLength(6);
-    clock.mockReturnValue(now + 2 * day);
     const sha = "b".repeat(40);
     const changed = await f.decode(await f.start(undefined, sha));
     expect(changed.inspectionTargets).toHaveLength(5);
@@ -2782,7 +2843,7 @@ it("shares a fixture result across citations only when the outcomes and ranges a
   using db = new Database(":memory:");
   const f = await inspectionFixture(db, [
     pauseRequirement,
-    "Honor the daily turn limit",
+    "Ignore automatic turns completed during a pause",
   ]);
   const turn = await f.decode(await f.start());
   const submit = (check: typeof pauseCheck) =>
@@ -3041,15 +3102,10 @@ it("does not let an inactive open question or a no-task hold starve an unrelated
   ).toBe(204);
   const active = { ...f.create, requestId: id(), title: "Ready to plan" };
   await f.snapshot(active);
-  const clock = vi.spyOn(Date, "now").mockReturnValue(Date.now() + day);
-  try {
-    const fresh = await f.decode(await f.start());
-    expect(fresh.goals.map((x) => x.id)).toEqual([active.requestId]);
-    expect(fresh.subjects.map((x) => x.goalId)).toEqual([active.requestId]);
-    expect((await f.finish(fresh, fresh.subjects[0])).status).toBe(204);
-  } finally {
-    clock.mockRestore();
-  }
+  const fresh = await f.decode(await f.start());
+  expect(fresh.goals.map((x) => x.id)).toEqual([active.requestId]);
+  expect(fresh.subjects.map((x) => x.goalId)).toEqual([active.requestId]);
+  expect((await f.finish(fresh, fresh.subjects[0])).status).toBe(204);
 });
 
 const publishedReview = {
@@ -3123,13 +3179,13 @@ it("preserves the one routine question limit when a parked goal resumes during o
   const parked = await change(original.revision, "blocked");
   await f.snapshot({ ...f.create, requestId: id(), title: "Another goal" });
   const now = Date.now();
-  const clock = vi.spyOn(Date, "now").mockReturnValue(now + day);
+  const clock = vi.spyOn(Date, "now").mockReturnValue(now);
   try {
     const racing = await f.decode(await f.start());
     const resumed = await change(parked.revision, "active");
     expect((await f.finish(racing, racing.subjects[0])).status).toBe(409);
     const again = await change(resumed.revision, "blocked");
-    clock.mockReturnValue(now + 2 * day);
+    clock.mockReturnValue(now + planningLeaseMs);
     const next = await f.decode(await f.start());
     expect((await f.finish(next, next.subjects[0])).status).toBe(204);
     expect((await f.browser(editState(again, "active"))).status).toBe(409);

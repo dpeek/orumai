@@ -510,7 +510,11 @@ export const AutomaticPlanningClaim = Schema.Struct({
 });
 export type AutomaticPlanningClaim = typeof AutomaticPlanningClaim.Type;
 export const AutomaticPlanningRequest = Schema.Union([
-  Schema.Struct({ action: Schema.Literal("check"), project: Project }),
+  Schema.Struct({
+    action: Schema.Literal("check"),
+    project: Project,
+    commit: Schema.optionalKey(commit),
+  }),
   Schema.Struct({ action: Schema.Literal("start"), project: Project, commit }),
   Schema.Struct({
     ...lease,

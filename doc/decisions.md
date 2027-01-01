@@ -6,8 +6,9 @@ The [current workflow](../README.md#from-a-goal-to-one-task) supports
 private goals, on-demand planning, approval of one task and its latest run.
 [How Orumai represents work](work-model.md) keeps Goal as a name in Plan
 and proposes a Task role for the underlying outcome. Orumai now pilots
-[automatic planning](../README.md#automatic-planning-for-orumai) with one
-read-only turn per UTC day. Each implementation still requires approval.
+[automatic planning](../README.md#automatic-planning-for-orumai) when the queue
+runs low and the runner and Codex have capacity. Each implementation
+still requires approval.
 
 Oru should be able to answer four questions after every Codex session has
 been deleted. What are we trying to achieve? What have we agreed? What
@@ -147,7 +148,7 @@ claims. Reserve room for direct requests and repairs. Rotate through projects
 in proportion to priority, increasing priority with wait time. For two
 allocated slots, aim for two active tasks and one independent approved task
 in reserve. Blocked tasks and proposals count as zero. Limit routine asks
-to one per project. Cap daily planning turns and back off on throttling.
+to one per project. Skip unchanged evidence and back off on throttling.
 Use reported usage and reset times when available. Concurrency alone cannot
 tell us remaining allowance. Leave capacity idle when useful work runs out.
 

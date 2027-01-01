@@ -25,9 +25,8 @@ export const requirementChecks: Record<
   },
   "planning-pause": {
     file,
-    title:
-      "counts turns on start, drops paused results and preserves manual planning",
-    label: "Manual planning during a pause or after the daily limit",
+    title: "pauses automatic planning without blocking manual planning",
+    label: "Manual planning while automatic planning is paused",
   },
   "delivery-history": {
     file,

@@ -1,5 +1,6 @@
 import { defaultServerUrl } from "@orumai/core";
 import type { RunnerControl } from "./task-runner/control.ts";
+import { maxProjectSessions } from "../apps/web/src/task-run-contract.ts";
 import { taskPath } from "../apps/web/src/tasks-contract.ts";
 import { join } from "node:path";
 import { orumaiDeployment } from "./production-release.ts";
@@ -256,6 +257,8 @@ async function run(
       await selected.target.runner.run(selected.target, selected.candidate);
     else console.log("No eligible project tasks.");
   };
+  const tasks = control?.tasks ?? new Map();
+  const chats = control?.chats ?? new Set<string>();
   const workers = activeTargets.map(({ runner, ...target }) => ({
     start: async () => {
       if (runner.blocked) return;
@@ -267,7 +270,7 @@ async function run(
           undefined,
           (taskId, title) => {
             current = taskId;
-            control?.tasks.set(taskId, {
+            tasks.set(taskId, {
               project: target.project.name,
               taskId,
               title,
@@ -277,7 +280,7 @@ async function run(
           intake,
         )
         .finally(() => {
-          if (current) control?.tasks.delete(current);
+          if (current) tasks.delete(current);
         })
         .then(
           () => claimed.resolve(false),
@@ -306,6 +309,11 @@ async function run(
         join(runnerStateDirectory, "planning"),
         (error) => reportFailure("Automatic planning", error),
         (options) => runRequirementHarness({ ...options, bunCache }),
+        undefined,
+        () =>
+          !intake.aborted &&
+          !control?.manual &&
+          tasks.size + chats.size < maxProjectSessions,
       ),
       projectChatWorker(
         connection,
@@ -323,7 +331,7 @@ async function run(
           ]),
         },
         (error) => reportFailure("Project chat", error),
-        control?.chats,
+        chats,
       ),
     );
   }

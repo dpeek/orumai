@@ -119,13 +119,13 @@ export const automaticPlanningSettings = sqliteTable(
 );
 
 // The reservation survives failures, expired leases, and restarts. A turn's
-// request ID is also the ID of the direction it produces, if any.
+// request ID is also the ID of the proposal it produces, if any.
 export const automaticPlanningTurns = sqliteTable(
   "automatic_planning_turns",
   {
     requestId: text("request_id").primaryKey(),
     projectId: project(),
-    day: integer().notNull(),
+    day: integer().notNull(), // UTC day for reporting. Multiple turns can share it.
     startedAt: integer("started_at").notNull(),
     leaseId: text("lease_id").notNull(),
     tokenId: text("token_id").notNull(),
@@ -139,7 +139,9 @@ export const automaticPlanningTurns = sqliteTable(
     subjectEvidence: text("subject_evidence"),
     inspections: text(),
   },
-  (t) => [uniqueIndex("automatic_planning_turns_day").on(t.projectId, t.day)],
+  (t) => [
+    index("automatic_planning_turns_started").on(t.projectId, t.startedAt),
+  ],
 );
 
 // The approval is retained when the task is removed. An old offer can never

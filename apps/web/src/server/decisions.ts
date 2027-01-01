@@ -142,6 +142,14 @@ export function decisionRoutes(
     if (body._tag === "None")
       return yield* jsonError(400, "Invalid automatic planning request.");
     const input = body.value;
+    // Only runners that check local and Codex capacity may reserve a new
+    // automatic turn. Older runners can still report an outstanding result.
+    const request = yield* HttpServerRequest.HttpServerRequest;
+    if (
+      (input.action === "check" || input.action === "start") &&
+      request.headers[planningVersionHeader] !== "4"
+    )
+      return noContent();
     if (input.action === "check") {
       const available = yield* Effect.tryPromise(() =>
         checkAutomaticPlanning(db, token.id, input),

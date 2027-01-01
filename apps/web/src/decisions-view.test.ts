@@ -252,7 +252,7 @@ const proposal: Decision = {
 const review = HtmlLocator.role("group", { name: "Backlog review" });
 const plan = { ...selected, tab: "plan" as const, selectedId: goalId };
 
-it.effect("explains the idle planning limit before enabling it", () =>
+it.effect("explains when Oru plans before enabling it", () =>
   Effect.gen(function* () {
     const scene = yield* routeScene(route, {
       ...selected,
@@ -261,7 +261,9 @@ it.effect("explains the idle planning limit before enabling it", () =>
         automaticPlanning: [{ projectId, enabled: false, revision: null }],
       },
     });
-    scene.expect(Locator.text("one read-only turn per UTC day")).toExist();
+    scene
+      .expect(Locator.text("When the queue runs low and Codex has capacity"))
+      .toExist();
     scene.click(button("Enable automatic planning for Library")).emitted({
       action: "setAutomaticPlanning",
       projectId,
@@ -625,7 +627,7 @@ it.effect(
   "separates source support, the pinned Worker test and deployment evidence",
   () =>
     Effect.gen(function* () {
-      const text = "Only one runner reserves the daily planning turn.";
+      const text = "Only one runner can plan at a time.";
       const details = HtmlLocator.role("group", {
         name: `Code review · ${text}`,
       });
@@ -640,7 +642,7 @@ it.effect(
           text,
           version: goalId,
           status: "supported",
-          summary: "The claim reserves a single daily turn.",
+          summary: "The claim reserves a single turn.",
           code: { path: "apps/web/src/server/automatic-planning.ts", line: 15 },
           test: { path: "apps/web/src/server/decisions.test.ts", line: 1684 },
           check: { id: "planning-race", result },

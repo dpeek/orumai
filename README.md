@@ -106,10 +106,18 @@ reconnecting checks for missed updates.
 ### Automatic planning for Orumai
 
 In **Needs you**, choose **Enable automatic planning for Orumai**. The pilot
-starts off. With an eligible active goal and no ready or running work in Orumai,
-the runner can use one read-only planning turn per UTC day. It checks on
-startup, after changes and reconnects, and every minute. A turn counts when
-it starts, even if it fails or finds nothing useful to suggest.
+starts off. Oru checks for an eligible goal on startup, after changes and
+reconnects, and every minute. It can plan while tasks are running. It starts
+a read-only turn when at most one task is ready, and running and ready tasks
+together take fewer than four slots. Blocked work doesn't count as ready.
+The runner also checks for a free slot across local tasks and chats, gives
+manual deployments priority and checks Codex usage before reserving a turn.
+
+There is no daily cap. A single project lease prevents concurrent planners.
+Failed turns can retry five minutes after the start. An abandoned lease
+expires after eight minutes. After three failures or abandoned leases on
+the same inputs, Oru waits for new evidence, a new published commit or
+a pause and resume.
 
 Oru looks first for blocked tasks and unconfirmed releases, then for stale
 task proposals and gaps in delivery evidence. After a clean delivery it
@@ -129,7 +137,7 @@ fresh evidence. A branch review or deployment records what happened for the
 reviewed version. Oru still needs to check the behavior against the code.
 The review cannot edit a proposal, retry a task or mark a goal complete.
 
-During the same daily turn Oru can inspect up to five requirements missing
+During a planning turn Oru can inspect up to five requirements missing
 evidence after an implementation. It checks previously unreviewed requirements
 first. In **Plan → Requirements**, expand a finding to see the reviewed commit,
 summary and exact lines Oru read. A supported finding needs both implementation
@@ -137,7 +145,7 @@ code and a separate test.
 
 For Orumai on `main`, the runner can also run four fixed Worker tests during
 that turn. They cover concurrent planners, deferred and declined decisions,
-pausing and daily limits, and delivery history. The runner uses a disposable
+manual planning during a pause, and delivery history. The runner uses a disposable
 copy of the published commit, cached dependencies, an in-memory database and
 a sandbox with no network access. Setup and tests share a 45-second budget.
 Oru cannot select commands or supply test results.
@@ -155,8 +163,8 @@ with their commit, and a new requirement version starts without an inspection.
 
 When planning is enabled, **Save direction** also requests next steps
 by default. Clear **Have Oru plan next steps** to save just the answer.
-Each follow-up uses a separate read-only turn, independent of the daily
-idle check. Oru uses the saved answers and requirements for that goal.
+Each follow-up uses a separate read-only turn, independent of the queue
+check. Oru uses the saved answers and requirements for that goal.
 Saving a direction cannot create, assign or release a task.
 
 When a proposal stages a change that needs separate production approval,
@@ -164,11 +172,11 @@ Oru names the deferred operation in the proposal. After the preparation
 ships, **Needs you** shows a production review linked to that task and
 commit. A release held by the storage check also opens a review. Saving
 the direction skips the automatic follow-up. The operator still needs
-to approve the exact release. This follow-up uses no daily planning turn.
+to approve the exact release.
 
 **Pause automatic planning for Orumai** discards pending automatic results,
 including plans requested with a direction. You can still choose **Plan next
-steps** while paused or after the daily turn.
+steps** while paused or when the queue is full.
 
 ### From a goal to one task
 

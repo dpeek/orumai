@@ -24,6 +24,7 @@ import {
 } from "../../apps/web/src/decisions-contract.ts";
 import { requirementChecks } from "../../apps/web/src/requirement-checks.ts";
 import { initializeCodex, openAppServer } from "./codex-server.ts";
+import { planningCapacity } from "./planning-capacity.ts";
 import {
   fetchProjectBase,
   inspectRepository,
@@ -390,7 +391,7 @@ function planningPost({ origin, token, signal }: QueueConnection) {
     fetch(new URL(path, origin), {
       method: "POST",
       headers: {
-        [planningVersionHeader]: "3",
+        [planningVersionHeader]: path === automaticPlanningApi ? "4" : "3",
         authorization: `Bearer ${token}`,
         "content-type": "application/json",
       },
@@ -537,16 +538,19 @@ export function automaticPlanningWorker(
     signal: AbortSignal;
   }) => Promise<readonly CheckedCase[]>,
   openServer = openAppServer,
+  hasCapacity = () => true,
 ) {
   const pilots = targets.filter(({ project }) =>
     automaticPlanningPilot(project),
   );
   const post = planningPost(connection);
   const { signal } = connection;
+  const capacity = planningCapacity(root, signal, openServer);
+  const ready = () => !signal.aborted && !capacity.waiting() && hasCapacity();
   const active = new Set<string>();
   const prompt = [
     nextSteps,
-    "This project is idle. Investigate the eligible subjects against the published code and tests. Treat a subject's review as evidence to check. Consider other eligible goals when a subject is resolved or would only repeat prior work.",
+    "The project queue is running low. Investigate eligible subjects against the published code and tests. Prioritize independent work that can start alongside existing tasks. Avoid overlapping queued, running or waiting work. Never mark a goal satisfied while work on it is underway. Treat a subject's review as evidence to check. Consider other eligible goals when a subject is resolved or would only repeat prior work.",
     "For a blocked task, trace its prerequisites, approvals and run results to the specific obstacle. For a stale proposal, identify what changed and whether the original scope still makes sense. Never suggest bypassing a hold, reapproving stale work or retrying an unconfirmed release.",
     "For a gap in delivery evidence, compare the recorded scope, checks and risks with the current requirement and the published implementation. A review branch or unconfirmed release cannot establish deployment. Deployment alone cannot establish that a requirement is met. Missing evidence alone cannot establish a defect.",
     "Return at most one implementation, proposal or noTask. Copy the exact goalId and taskId pair from subjects. Use null taskId for a goal even if its review references a task. Omit review metadata. Only draft an implementation when canDraft is true, with null taskId. Use the selected goal's requirement indices. Cite what you found and why it matters now.",
@@ -571,17 +575,23 @@ export function automaticPlanningWorker(
     remote,
     orumaiRelease,
   }: (typeof pilots)[number]) {
-    const check = await post(automaticPlanningApi, {
-      action: "check",
-      project,
-    });
-    if (check.status === 204 || check.status === 404) return;
-    if (!check.ok)
-      throw new Error(`Automatic planning check failed (${check.status}).`);
+    async function eligible(commit?: string) {
+      if (!ready()) return false;
+      const check = await post(automaticPlanningApi, {
+        action: "check",
+        project,
+        commit,
+      });
+      if (check.status === 204 || check.status === 404) return false;
+      if (!check.ok)
+        throw new Error(`Automatic planning check failed (${check.status}).`);
+      return ready();
+    }
 
+    // Check the queue before contacting Git, then check the exact published
+    // revision before opening a Codex process. Only clone a claimed revision.
+    if (!(await eligible())) return;
     await mkdir(root, { recursive: true, mode: 0o700 });
-    // Wakes can be frequent on unchanged projects. Only download the
-    // repository after the server reserves a turn for this exact revision.
     const commit = await remoteBranchHead(
       root,
       remote,
@@ -589,12 +599,15 @@ export function automaticPlanningWorker(
       AbortSignal.any([signal, AbortSignal.timeout(30_000)]),
     );
     if (!commit) throw new Error("The published branch is unavailable.");
+    if (!(await eligible(commit))) return;
+    if (!(await capacity.check()) || !ready()) return;
     const response = await post(automaticPlanningApi, {
       action: "start",
       project,
       commit,
     });
     if (response.status === 204) return;
+    capacity.claimed();
     if (!response.ok)
       throw new Error(
         `Automatic planning reservation failed (${response.status}).`,

@@ -23,7 +23,7 @@ export const requirementInspections = (goals: "goals" | "project_goals") => `
   ),
   inspected AS MATERIALIZED (
     SELECT c.id, c.key, t.commit_sha, t.started_at, result.value AS finding,
-      row_number() OVER (PARTITION BY c.id, c.key ORDER BY t.day DESC) AS rank
+      row_number() OVER (PARTITION BY c.id, c.key ORDER BY t.started_at DESC, t.rowid DESC) AS rank
     FROM criteria c JOIN task_projects p ON p.id = c.project_id
     JOIN automatic_planning_turns t ON t.project_id = p.id AND t.outcome = 'completed'
       AND t.repository_url = p.repository_url AND t.base_branch = p.base_branch
@@ -40,7 +40,7 @@ export const readInspections = `, ${requirementInspections("goals")}
     r.commit_sha = (SELECT t.commit_sha FROM automatic_planning_turns t
       WHERE t.project_id = p.id AND t.outcome = 'completed'
         AND t.repository_url = p.repositoryUrl AND t.base_branch = p.baseBranch
-      ORDER BY t.day DESC LIMIT 1) AS current
+      ORDER BY t.started_at DESC, t.rowid DESC LIMIT 1) AS current
   FROM inspected r JOIN goals g ON g.id = r.id JOIN projects p ON p.id = g.project_id
   WHERE r.rank = 1 ORDER BY r.id, r.key`;
 

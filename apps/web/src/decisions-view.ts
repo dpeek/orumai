@@ -435,7 +435,7 @@ const list = (model: Model, data: Data, h: H) => {
               h.span
                 .class("decision-muted")
                 .children(
-                  "When work runs out, Oru can use one read-only turn per UTC day to suggest a task, ask a question or leave a note in Plan. Tasks need your approval.",
+                  "When the queue runs low and Codex has capacity, Oru can suggest a task, ask a question or leave a note in Plan. Tasks need your approval.",
                 ),
           ]),
       tab === "history" &&

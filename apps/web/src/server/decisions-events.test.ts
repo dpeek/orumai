@@ -95,7 +95,11 @@ it("sends private Decisions invalidations to the owner browser for saved changes
               "x-effect-auth-csrf": "1",
               [itemsAccountHeader]: "owner",
             }
-          : { authorization: `Bearer ${token}`, [planningVersionHeader]: "2" }),
+          : {
+              authorization: `Bearer ${token}`,
+              [planningVersionHeader]:
+                path === automaticPlanningApi ? "4" : "3",
+            }),
       },
       body: JSON.stringify(body),
     });
