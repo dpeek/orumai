@@ -4,6 +4,7 @@ import {
   ExtensionRequestId,
   extensionAccessPath,
   extensionApprovalHash,
+  extensionCodesConnectionHash,
   extensionConnectionHash,
   extensionId,
   ExtensionScope,
@@ -24,6 +25,7 @@ const Model = Schema.Struct({
 export function request(url: URL) {
   const hash = url.hash;
   const prefix = [
+    extensionCodesConnectionHash,
     extensionConnectionHash,
     extensionApprovalHash,
     vaultExtensionApprovalHash,
@@ -36,7 +38,7 @@ export function request(url: URL) {
       : prefix === extensionApprovalHash
         ? "links"
         : null;
-  return { id, scope };
+  return { id, scope, codes: prefix === extensionCodesConnectionHash };
 }
 
 const Message = UiSchema.TaggedEnum({
@@ -156,6 +158,10 @@ export const ExtensionAccess = Html.component({
               scope !== "links" &&
                 h.li(
                   "Read encrypted vault logins. Unlocking and matching happen in Chrome.",
+                ),
+              scope === "links-vault-and-codes" &&
+                h.li(
+                  "Read encrypted authenticator setup keys to generate verification codes in Chrome.",
                 ),
             ),
         ),

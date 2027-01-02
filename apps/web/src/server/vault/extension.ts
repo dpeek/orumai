@@ -4,7 +4,7 @@ import {
   ExtensionVaultSnapshot,
 } from "@orumai/core/vault";
 import { Clock, Effect } from "effect";
-import { HttpRouter, HttpServerResponse } from "effect/http";
+import { HttpRouter, HttpServerRequest, HttpServerResponse } from "effect/http";
 import { SqlClient } from "effect/sql";
 import type { ItemContent } from "../../vault-item-content.ts";
 import { jsonError, privateHeaders } from "../api-response.ts";
@@ -22,7 +22,10 @@ type LoginRow = Pick<
 };
 type VaultRow = KeyParameters & { logins: string };
 
-const projectLogin = ({ details, ...login }: LoginRow): ExtensionVaultLogin => {
+const projectLogin = (
+  { details, ...login }: LoginRow,
+  fields: { checksums: boolean; codes: boolean },
+): ExtensionVaultLogin => {
   const { credentials, reprompt } = JSON.parse(
     details,
   ) as ItemContent["details"];
@@ -30,9 +33,12 @@ const projectLogin = ({ details, ...login }: LoginRow): ExtensionVaultLogin => {
     ...login,
     username: credentials?.username ?? null,
     password: credentials?.password ?? null,
-    uris: (credentials?.uris ?? []).map(({ uri, match }) =>
-      match === undefined ? { uri } : { uri, match },
-    ),
+    ...(fields.codes && credentials?.totp && { totp: credentials.totp }),
+    uris: (credentials?.uris ?? []).map(({ uri, match, uriChecksum }) => ({
+      uri,
+      ...(match !== undefined && { match }),
+      ...(fields.checksums && uriChecksum && { uriChecksum }),
+    })),
     requiresMasterPassword: reprompt === 1,
   };
 };
@@ -42,6 +48,11 @@ export const extensionVaultRoutes = HttpRouter.add(
   extensionVaultPath,
   Effect.gen(function* () {
     const token = yield* requireExtensionToken("vault-read");
+    const { fill } = yield* HttpServerRequest.ParsedSearchParams;
+    const fields = {
+      checksums: fill === "1",
+      codes: fill === "1" && token.scope === "links-vault-and-codes",
+    };
     const sql = yield* SqlClient.SqlClient;
     const now = yield* Clock.currentTimeMillis;
     // Recheck the grant in the same read that selects the vault and its logins.
@@ -58,7 +69,8 @@ export const extensionVaultRoutes = HttpRouter.add(
       FROM extension_tokens t
       JOIN accounts a ON a.id = t.owner_id
       LEFT JOIN personal_vaults v ON v.owner_id = a.id
-      WHERE t.id = ${token.id} AND t.scope IN ('vault-read', 'links-and-vault') AND a.active = 1
+      WHERE t.id = ${token.id} AND t.scope = ${token.scope}
+        AND t.owner_id = ${token.ownerId} AND a.active = 1
         AND t.revoked_at IS NULL AND (t.expires_at IS NULL OR t.expires_at > ${now})
     `;
     if (!vault) return yield* invalidExtensionResponse();
@@ -68,7 +80,9 @@ export const extensionVaultRoutes = HttpRouter.add(
     return yield* HttpServerResponse.schemaJson(ExtensionVaultSnapshot)(
       {
         ...parameters,
-        logins: (JSON.parse(logins) as LoginRow[]).map(projectLogin),
+        logins: (JSON.parse(logins) as LoginRow[]).map((row) =>
+          projectLogin(row, fields),
+        ),
       },
       { headers: privateHeaders },
     );

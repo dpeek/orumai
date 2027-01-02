@@ -7,7 +7,7 @@ import { lockVaultMessage, lockVaultSession } from "./vault-session.ts";
 const ApprovalMessage = Schema.Struct({
   type: Schema.Literal("approve-oneapp-extension"),
   id: ExtensionRequestId,
-  scope: Schema.Literals(["links", "links-and-vault"]),
+  scope: Schema.Literals(["links", "links-and-vault", "links-vault-and-codes"]),
 });
 const isApprovalMessage = Schema.is(ApprovalMessage);
 

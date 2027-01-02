@@ -27,6 +27,7 @@ export const EncryptedLoginUri = Schema.Struct({
 });
 
 export const extensionVaultPath = "/api/extension-vault";
+export const extensionVaultFillPath = `${extensionVaultPath}?fill=1`;
 export const ExtensionVaultLogin = Schema.Struct({
   id: Schema.String,
   name: EncryptedVaultValue,
@@ -34,6 +35,7 @@ export const ExtensionVaultLogin = Schema.Struct({
   revision: Schema.Int,
   username: Schema.NullOr(EncryptedVaultValue),
   password: Schema.NullOr(EncryptedVaultValue),
+  totp: optionalEncrypted,
   uris: Schema.Array(EncryptedLoginUri),
   requiresMasterPassword: Schema.Boolean,
 });

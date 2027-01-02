@@ -54,6 +54,14 @@ declare global {
         };
       };
     };
+    scripting: {
+      executeScript<Args extends unknown[], R>(options: {
+        target: { tabId: number; documentIds?: string[] };
+        world: "ISOLATED";
+        func: (...args: Args) => R;
+        args: Args;
+      }): Promise<{ frameId: number; documentId: string; result?: R }[]>;
+    };
     tabs: {
       create(options: {
         active: boolean;

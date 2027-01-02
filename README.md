@@ -1080,9 +1080,17 @@ Run `bun run --filter @orumai/extension build`. In Chrome, open `chrome://extens
 
 To switch an existing unpacked installation to `orumai.app`, rebuild and select **Reload** on Orumai in `chrome://extensions`.
 
-Open Orumai from the Chrome toolbar and select **Connect extension**. Approve the requested access in the Orumai tab, signing in first if needed. One connection lets the owner save tabs to Links and read encrypted vault logins. Unlock the vault in Chrome with your vault master password. Pilot accounts can save tabs to Links.
+Open Orumai from the Chrome toolbar and select **Connect extension**. Approve the requested access in the Orumai tab, signing in first if needed. One connection lets the owner save tabs to Links and read encrypted vault logins, including authenticator setup keys. Pilot accounts can save tabs to Links.
+
+On an HTTPS sign-in page, open Orumai, unlock with your vault master password and select **Fill** for the matching account. Check the hostname shown above the accounts. The extension fills the visible sign-in fields and leaves submission to you. If the site asks for a verification code on the next screen, open Orumai and select **Fill** again. Chrome generates the code locally. The setup key stays in the extension.
+
+Fill checks the saved website checksum and matches the exact HTTPS origin, including the port. It respects more restrictive saved URL rules. It skips embedded frames, ambiguous forms, new passwords and forms that submit to another origin. **Copy username** and **Copy password** remain available for manual entry, including older logins without a website checksum. Items that require master password confirmation still prompt before each action.
+
+Older combined connections keep working for passwords. To enable verification codes, choose **Disconnect**, then **Connect extension** and approve access to encrypted authenticator setup keys. Reloading the extension alone keeps your existing permissions.
 
 Use **Disconnect** in Chrome or **Settings → Clients** in Orumai to revoke the connection. If you previously connected Links and Vault separately, connect once after updating the extension. Approval replaces your previous grants for that Chrome installation and account.
+
+To check a local build, set `ORUMAI_CHROME` to the Chrome for Testing executable (tested with version 159) and run `bun --no-env-file --install=fallback scripts/check-extension-fill.mjs` from the repository root. The check uses a temporary profile, simulated HTTPS pages and a disposable encrypted vault. It exercises the toolbar permission with the built manifest unchanged.
 
 ## MCP
 

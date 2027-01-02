@@ -349,16 +349,17 @@ export const createVaultSetup = async (password: string, kdfSalt: string) => {
   }
 };
 
+// Bitwarden checks the encrypted Base64 SHA-256 of the exact URI.
+export const websiteChecksum = async (bytes: Uint8Array<ArrayBuffer>) =>
+  Base64.encode(new Uint8Array(await crypto.subtle.digest("SHA-256", bytes)));
+
 export const encryptWebsite = async (website: string, key: VaultKey) => {
   const bytes = encoder.encode(website);
   try {
-    const checksum = new Uint8Array(
-      await crypto.subtle.digest("SHA-256", bytes),
-    );
+    const checksum = await websiteChecksum(bytes);
     return {
       uri: await wrap(bytes, key),
-      // Bitwarden checks the encrypted Base64 SHA-256 of the exact URI.
-      uriChecksum: await encryptVaultText(Base64.encode(checksum), key),
+      uriChecksum: await encryptVaultText(checksum, key),
     };
   } finally {
     bytes.fill(0);

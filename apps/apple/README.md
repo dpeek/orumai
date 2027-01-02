@@ -245,8 +245,8 @@ saves a new encrypted login via `/api/vault/import`, reads it back and
 checks the recovered public key before completing registration. A failed or
 cancelled ceremony after upload can leave an unused vault item. The app
 never deletes a server item automatically. The [original Chrome probe](PasskeyProbe/)
-remains separate. A Mac SSH agent and Chrome extension form filling are
-future work.
+remains separate. The [Orumai Chrome extension](../../README.md#chrome-extension)
+can fill sign-in forms. A Mac SSH agent is future work.
 
 ## Test
 

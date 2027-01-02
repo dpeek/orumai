@@ -7,12 +7,14 @@ export const currentExtensionPath = `${extensionAccessPath}/current`;
 export const extensionScopeHeader = "x-orumai-extension-scope";
 export const extensionConnectionPage = "/connect/extension";
 export const extensionConnectionHash = "#request=";
+export const extensionCodesConnectionHash = "#request-with-codes=";
 export const extensionApprovalHash = "#connect-extension=";
 export const vaultExtensionApprovalHash = "#connect-vault-extension=";
 export const ExtensionScope = Schema.Literals([
   "links",
   "vault-read",
   "links-and-vault",
+  "links-vault-and-codes",
 ]);
 export type ExtensionScope = typeof ExtensionScope.Type;
 

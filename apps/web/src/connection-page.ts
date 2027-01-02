@@ -1,7 +1,12 @@
 import { appName, workspacePath } from "@orumai/core";
 import { cliConnectionPage } from "@orumai/core/cli-auth";
 import { extensionConnectionPage } from "@orumai/core/extension-auth";
-import { alert, buttonElement as button, buttonClassName, spinner } from "@orumai/ui";
+import {
+  alert,
+  buttonElement as button,
+  buttonClassName,
+  spinner,
+} from "@orumai/ui";
 import { Effect, Layer, Schema } from "effect";
 import { Command, Head, UiSchema } from "effect/ui";
 import { BrowserHost, Html, HtmlHead } from "effect/ui/html";
@@ -128,7 +133,13 @@ const pageBody = (h: Html.H<Message>, model: Model) => {
       key: extension.id,
       props: {
         id: extension.id,
-        scope: extension.scope ?? (owner ? "links-and-vault" : "links"),
+        scope:
+          extension.scope ??
+          (!owner
+            ? "links"
+            : extension.codes
+              ? "links-vault-and-codes"
+              : "links-and-vault"),
       },
     });
   }

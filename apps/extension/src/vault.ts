@@ -1,7 +1,7 @@
 import { defaultServerUrl, vaultPath } from "@orumai/core";
 import { digestSecret } from "@orumai/core/extension-auth";
 import {
-  extensionVaultPath,
+  extensionVaultFillPath,
   type ExtensionVaultLogin,
   ExtensionVaultSnapshot,
 } from "@orumai/core/vault";
@@ -10,7 +10,6 @@ import {
   decryptVaultText,
   encodeVaultSessionKey,
   unlockVault,
-  unwrapVaultKey,
   type VaultKey,
 } from "@orumai/core/vault-crypto";
 import { createAlert } from "@orumai/ui/alert";
@@ -24,7 +23,14 @@ import {
   serverRequest,
   withVaultAccess,
 } from "./access.ts";
-import { httpsPage, matchesLoginUri } from "./vault-matching.ts";
+import {
+  fillForm,
+  inspectForm,
+  type FillTarget,
+  type Page,
+} from "./vault-fill.ts";
+import { httpsPage, matchingKey } from "./vault-matching.ts";
+import { fillValues } from "./vault-values.ts";
 import {
   readVaultSession,
   requestVaultLock,
@@ -34,18 +40,28 @@ import {
 
 const decodeSnapshot = Schema.decodeUnknownSync(ExtensionVaultSnapshot);
 
-type Field = "username" | "password";
+type LoginRequest = {
+  id: string;
+  action: "username" | "password" | "fill";
+  target?: FillTarget;
+};
 type Match = {
   item: ExtensionVaultLogin;
   title: string;
   username: string | null;
+  canFill: boolean;
 };
 
 type State =
   | {
       status: "checking" | "locked" | "uninitialized";
     }
-  | { status: "unlocked"; sessionId: string; matches: readonly Match[] };
+  | {
+      status: "unlocked";
+      sessionId: string;
+      page: Page | null;
+      matches: readonly Match[];
+    };
 
 const element = <K extends keyof HTMLElementTagNameMap>(
   tag: K,
@@ -79,21 +95,6 @@ const samePage = (
   b: Awaited<ReturnType<typeof currentPage>>,
 ) => a?.id === b?.id && a?.url.href === b?.url.href;
 
-const matchingKey = async (
-  item: ExtensionVaultLogin,
-  key: VaultKey,
-  page: URL,
-) => {
-  if (!item.uris.some(({ uri }) => uri !== null)) return null;
-  const itemKey = await unwrapVaultKey(item.wrappedKey, key);
-  for (const { uri, match } of item.uris) {
-    if (uri === null || match === 4 || match === 5) continue;
-    if (matchesLoginUri(page, await decryptVaultText(uri, itemKey), match))
-      return itemKey;
-  }
-  return null;
-};
-
 async function findMatches(
   snapshot: ExtensionVaultSnapshot,
   key: VaultKey,
@@ -101,11 +102,14 @@ async function findMatches(
 ) {
   const matches = await Promise.allSettled(
     snapshot.logins.map(async (item): Promise<Match | null> => {
-      if (item.username === null && item.password === null) return null;
-      const itemKey = await matchingKey(item, key, page);
-      if (!itemKey) return null;
+      if (!item.username && !item.password && !item.totp) return null;
+      const match = await matchingKey(item, key, page);
+      if (!match || (!match.canFill && !item.username && !item.password))
+        return null;
+      const { itemKey, canFill } = match;
       return {
         item,
+        canFill,
         title: (await decryptVaultText(item.name, itemKey)) || "Untitled login",
         username:
           item.requiresMasterPassword || item.username === null
@@ -128,7 +132,7 @@ export function mountVaultPopup(root: HTMLElement, onLostAccess: () => void) {
   const controller = new AbortController();
   const { signal } = controller;
   let state: State = { status: "checking" };
-  let prompt: { id: string; field: Field } | undefined;
+  let prompt: LoginRequest | undefined;
   let busy = false;
   let lockedDuringWork = false;
   let notice = "";
@@ -208,7 +212,12 @@ export function mountVaultPopup(root: HTMLElement, onLostAccess: () => void) {
     const connection = await readConnection();
     const response =
       connection &&
-      (await serverRequest(extensionVaultPath, connection.secret, {}, signal));
+      (await serverRequest(
+        extensionVaultFillPath,
+        connection.secret,
+        {},
+        signal,
+      ));
     signal.throwIfAborted();
     if (!connection || response?.status === 401) {
       if (connection) await clearConnection(connection);
@@ -270,6 +279,7 @@ export function mountVaultPopup(root: HTMLElement, onLostAccess: () => void) {
     state = {
       status: "unlocked",
       sessionId,
+      page,
       matches: samePage(page, current) ? matches : [],
     };
     if (incomplete) error = "Some vault logins could not be read.";
@@ -326,78 +336,124 @@ export function mountVaultPopup(root: HTMLElement, onLostAccess: () => void) {
       });
     }, "Could not load your vault. Try again.");
 
-  const copy = (id: string, field: Field, password?: string) =>
-    run(async () => {
-      if (state.status !== "unlocked") return;
-      const { sessionId, matches } = state;
-      const page = await currentPage();
-      const { id: storedId, unlock } = await readVaultSession();
-      if (storedId !== sessionId || !unlock) {
-        reset();
-        return;
-      }
-      let access = await readSnapshot(sessionId);
-      if (!access) return;
-      if (unlock.binding !== access.binding) {
-        await invalidate(sessionId, access);
-        return;
-      }
-      if (password !== undefined) {
-        try {
-          await unlockVault(password, access.snapshot);
-        } catch {
-          error = "Check your vault master password and try again.";
-          return;
-        }
-        const latest = await readSnapshot(sessionId);
-        if (!latest) return;
-        if (unlock.binding !== latest.binding) {
-          await invalidate(sessionId, latest);
-          return;
-        }
-        access = latest;
-      }
-      const connection = access.connection;
-      const key = await decodeVaultSessionKey(unlock.key);
-      const listed = matches.find(({ item }) => item.id === id)?.item;
-      const item = access.snapshot.logins.find((item) => item.id === id);
-      const itemKey =
-        listed && item && item.revision === listed.revision && page
-          ? await matchingKey(item, key, page.url)
-          : null;
-      if (!item || !itemKey || item[field] === null) {
-        const results = await tabMatches(access, key);
-        await withVaultAccess(sessionId, connection, async () => {
+  const useLogin = (request: LoginRequest, password?: string) =>
+    run(
+      async () => {
+        if (state.status !== "unlocked") return;
+        const { id, action } = request;
+        const { sessionId, matches, page } = state;
+        const changedTab = () => {
+          state = { status: "unlocked", sessionId, page: null, matches: [] };
           prompt = undefined;
-          await showMatches(sessionId, results);
-          error = "This login changed or no longer matches this tab.";
-        });
-        return;
-      }
-      const needsPassword =
-        item.requiresMasterPassword && password === undefined;
-      const value = needsPassword
-        ? null
-        : await decryptVaultText(item[field], itemKey);
-      await withVaultAccess(sessionId, connection, async () => {
-        const latestPage = await currentPage();
+          error = "The active tab changed. Reopen Orumai to see its matches.";
+        };
+        const current = await currentPage();
         checkPopup();
-        if (!samePage(page, latestPage)) {
-          state = { status: "unlocked", sessionId, matches: [] };
+        if (!page || !samePage(page, current)) return changedTab();
+        let target = request.target;
+        if (action === "fill" && !target) {
+          const form = await inspectForm(page);
+          checkPopup();
+          if (!form) {
+            error =
+              "Couldn’t identify a single sign-in or code field. Check that the form is visible.";
+            return;
+          }
+          target = form;
+        }
+        const { id: storedId, unlock } = await readVaultSession();
+        if (storedId !== sessionId || !unlock) {
+          reset();
+          return;
+        }
+        let access = await readSnapshot(sessionId);
+        if (!access) return;
+        if (unlock.binding !== access.binding) {
+          await invalidate(sessionId, access);
+          return;
+        }
+        if (password !== undefined) {
+          try {
+            await unlockVault(password, access.snapshot);
+          } catch {
+            error = "Check your vault master password and try again.";
+            return;
+          }
+          const latest = await readSnapshot(sessionId);
+          if (!latest) return;
+          if (unlock.binding !== latest.binding) {
+            await invalidate(sessionId, latest);
+            return;
+          }
+          access = latest;
+        }
+        const connection = access.connection;
+        const key = await decodeVaultSessionKey(unlock.key);
+        const listed = matches.find(({ item }) => item.id === id)?.item;
+        const item = access.snapshot.logins.find((item) => item.id === id);
+        const match =
+          listed && item && item.revision === listed.revision
+            ? await matchingKey(item, key, page.url)
+            : null;
+        const copyValue = action !== "fill" && item?.[action];
+        if (
+          !item ||
+          !match ||
+          (action === "fill" ? !match.canFill : !copyValue)
+        ) {
+          const results = await tabMatches(access, key);
+          await withVaultAccess(sessionId, connection, async () => {
+            prompt = undefined;
+            await showMatches(sessionId, results);
+            error = "This login changed or no longer matches this tab.";
+          });
+          return;
+        }
+        const needsPassword =
+          item.requiresMasterPassword && password === undefined;
+        checkPopup();
+        const value = needsPassword
+          ? null
+          : copyValue
+            ? await decryptVaultText(copyValue, match.itemKey)
+            : target && (await fillValues(target.kind, item, match.itemKey));
+        await withVaultAccess(sessionId, connection, async () => {
+          const latestPage = await currentPage();
+          checkPopup();
+          if (!samePage(page, latestPage)) return changedTab();
+          if (needsPassword) {
+            prompt = { id, action, target };
+            return;
+          }
           prompt = undefined;
-          error =
-            "The active tab changed. Reopen the popup to see its matches.";
-          return;
-        }
-        if (value === null) {
-          prompt = { id, field };
-          return;
-        }
-        await navigator.clipboard.writeText(value);
-        prompt = undefined;
-        notice = field === "username" ? "Username copied." : "Password copied.";
-      });
-    }, `Could not copy the ${field}. Try again.`);
+          if (typeof value === "string") {
+            await navigator.clipboard.writeText(value);
+            notice =
+              action === "username" ? "Username copied." : "Password copied.";
+            return;
+          }
+          if (!value || !target) {
+            error =
+              target?.kind === "code"
+                ? "No usable code. Check the login’s setup key and reconnect the extension if you haven’t approved code access."
+                : "This login has no saved value for that field.";
+          } else {
+            const filled = await fillForm(page, target, value);
+            checkPopup();
+            if (filled)
+              notice =
+                target.kind === "code"
+                  ? "Verification code filled."
+                  : "Login filled.";
+            else
+              error = "Couldn’t fill the form. Check the fields and try again.";
+          }
+        });
+      },
+      request.action === "fill"
+        ? "Couldn’t fill this page. Reopen Orumai and try again."
+        : `Could not copy the ${request.action}. Try again.`,
+    );
 
   const passwordForm = (label: string, submit: (password: string) => void) => {
     const form = element("form");
@@ -428,17 +484,25 @@ export function mountVaultPopup(root: HTMLElement, onLostAccess: () => void) {
     return form;
   };
 
-  const loginRow = ({ item, title, username }: Match) => {
+  const loginRow = ({ item, title, username, canFill }: Match) => {
     const row = element("li");
     row.className = "vault-login";
     const actions = element("div");
-    actions.className = "vault-copy-actions";
+    actions.className = "vault-login-actions";
+    if (canFill) {
+      const fill = action(
+        "Fill",
+        () => void useLogin({ id: item.id, action: "fill" }),
+      );
+      fill.setAttribute("aria-label", `Fill ${title}`);
+      actions.append(fill);
+    }
     for (const field of ["username", "password"] as const) {
       if (item[field] === null) continue;
       const button = action(
         `Copy ${field}`,
         () => {
-          void copy(item.id, field);
+          void useLogin({ id: item.id, action: field });
         },
         true,
       );
@@ -447,6 +511,10 @@ export function mountVaultPopup(root: HTMLElement, onLostAccess: () => void) {
     }
     row.append(element("h3", title));
     if (username) row.append(element("p", username));
+    if (!canFill)
+      row.append(
+        element("p", "Copy only. The saved website couldn’t be verified."),
+      );
     row.append(actions);
     return row;
   };
@@ -493,18 +561,33 @@ export function mountVaultPopup(root: HTMLElement, onLostAccess: () => void) {
       }
       case "unlocked": {
         const { matches } = state;
+        const lockButton = action("Lock vault", lock, true);
+        lockButton.dataset.lockVault = "";
+        const header = element("div");
+        header.className = "actions";
+        header.append(heading, lockButton);
+        root.append(header);
+        if (matches.length && state.page) {
+          const site = element("p", state.page.url.host);
+          site.className = "vault-site";
+          root.append(site);
+        }
         const request = prompt;
         const match =
           request && matches.find(({ item }) => item.id === request.id);
         if (request && match) {
+          const label =
+            request.action === "fill"
+              ? request.target?.kind === "code"
+                ? "Fill verification code"
+                : "Fill login"
+              : `Copy ${request.action}`;
           root.append(
             element(
               "p",
-              `Confirm your master password to copy the ${request.field} for ${match.title}.`,
+              `Confirm your master password to ${label.toLowerCase()} for ${match.title}.`,
             ),
-            passwordForm(`Copy ${request.field}`, (password) =>
-              copy(request.id, request.field, password),
-            ),
+            passwordForm(label, (password) => useLogin(request, password)),
             action(
               "Cancel",
               () => {
@@ -528,9 +611,6 @@ export function mountVaultPopup(root: HTMLElement, onLostAccess: () => void) {
             ),
           );
         }
-        const lockButton = action("Lock vault", lock, true);
-        lockButton.dataset.lockVault = "";
-        root.append(lockButton);
         break;
       }
     }

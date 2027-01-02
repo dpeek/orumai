@@ -1,7 +1,7 @@
 import { defaultServerUrl } from "@orumai/core";
 import {
   currentExtensionPath,
-  extensionConnectionHash,
+  extensionCodesConnectionHash,
   extensionConnectionPage,
   ExtensionRequestId,
   ExtensionSecret,
@@ -109,7 +109,7 @@ export const connect = () =>
     try {
       await chrome.tabs.update(tab.id, {
         active: true,
-        url: `${defaultServerUrl}${extensionConnectionPage}${extensionConnectionHash}${connection.id}`,
+        url: `${defaultServerUrl}${extensionConnectionPage}${extensionCodesConnectionHash}${connection.id}`,
       });
     } catch (error) {
       await chrome.storage.local.remove(storageKey);
@@ -135,7 +135,11 @@ export async function connectionStatus(
   );
   if (response.status === 204) {
     const scope = response.headers.get(extensionScopeHeader);
-    if (scope !== "links-and-vault" && scope !== "links")
+    if (
+      scope !== "links-vault-and-codes" &&
+      scope !== "links-and-vault" &&
+      scope !== "links"
+    )
       throw new Error("Unknown extension permissions");
     if (scope === "links") await clearVaultAccess(connection);
     if (connection.pendingUntil !== 0) {
@@ -149,7 +153,7 @@ export async function connectionStatus(
         });
       });
     }
-    return scope === "links-and-vault" ? "connected" : "links-only";
+    return scope === "links" ? "links-only" : "connected";
   }
   if (response.status !== 401)
     throw new Error("Could not check extension access");

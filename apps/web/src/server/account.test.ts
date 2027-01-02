@@ -40,7 +40,7 @@ import {
   linksReadScope,
   linksWriteScope,
 } from "@orumai/core/links";
-import { extensionVaultPath } from "@orumai/core/vault";
+import { extensionVaultFillPath, extensionVaultPath } from "@orumai/core/vault";
 import { EmailDelivery } from "@yielded/auth";
 import { Database } from "bun:sqlite";
 import { Effect, Redacted, Schema } from "effect";
@@ -174,7 +174,9 @@ import { extraItemTypes, itemTypes } from "../vault-item-content.ts";
 import {
   createVaultSetup,
   encryptLogin,
+  encryptVaultText,
   unlockVault,
+  unwrapVaultKey,
 } from "../vault-crypto.ts";
 import { deviceLifetimeMillis, randomSecret } from "./bitwarden/tokens.ts";
 import { digest } from "./digest.ts";
@@ -2786,6 +2788,8 @@ it("requires explicit read-only extension access and projects only active encryp
   const session = cookies(await signIn(password));
   const vaultSecret = `one_ext_${"v".repeat(43)}`;
   const linksSecret = `one_ext_${"l".repeat(43)}`;
+  const combinedSecret = `one_ext_${"b".repeat(43)}`;
+  const codesSecret = `one_ext_${"c".repeat(43)}`;
   const vaultGrant = {
     id: crypto.randomUUID(),
     digest: await digestSecret(vaultSecret),
@@ -2822,6 +2826,30 @@ it("requires explicit read-only extension access and projects only active encryp
     ).status,
   ).toBe(204);
   expect((await use(extensionVaultPath, linksSecret)).status).toBe(401);
+  expect((await use(extensionVaultFillPath, linksSecret)).status).toBe(401);
+  for (const [secret, scope] of [
+    [combinedSecret, "links-and-vault"],
+    [codesSecret, "links-vault-and-codes"],
+  ] as const) {
+    const grant = {
+      id: crypto.randomUUID(),
+      digest: await digestSecret(secret),
+      scope,
+    };
+    expect((await call(extensionAccessPath, grant, session)).status).toBe(204);
+    const status = await use(currentExtensionPath, secret);
+    expect(status.headers.get(extensionScopeHeader)).toBe(scope);
+  }
+  expect((await use(vaultItemsPath, codesSecret)).status).toBe(401);
+  const save = await request(linksPath, {
+    method: "POST",
+    headers: {
+      authorization: `Bearer ${codesSecret}`,
+      "content-type": "application/json",
+    },
+    body: JSON.stringify({ url: "https://example.net/extension" }),
+  });
+  expect(save.status).toBe(201);
 
   const masterPassword = "vault extension fixture password";
   const keys = await createVaultSetup(masterPassword, email);
@@ -2839,6 +2867,10 @@ it("requires explicit read-only extension access and projects only active encryp
     },
     key,
   );
+  const totp = await encryptVaultText(
+    "JBSWY3DPEHPK3PXP",
+    await unwrapVaultKey(encrypted.wrappedKey, key, "encrypt"),
+  );
   const item = {
     keyId: keys.keyId,
     type: 1,
@@ -2850,6 +2882,7 @@ it("requires explicit read-only extension access and projects only active encryp
       credentials: {
         username: encrypted.username,
         password: encrypted.password,
+        totp,
         uris: [{ ...encrypted.website!, match: 3 }],
       },
     },
@@ -2888,7 +2921,7 @@ it("requires explicit read-only extension access and projects only active encryp
   const snapshot = await use(extensionVaultPath);
   expect(snapshot.status).toBe(200);
   expect(snapshot.headers.get("cache-control")).toContain("no-store");
-  expect(await snapshot.json()).toEqual({
+  const expected = {
     keyId: keys.keyId,
     wrappedKey: keys.wrappedKey,
     kdfSalt: keys.kdfSalt,
@@ -2905,7 +2938,31 @@ it("requires explicit read-only extension access and projects only active encryp
         requiresMasterPassword: true,
       },
     ],
-  });
+  };
+  expect(await snapshot.json()).toEqual(expected);
+  for (const path of [extensionVaultPath, `${extensionVaultPath}?fill=0`]) {
+    const minimal = await use(path, codesSecret);
+    expect(await minimal.json()).toEqual(expected);
+  }
+  for (const secret of [vaultSecret, combinedSecret, codesSecret]) {
+    const fill = await use(extensionVaultFillPath, secret);
+    expect(fill.status).toBe(200);
+    expect(fill.headers.get("cache-control")).toContain("no-store");
+    expect(await fill.json()).toEqual({
+      ...expected,
+      logins: [
+        {
+          ...expected.logins[0],
+          uris: item.details.credentials.uris,
+          ...(secret === codesSecret && { totp }),
+        },
+      ],
+    });
+  }
+  expect((await use(currentExtensionPath, codesSecret, "DELETE")).status).toBe(
+    204,
+  );
+  expect((await use(extensionVaultFillPath, codesSecret)).status).toBe(401);
   expect(
     (
       await request(`${extensionAccessPath}/${vaultGrant.id}`, {
@@ -2919,6 +2976,7 @@ it("requires explicit read-only extension access and projects only active encryp
     ).status,
   ).toBe(204);
   expect((await use(extensionVaultPath)).status).toBe(401);
+  expect((await use(extensionVaultFillPath)).status).toBe(401);
 });
 
 it("unifies extension access and replaces only the specified legacy grants", async () => {
@@ -4835,7 +4893,11 @@ it("isolates both pilot workspaces and revokes a disabled account's connections"
     id: crypto.randomUUID(),
     digest: await digestSecret(extensionSecret),
   };
-  for (const scope of ["vault-read", "links-and-vault"]) {
+  for (const scope of [
+    "vault-read",
+    "links-and-vault",
+    "links-vault-and-codes",
+  ]) {
     expect(
       (await api(pilot, extensionAccessPath, "POST", { ...extension, scope }))
         .status,
@@ -4872,10 +4934,11 @@ it("isolates both pilot workspaces and revokes a disabled account's connections"
   expect((await api(pilot, linkPath(extensionLink.id), "DELETE")).status).toBe(
     204,
   );
-  expect(
-    (await api("", extensionVaultPath, "GET", undefined, extensionHeaders))
-      .status,
-  ).toBe(401);
+  for (const path of [extensionVaultPath, extensionVaultFillPath]) {
+    expect(
+      (await api("", path, "GET", undefined, extensionHeaders)).status,
+    ).toBe(401);
+  }
 
   for (const [cookie, records, updated] of [
     [owner, first, updatedOwner],

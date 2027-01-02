@@ -217,7 +217,7 @@ const Popup = Html.component({
         .children(
           connected
             ? [
-                action("Save this tab", Message.ClickedSave()),
+                action("Save this tab", Message.ClickedSave(), model.status === "connected"),
                 h.div.class("actions").children(
                   h.a
                     .attrs({

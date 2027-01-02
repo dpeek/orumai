@@ -44,7 +44,9 @@ export const requireExtensionToken = Effect.fnUntraced(function* (
     FROM extension_tokens t JOIN accounts a ON a.id = t.owner_id
     WHERE t.digest = ${digest} AND t.revoked_at IS NULL
       AND (t.expires_at IS NULL OR t.expires_at > ${now}) AND a.active = 1
-      AND (${scope ?? null} IS NULL OR t.scope IN (${scope ?? null}, 'links-and-vault'))
+      AND (${scope ?? null} IS NULL OR t.scope IN (
+        ${scope ?? null}, 'links-and-vault', 'links-vault-and-codes'
+      ))
       AND (t.scope = 'links' OR a.id = ${ownerId})
   `;
   if (!token) return yield* new InvalidExtensionToken();
