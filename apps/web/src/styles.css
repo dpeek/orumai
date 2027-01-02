@@ -1111,6 +1111,20 @@ nav > ul + .workspace-sidebar-groups {
   white-space: pre-wrap;
 }
 
+.vault-verification-code {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.vault-verification-code [role="timer"] {
+  color: var(--muted);
+  font-size: 0.8125rem;
+  white-space: nowrap;
+}
+
 .vault-field-placeholder:not([hidden]) {
   display: block;
 }

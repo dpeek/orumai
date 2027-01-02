@@ -1,5 +1,89 @@
 # Bitwarden Chrome end-to-end test
 
+For the main [Apple apps](../../apps/apple/README.md), run
+`bun --no-env-file scripts/bitwarden-e2e/apple-client.ts` to test the shared
+AutoFill settings and provider against a disposable Worker. A real session
+cookie stands in for WebKit. Each client enrolls, rejects an offline request,
+refreshes suggestions, fills a password and verification code and clears
+access after sign-out. The test checks both native codes against the web
+generator using the same disposable encrypted seed.
+The Mac registers a passkey and an iPhone simulator recovers it. The script
+substitutes device approval, Keychain and the suggestion store, and verifies
+each client's signature over a different challenge independently of Chrome.
+
+## Inspect Chrome's macOS passkey picker
+
+Run `bun --no-env-file scripts/bitwarden-e2e/native-passkeys.ts` on a Mac
+with OpenSSL and Google Chrome in `/Applications`. This opens a temporary
+profile of the installed, signed browser with extensions disabled. Only
+that process maps `passkeys.orumai.test` to loopback and trusts the test
+certificate's public key. No changes to DNS or Keychain are needed.
+
+**Cancel each prompt before approving anything.** macOS providers can
+write to personal vaults even from a temporary Chrome profile. Note which
+providers or fallbacks appear for each button. The page discards all
+responses and the server accepts only GET requests for the page. Press
+Ctrl-C in the terminal to quit the test Chrome and remove its profile.
+
+Observed on macOS 27.0.1 and Chrome 159.0.8154.113 with no matching passkey
+and user verification required throughout.
+
+| Request | Picker |
+| --- | --- |
+| Create a discoverable passkey | macOS offered an enabled third-party provider alongside Apple Passwords |
+| Sign in without an allow list | Chrome offered a phone or tablet by QR code and a security key |
+| Sign in with a random credential ID | Same fallbacks |
+| Restrict a random credential ID to internal transport | Chrome reported no available passkeys |
+
+This establishes that the registration picker can show third-party providers.
+The discovery probe below tests account matching without creating a passkey.
+The [local registration and sign-in test](#test-local-registration-and-sign-in)
+verifies both sign-in paths with a disposable signing key.
+
+Bitwarden Desktop 2026.10.4 was installed but absent from the picker.
+That release [gates native sync](https://github.com/bitwarden/clients/blob/desktop-v2026.10.4/apps/desktop/src/autofill/services/desktop-autofill.service.ts#L120-L159)
+on [a flag that defaults off](https://github.com/bitwarden/clients/blob/desktop-v2026.10.4/libs/common/src/enums/feature-flag.enum.ts#L144).
+[Orumai's compatibility config](../../apps/web/src/server/bitwarden/wire.ts)
+supplies no override. Provider enablement in macOS is a separate setting.
+The picker alone cannot establish why a provider is absent.
+
+### Test Orumai provider discovery
+
+Use the [standalone Apple probe](../../apps/apple/PasskeyProbe/README.md)
+and run `bun --no-env-file scripts/bitwarden-e2e/native-passkeys.ts --provider`.
+This variant removes registration and disallows it via Permissions Policy.
+It compares discovery, an allowed fixture ID, an unrelated control ID and
+[conditional passkey suggestions](https://web.dev/articles/passkey-form-autofill)
+in a username field. Each request must finish or be cancelled before the next.
+Cancel the picker each time. No vault connection or master password is needed.
+
+### Test local registration and sign-in
+
+Follow the [signed macOS round-trip instructions](../../apps/apple/PasskeyProbe/README.md#registration-and-sign-in-on-macos)
+before using `--roundtrip`. This separate mode accepts two same-origin JSON
+POST endpoints for issuing challenges and verifying responses. It creates
+one disposable passkey when you approve the selected provider. Choose
+**PasskeyProbe** explicitly. The provider and server simulate the backup flags
+of a synced credential. The test key stays on this Mac. Clean it up in the
+probe even if registration fails. The offline contract check uses no Keychain
+or browser and runs with `bun --no-env-file scripts/bitwarden-e2e/probe-contract.ts`.
+
+### Recover a native passkey from Orumai
+
+On a Mac with Xcode and an iPhone simulator runtime, run
+`bun --no-env-file scripts/bitwarden-e2e/probe-recovery.ts`. A Swift Mac
+client creates an encrypted login. After a local Worker restart, a fresh
+simulator client recovers the same passkey and signs a new challenge.
+The test also covers a protected web export and import, rejected recovery
+attempts and replay protection. It requires no signing team.
+
+For the live Chrome variant, follow the [signed recovery instructions](../../apps/apple/PasskeyProbe/README.md#encrypted-vault-recovery)
+before using `--recovery`. This mode writes to the probe's device-only
+Keychain group and a temporary local Orumai vault. Clear the probe session
+in the host even if the browser test is interrupted.
+
+## Test the stock browser extension
+
 Run from the Orumai repository root.
 
 ```sh

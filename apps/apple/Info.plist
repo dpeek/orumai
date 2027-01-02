@@ -7,9 +7,28 @@
 	<key>CFBundleIconFile</key>
 	<string>Orumai</string>
 	<key>CFBundleIdentifier</key>
-	<string>com.dpeek.oneapp</string>
+	<string>$(PRODUCT_BUNDLE_IDENTIFIER)</string>
+	<key>CFBundleDisplayName</key>
+	<string>$(ORUMAI_DISPLAY_NAME)</string>
 	<key>CFBundleName</key>
-	<string>Orumai</string>
+	<string>$(ORUMAI_DISPLAY_NAME)</string>
+	<key>OrumaiRevision</key>
+	<string>$(ORUMAI_REVISION)</string>
+	<key>OrumaiSourceDigest</key>
+	<string>$(ORUMAI_SOURCE_DIGEST)</string>
+	<!-- Keep the unprocessed plist valid for ad hoc Dev builds.
+#ifdef ORUMAI_DEV
+	-->
+	<key>OrumaiDevPort</key>
+	<string>$(ORUMAI_DEV_PORT)</string>
+	<key>NSAppTransportSecurity</key>
+	<dict>
+		<key>NSAllowsLocalNetworking</key>
+		<true/>
+	</dict>
+	<!--
+#endif
+	-->
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<key>CFBundleShortVersionString</key>
@@ -18,5 +37,11 @@
 	<string>1</string>
 	<key>LSMinimumSystemVersion</key>
 	<string>14.0</string>
+	<key>NSFaceIDUsageDescription</key>
+	<string>Use Face ID to unlock your Orumai vault.</string>
+	<key>NSScreenCaptureUsageDescription</key>
+	<string>When you click Scan QR code, Orumai checks each screen for authenticator setup codes. Images are processed on this Mac and discarded.</string>
+	<key>OrumaiAccessGroup</key>
+	<string>$(AppIdentifierPrefix)$(ORUMAI_HOST_ID).autofill</string>
 </dict>
 </plist>

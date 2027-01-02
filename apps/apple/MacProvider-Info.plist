@@ -1,0 +1,48 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>CFBundleDisplayName</key>
+	<string>$(ORUMAI_DISPLAY_NAME)</string>
+	<key>OrumaiRevision</key>
+	<string>$(ORUMAI_REVISION)</string>
+	<key>OrumaiSourceDigest</key>
+	<string>$(ORUMAI_SOURCE_DIGEST)</string>
+	<!-- Keep the unprocessed plist valid for ad hoc Dev builds.
+#ifdef ORUMAI_DEV
+	-->
+	<key>OrumaiDevPort</key>
+	<string>$(ORUMAI_DEV_PORT)</string>
+	<key>NSAppTransportSecurity</key>
+	<dict>
+		<key>NSAllowsLocalNetworking</key>
+		<true/>
+	</dict>
+	<!--
+#endif
+	-->
+	<key>NSFaceIDUsageDescription</key>
+	<string>Use Face ID to fill passwords and verification codes and use passkeys from Orumai.</string>
+	<key>OrumaiAccessGroup</key>
+	<string>$(AppIdentifierPrefix)$(ORUMAI_HOST_ID).autofill</string>
+	<key>NSExtension</key>
+	<dict>
+		<key>NSExtensionAttributes</key>
+		<dict>
+			<key>ASCredentialProviderExtensionCapabilities</key>
+			<dict>
+				<key>ProvidesOneTimeCodes</key>
+				<true/>
+				<key>ProvidesPasskeys</key>
+				<true/>
+				<key>ProvidesPasswords</key>
+				<true/>
+			</dict>
+		</dict>
+		<key>NSExtensionPointIdentifier</key>
+		<string>com.apple.authentication-services-credential-provider-ui</string>
+		<key>NSExtensionPrincipalClass</key>
+		<string>$(PRODUCT_MODULE_NAME).CredentialProviderViewController</string>
+	</dict>
+</dict>
+</plist>

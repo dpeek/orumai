@@ -1,0 +1,188 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Passkey check · Orumai</title>
+    <style>
+      :root {
+        color-scheme: light dark;
+        font: 100%/1.5 system-ui, sans-serif;
+        color: light-dark(#202020, #f0f0f0);
+        background: light-dark(#fcfcfc, #121212);
+        --muted: light-dark(#5c5c5c, #b5b5b5);
+        --border: light-dark(#dedede, #3e3e3e);
+      }
+      main { max-width: 38rem; margin: 7vh auto; padding: 0 1rem; }
+      h1 { margin: 0.25rem 0; letter-spacing: -0.04em; }
+      small, footer, #status { color: var(--muted); font-size: 0.9rem; }
+      strong { overflow-wrap: anywhere; }
+      ul { padding: 0; margin-bottom: 0; border-top: 1px solid var(--border); }
+      li, section:not([hidden]) {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 0.75rem;
+        align-items: center;
+        padding: 1rem 0;
+        border-bottom: 1px solid var(--border);
+      }
+      li span, #status { flex: 1 1 13rem; }
+      button, input {
+        border: 1px solid var(--border);
+        background: light-dark(#fff, #222);
+        color: inherit;
+        padding: 0.6rem 0.9rem;
+        border-radius: 0.5rem;
+        font: 600 0.9rem system-ui, sans-serif;
+      }
+      button { cursor: pointer; }
+      input { font-weight: 400; }
+      label { flex: 1; }
+      #create:enabled { background: light-dark(#262626, #eee); color: light-dark(white, #222); }
+      button:enabled:hover { border-color: currentColor; }
+      button:disabled { cursor: default; opacity: 0.55; }
+    </style>
+  </head>
+  <body>
+    <main>
+      <small>Orumai · Local test</small>
+      <h1>Passkey picker</h1>
+      <p data-standard>
+        Check which providers appear, then <strong>cancel each prompt</strong>.
+        This Chrome profile has no extensions, but macOS can still offer your
+        personal vaults. Continuing could save a real passkey.
+      </p>
+      <p data-provider>
+        Look for <strong>picker@orumai.test</strong> in the chooser for discovery
+        and the known ID. It should be absent for the unknown ID.
+        <strong>Cancel each prompt before approving anything.</strong>
+      </p>
+      <ul>
+        <li data-standard>
+          <span>Register a fictional account.</span>
+          <button id="create">Create passkey</button>
+        </li>
+        <li>
+          <span>Sign in without a credential ID.</span>
+          <button id="discover">Discover passkey</button>
+        </li>
+        <li data-provider>
+          <span>Look for the test ID on this device.</span>
+          <button id="known">Try known ID</button>
+        </li>
+        <li data-provider>
+          <span>Check an unknown ID on this device.</span>
+          <button id="unknown">Try unknown ID</button>
+        </li>
+        <li data-provider>
+          <span>Check passkeys in a login form.</span>
+          <button id="conditional">Test form autofill</button>
+        </li>
+        <li data-standard>
+          <span>Sign in with a random, unknown ID.</span>
+          <button id="named">Try unknown ID</button>
+        </li>
+        <li data-standard>
+          <span>Limit an unknown ID to this device.</span>
+          <button id="internal">Try internal only</button>
+        </li>
+      </ul>
+      <section data-provider id="form-test" hidden>
+        <label for="username">Username</label>
+        <input id="username" name="username" autocomplete="username webauthn"
+          placeholder="Click to see suggestions" />
+      </section>
+      <section>
+        <div id="status" role="status">Ready. No credential is needed.</div>
+        <button id="cancel" hidden>Cancel</button>
+      </section>
+      <footer>
+        <p>
+          The page discards all responses. Press Ctrl-C in the terminal to quit.
+        </p>
+      </footer>
+    </main>
+    <script type="module">
+      const status = document.getElementById("status");
+      const cancel = document.getElementById("cancel");
+      const actions = document.querySelectorAll("li button");
+      const formTest = document.getElementById("form-test");
+      const random = () => crypto.getRandomValues(new Uint8Array(32));
+
+      async function preview(mode) {
+        for (const button of actions) button.disabled = true;
+        const controller = new AbortController();
+        cancel.onclick = () => controller.abort();
+        cancel.hidden = false;
+        status.textContent = "Note the options and cancel the prompt.";
+        const signal = controller.signal;
+        const challenge = random();
+        const timeout = 60_000;
+        try {
+          if (mode === "conditional") {
+            if (!(await PublicKeyCredential.isConditionalMediationAvailable?.())) {
+              status.textContent = "This browser does not support conditional passkey suggestions.";
+              return;
+            }
+            formTest.hidden = false;
+            status.textContent = "Click Username, inspect suggestions, then cancel without choosing one.";
+            await navigator.credentials.get({
+              signal,
+              mediation: "conditional",
+              publicKey: { challenge, timeout, rpId: location.hostname, userVerification: "required" },
+            });
+          } else if (mode === "create") {
+            const name = `oru-test-${crypto.randomUUID().slice(0, 8)}@example.test`;
+            await navigator.credentials.create({
+              signal,
+              publicKey: {
+                challenge, timeout,
+                rp: { name: "Orumai passkey test", id: location.hostname },
+                user: { name, displayName: name, id: random() },
+                pubKeyCredParams: [{ type: "public-key", alg: -7 }],
+                authenticatorSelection: {
+                  residentKey: "required",
+                  userVerification: "required",
+                },
+                attestation: "none",
+              },
+            });
+          } else {
+            // Same transport and ID length for both provider probes.
+            const probe = mode === "known" || mode === "unknown";
+            const id = probe
+              ? new TextEncoder().encode(
+                  mode === "known" ? "orumai-passkey-picker-v1" : "orumai-passkey-picker-v0",
+                )
+              : random();
+            const credential = { type: "public-key", id };
+            if (probe || mode === "internal") credential.transports = ["internal"];
+            await navigator.credentials.get({
+              signal,
+              publicKey: {
+                challenge, timeout, rpId: location.hostname,
+                userVerification: "required",
+                ...(mode === "discover" ? {} : { allowCredentials: [credential] }),
+              },
+            });
+          }
+          status.textContent = mode === "create"
+            ? "Registration completed. Remove the test passkey from the provider."
+            : "A response was returned and discarded.";
+        } catch (error) {
+          status.textContent = ["AbortError", "NotAllowedError"].includes(error.name)
+            ? "Cancelled, timed out or unavailable. Ready to try again."
+            : error.message;
+        } finally {
+          if (formTest) {
+            formTest.hidden = true;
+            document.getElementById("username").value = "";
+          }
+          cancel.hidden = true;
+          for (const button of actions) button.disabled = false;
+        }
+      }
+      for (const button of actions) button.onclick = () => preview(button.id);
+    </script>
+  </body>
+</html>

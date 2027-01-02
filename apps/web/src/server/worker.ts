@@ -84,6 +84,7 @@ import {
 } from "../password-recovery-contract.ts";
 import { cloudflareEmail, disabledEmail } from "./account-email.ts";
 import { accountRoutes } from "./account.ts";
+import { appleDevCookie } from "./apple-dev-cookie.ts";
 import { AppAuth, authHttp, ownerId, sessionCookieName } from "./auth.ts";
 import { bitwardenDeviceRoutes } from "./bitwarden/devices.ts";
 import type { RenderCompanyAvatar } from "./bitwarden/company-avatar-image.ts";
@@ -525,6 +526,8 @@ export default {
       }
     }
 
+    const devCookie = appleDevCookie(request, url, env.APP_ORIGIN);
+    if (devCookie) request = devCookie.request;
     const http = authHttp(env.APP_ORIGIN);
     const database = databaseLayer(env.DB);
     const emailTransport =
@@ -988,7 +991,7 @@ export default {
         !url.searchParams.has("scope")
       ) {
         url.searchParams.set("scope", defaultMcpScopes.join(" "));
-        return await app.handler(new Request(url, request));
+        request = new Request(url, request);
       }
       const signingOut =
         path === "/api/auth/signOut" && request.method === "POST";
@@ -998,7 +1001,7 @@ export default {
       const response = await app.handler(request);
       if (response.ok && signingOutSession)
         await removeSessionPush(env.DB, signingOutSession.sessionId);
-      return response;
+      return devCookie ? devCookie.response(response) : response;
     } finally {
       await app.dispose();
     }

@@ -44,7 +44,7 @@ import {
 } from "./vault-item-content.ts";
 import { linkedFieldLabel, vaultItemEditor } from "./vault-item-editor.ts";
 import { webLinkHref } from "./links-client.ts";
-import { vaultField } from "./vault-field.ts";
+import { vaultField, vaultVerificationCode } from "./vault-field.ts";
 import {
   vaultFolderIcon,
   vaultFolderPaths,
@@ -443,6 +443,7 @@ class VaultReader extends HTMLElement {
   #selectedId: string | undefined;
   #checked = new Set<string>();
   #panelBack: (() => void) | undefined;
+  #panelLifetime: AbortController | undefined;
   #browsingItem = false;
   #moveMenu: AbortController | undefined;
   #disposeItemList: (() => void) | undefined;
@@ -496,6 +497,8 @@ class VaultReader extends HTMLElement {
 
   #clear() {
     this.#stopWork();
+    this.#panelLifetime?.abort();
+    this.#panelLifetime = undefined;
     this.#vault = null;
     this.#clearMoveMenu();
     this.#disposeItemList?.();
@@ -884,10 +887,18 @@ class VaultReader extends HTMLElement {
       editing = false,
       browsingItem = false,
       back,
-    }: { editing?: boolean; browsingItem?: boolean; back?: () => void } = {},
+      lifetime,
+    }: {
+      editing?: boolean;
+      browsingItem?: boolean;
+      back?: () => void;
+      lifetime?: AbortController;
+    } = {},
   ) {
     const workspace = this.#workspace;
-    if (!workspace) return;
+    if (!workspace) return lifetime?.abort();
+    this.#panelLifetime?.abort();
+    this.#panelLifetime = lifetime;
     workspace.root.dataset.panel = "";
     this.#panelBack = back;
     this.#browsingItem = browsingItem;
@@ -967,6 +978,8 @@ class VaultReader extends HTMLElement {
     this.#view = view;
     this.#selectItem();
     delete root.dataset.panel;
+    this.#panelLifetime?.abort();
+    this.#panelLifetime = undefined;
     this.#panelBack = undefined;
     this.#browsingItem = false;
     detail.classList.remove("vault-editor");
@@ -1993,10 +2006,12 @@ class VaultReader extends HTMLElement {
   }
 
   #showDetailedForm(type: ItemType, edit?: EditTarget) {
+    const lifetime = new AbortController();
     const editor = vaultItemEditor(
       type,
       edit?.details.properties ?? {},
       Boolean(edit?.entry.item.details.credentials?.fido2Credentials?.length),
+      lifetime.signal,
     );
     this.#showItemForm(
       type,
@@ -2020,6 +2035,7 @@ class VaultReader extends HTMLElement {
       },
       edit,
       editor.element,
+      lifetime,
     );
   }
 
@@ -2028,9 +2044,10 @@ class VaultReader extends HTMLElement {
     encrypt: (title: string, key: VaultKey, previous?: Item) => Promise<object>,
     edit: EditTarget | undefined,
     properties: HTMLElement,
+    lifetime: AbortController,
   ) {
     const vault = this.#vault;
-    if (!vault) return;
+    if (!vault) return lifetime.abort();
     const label = itemTypes[type].label;
     this.#stopWork();
     const form = create("form");
@@ -2233,7 +2250,7 @@ class VaultReader extends HTMLElement {
       companyForHostname(vault.companies, edit?.entry.iconHost),
     );
     form.prepend(summary.element, error);
-    this.#showPanel([form], { back: cancelEdit, editing: true });
+    this.#showPanel([form], { back: cancelEdit, editing: true, lifetime });
     title.focus();
   }
 
@@ -2297,6 +2314,7 @@ class VaultReader extends HTMLElement {
     item: Item,
     details: ItemDetails | null,
     folderTitle: string | undefined,
+    signal: AbortSignal,
   ) {
     const content = create("div");
     content.className = "vault-item-sections";
@@ -2337,13 +2355,19 @@ class VaultReader extends HTMLElement {
           value: "Saved in this login",
           copyable: false,
         });
+      const fields = detailFields(rows);
       if (credentials?.totp)
-        rows.push({
-          label: "TOTP seed",
-          value: credentials.totp,
-          visibility: "masked",
-        });
-      addFields("Login credentials", rows);
+        fields.push(
+          vaultVerificationCode(credentials.totp, signal),
+          vaultField({
+            label: "TOTP seed",
+            value: credentials.totp,
+            masked: true,
+            signal,
+          }).element,
+        );
+      if (fields.length)
+        content.append(createFieldGroup("Login credentials", ...fields));
       addFields(
         "Autofill options",
         (credentials?.uris ?? []).flatMap(({ uri, match }) =>
@@ -2503,15 +2527,23 @@ class VaultReader extends HTMLElement {
     const folder = this.#vault?.folders.find(
       ({ folder }) => folder.id === item.folderId,
     );
+    const lifetime = new AbortController();
     this.#showPanel(
       [
         summary,
         ...(error ? [alert(error)] : []),
         ...(details || folder
-          ? [this.#itemDetailSections(item, details, folder?.title)]
+          ? [
+              this.#itemDetailSections(
+                item,
+                details,
+                folder?.title,
+                lifetime.signal,
+              ),
+            ]
           : []),
       ],
-      { back: this.#showBrowse, browsingItem: true },
+      { back: this.#showBrowse, browsingItem: true, lifetime },
     );
     if (this.#workspace?.detail === document.activeElement) titleNode.focus();
   }

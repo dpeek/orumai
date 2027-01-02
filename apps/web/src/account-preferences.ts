@@ -1,6 +1,12 @@
 import { Html as BrowserHtml } from "effect/ui/html";
 import { attribute, applyAttributes } from "@orumai/ui/view-attributes";
-import { alert, buttonElement as button, Checkbox, nativeSelect } from "@orumai/ui";
+import {
+  alert,
+  buttonClassName,
+  buttonElement as button,
+  Checkbox,
+  nativeSelect,
+} from "@orumai/ui";
 import { Schema } from "effect";
 import { UiSchema, type View } from "effect/ui";
 import { Html as EffectHtml } from "effect/ui/html";
@@ -47,7 +53,23 @@ const taskFieldLabels = {
   dueOn: "Hide due date",
 } satisfies Record<keyof HiddenTaskFields, string>;
 
-const Preferences = EffectHtml.component({
+const autoFillSettings = (userAgent = "") => {
+  const clients = userAgent
+    .split(" ")
+    .filter(
+      (token) =>
+        token.startsWith("OrumaiMac/") || token.startsWith("OrumaiMobile/"),
+    );
+  if (clients.length !== 1) return;
+  switch (clients[0]) {
+    case "OrumaiMac/1":
+      return { label: "This Mac", href: "/app/settings/mac-autofill" };
+    case "OrumaiMobile/1":
+      return { label: "This iPhone", href: "/app/settings/ios-autofill" };
+  }
+};
+
+export const Preferences = EffectHtml.component({
   name: "AccountPreferences",
   props: Schema.Struct({ config: Schema.NullOr(Config) }),
   model: Schema.Void,
@@ -83,6 +105,7 @@ const Preferences = EffectHtml.component({
     const taskFieldsId = "account-task-fields";
     const taskFieldsDescriptionId = "account-task-fields-description";
     const autoLockId = "account-vault-auto-lock";
+    const autoFill = autoFillSettings(globalThis.navigator?.userAgent);
 
     return h.div.children(
       row(
@@ -102,7 +125,8 @@ const Preferences = EffectHtml.component({
           },
           h,
         ),
-        themeStatus === "Saving" && h.p.attr("role", "status").children("Saving theme…"),
+        themeStatus === "Saving" &&
+          h.p.attr("role", "status").children("Saving theme…"),
         alert(
           {
             message:
@@ -180,10 +204,25 @@ const Preferences = EffectHtml.component({
                 { value: "navigation", label: "Lock on navigation" },
                 { value: "sign-out", label: "Lock on sign out" },
               ],
-              onChange: (value) => interact(Action.SelectedVaultAutoLock({ value })),
+              onChange: (value) =>
+                interact(Action.SelectedVaultAutoLock({ value })),
             },
             h,
           ),
+        ),
+      vaultAutoLock !== null &&
+        autoFill &&
+        row(
+          autoFill.label,
+          h.a
+            .attrs({
+              href: autoFill.href,
+              // Let WebKit handle this link instead of the workspace router.
+              target: "_top",
+              "data-slot": "button",
+            })
+            .class(buttonClassName({ variant: "outline", size: "sm" }))
+            .children("AutoFill settings…"),
         ),
     );
   },

@@ -872,17 +872,23 @@ The personal mailbox retains its original R2 keys, including legacy timestamp ke
 | `apps/cli`       | `bun run --filter @orumai/cli dev` runs from source. The build produces `apps/cli/dist/oru` for the current platform.                                                              |
 | `apps/web`       | `bun run --filter @orumai/web dev` starts the local web app. The static build goes to `apps/web/dist`.                                                                             |
 | `apps/extension` | `bun run --filter @orumai/extension build` builds the popup and manifest. In `chrome://extensions`, enable Developer mode and load `apps/extension/dist` as an unpacked extension. |
-| `apps/apple`     | `bun run apple:dev` builds and opens the macOS app.                                                                                                                                |
+| `apps/apple`     | `bun run apple:dev` opens Orumai Dev. See the [Apple app guide](apps/apple/README.md) for Mac and iPhone setup.                                                                    |
 | `packages/core`  | Shared, runtime-neutral TypeScript imported by all three apps.                                                                                                                     |
 | `packages/ui`    | Shared controls and StyleX theme for the web app and extension.                                                                                                                    |
 
 ## macOS app
 
-Install the standalone Command Line Tools with `xcode-select --install` or use an existing Xcode installation. On macOS 14 or later, run `bun run apple:dev` to open Orumai. Quit a running copy before rebuilding to pick up native changes. `bun run apple:build` writes a locally signed app to `apps/apple/dist/Orumai.app`.
+On macOS 14 or later, use `bun run apple:install` to build the signed daily app from this checkout. Open `~/Applications/Orumai.app` and keep that copy in your Dock. It loads `https://orumai.app/app`. Press **⌘R** to reload web changes. For native updates, quit the app, run `bun run apple:update` to build the deployed revision, then reopen the app. Use `bun run apple:rollback` to restore the previous installed build.
+
+`bun run apple:dev` opens **Orumai Dev** against the local Worker in a separate app with its own browser session, Keychain group and AutoFill provider. Quit just Dev before rebuilding native changes. See the [Apple app guide](apps/apple/README.md) for signing, local development and iPhone setup.
+
+Choose **Vault** in the web app navigation or press **⌥⌘V** to browse and edit items in the main window. Use **Orumai → Settings…** (**⌘,**) to set up device verification for AutoFill and refresh system suggestions. The Mac app uses your web session and keeps no separate offline vault. Sign out in the main window to remove local AutoFill enrollment.
+
+On iPhone, run **OrumaiMobile** in Xcode. Sign in once in the web workspace. Touch and hold the Home Screen icon and tap **AutoFill Settings** to enable Face ID or Touch ID for the provider. Save vault edits before switching apps, as the vault locks in the background. See [iPhone setup and upgrade notes](apps/apple/README.md#iphone-vault-and-autofill).
+
+Logins with a supported **TOTP seed** show a rotating verification code in the web vault. On macOS 15+ and iOS 18+, choose **Refresh Suggestions** in Orumai’s AutoFill settings to make codes available for matching websites. See [credential providers](apps/apple/README.md#credential-providers) for formats and matching rules.
 
 The macOS build bundles the static [Orumai icon](apps/apple/Orumai.icns). Open the [spiral explorer](doc/brand/spiral-explorer.html) in a browser to revisit the settings used for the mark.
-
-The app loads `https://orumai.app/app` and keeps its own Orumai sign-in session. Links to other sites open in your default browser.
 
 ## Local production backups
 

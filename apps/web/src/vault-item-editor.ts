@@ -6,7 +6,8 @@ import {
   trashIconPaths,
 } from "@orumai/ui";
 import type { EditableItemDetails, ItemType } from "./vault-item-content.ts";
-import { vaultField } from "./vault-field.ts";
+import { vaultField, vaultVerificationCode } from "./vault-field.ts";
+import { watchTotpScans } from "./vault-totp.ts";
 import { vaultIcon } from "./vault-item-icon.ts";
 import { hostUriMatch } from "./vault-items-contract.ts";
 import { identityEditGroups } from "./vault-identity-layout.ts";
@@ -201,6 +202,7 @@ export const vaultItemEditor = (
   type: ItemType,
   initial: Details,
   hasPasskey: boolean,
+  signal: AbortSignal,
 ) => {
   const element = document.createElement("div");
   element.className = "vault-item-editor";
@@ -251,12 +253,34 @@ export const vaultItemEditor = (
     { label: "Remove website", paths: trashIconPaths },
   );
   if (type === 1) {
+    const seed = vaultField({
+      label: "TOTP seed",
+      value: totp,
+      masked: true,
+      signal,
+    });
     const credentials = createFieldGroup(
       "Login credentials",
       vaultField({ label: "Username", value: username }).element,
       vaultField({ label: "Password", value: password, masked: true }).element,
-      vaultField({ label: "TOTP seed", value: totp, masked: true }).element,
+      seed.element,
     );
+    if (document.documentElement.hasAttribute("data-orumai-totp-scanner")) {
+      totp.dataset.orumaiTotpSeed = "";
+      const scan = document.createElement("button");
+      scan.type = "button";
+      scan.dataset.slot = "button";
+      scan.dataset.orumaiScanTotp = "";
+      scan.className = buttonClassName({ variant: "outline", size: "sm" });
+      scan.textContent = "Scan QR code";
+      credentials.append(scan);
+      watchTotpScans(totp, signal, (value, lifetime) => {
+        seed.setMaskable(true);
+        const code = vaultVerificationCode(value, lifetime);
+        scan.after(code);
+        lifetime.addEventListener("abort", () => code.remove(), { once: true });
+      });
+    }
     if (hasPasskey) {
       const passkey = document.createElement("p");
       passkey.textContent = "Passkey saved in this login.";

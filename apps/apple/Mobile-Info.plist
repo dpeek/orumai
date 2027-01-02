@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>NSFaceIDUsageDescription</key>
+	<string>Use Face ID to set up AutoFill and verify requests for passwords, passkeys and codes.</string>
+	<key>UIApplicationShortcutItems</key>
+	<array>
+		<dict>
+			<key>UIApplicationShortcutItemType</key>
+			<string>com.dpeek.orumai.autofill</string>
+			<key>UIApplicationShortcutItemTitle</key>
+			<string>AutoFill Settings</string>
+			<key>UIApplicationShortcutItemIconSymbolName</key>
+			<string>key.fill</string>
+		</dict>
+	</array>
+	<key>OrumaiAccessGroup</key>
+	<string>$(AppIdentifierPrefix)com.dpeek.orumai.autofill</string>
+</dict>
+</plist>

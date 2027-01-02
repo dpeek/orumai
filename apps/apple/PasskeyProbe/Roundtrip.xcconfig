@@ -1,0 +1,3 @@
+// Opt-in build. The ordinary scheme remains a picker-only probe.
+CODE_SIGN_ENTITLEMENTS = Roundtrip.entitlements
+SWIFT_ACTIVE_COMPILATION_CONDITIONS = $(inherited) PROBE_ROUNDTRIP $(PROBE_OWNER_AUTH)

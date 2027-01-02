@@ -1,0 +1,172 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Passkey sign-in · Orumai</title>
+    <style>
+      :root {
+        color-scheme: light dark;
+        font: 100%/1.5 system-ui, sans-serif;
+        color: light-dark(#202020, #f0f0f0);
+        background: light-dark(#fcfcfc, #121212);
+        --muted: light-dark(#5c5c5c, #b5b5b5);
+        --border: light-dark(#dedede, #3e3e3e);
+        --good: light-dark(#126242, #84dfb1);
+        --warning: light-dark(#8c4211, #ffbc82);
+      }
+      main { max-width: 40rem; margin: 5vh auto; padding: 0 1rem; }
+      h1 { margin: 0.25rem 0 1rem; letter-spacing: -0.04em; }
+      small, footer, li span, #status { color: var(--muted); font-size: 0.9rem; }
+      aside {
+        border-inline-start: 3px solid var(--warning);
+        padding: 0.75rem 1rem;
+        background: light-dark(#fff5ea, #2d221b);
+        overflow-wrap: anywhere;
+      }
+      ol { padding: 0; margin-bottom: 0; border-top: 1px solid var(--border); }
+      li, section {
+        display: flex;
+        align-items: center;
+        flex-wrap: wrap;
+        gap: 0.75rem;
+        padding: 0.9rem 0;
+        border-bottom: 1px solid var(--border);
+      }
+      li div, #status { flex: 1 1 13rem; }
+      li span { display: block; }
+      [data-result="pass"] { color: var(--good); }
+      [data-result="error"] { color: var(--warning); }
+      button {
+        border: 1px solid var(--border);
+        background: light-dark(#fff, #222);
+        color: inherit;
+        padding: 0.65rem 0.9rem;
+        border-radius: 0.5rem;
+        font: 600 0.9rem system-ui, sans-serif;
+        cursor: pointer;
+      }
+      button.next:enabled { background: light-dark(#262626, #eee); color: light-dark(white, #222); }
+      button:enabled:hover { border-color: currentColor; }
+      button:disabled { cursor: default; opacity: 0.55; }
+      #status { overflow-wrap: anywhere; }
+    </style>
+  </head>
+  <body>
+    <main>
+      <small>Orumai · Local test · passkeys.orumai.test</small>
+      <h1>Passkey sign-in</h1>
+      <aside>
+        Choose only <strong>PasskeyProbe</strong> (Orumai Probe) for
+        <strong>probe@orumai.test</strong>. Cancel if you see a different provider
+        or the probe is missing. Authenticate only in the macOS prompt.
+        <span data-local>The test simulates backup flags. The key stays on this Mac.</span>
+        <span data-recovery>Registration also tests encrypted recovery on an iPhone simulator using a temporary local Orumai vault.</span>
+      </aside>
+      <ol>
+        <li>
+          <div>1. Create a test passkey<span>Ready</span></div>
+          <button id="register" disabled>Register with PasskeyProbe</button>
+        </li>
+        <li>
+          <div>2. Request the saved ID<span>Waiting</span></div>
+          <button id="known" disabled>Sign in by ID</button>
+        </li>
+        <li>
+          <div>3. Sign in without an ID<span>Waiting</span></div>
+          <button id="discover" disabled>Discover passkey</button>
+        </li>
+      </ol>
+      <section>
+        <div id="status" role="status">Start by registering with PasskeyProbe.</div>
+        <button id="cancel" hidden>Cancel request</button>
+      </section>
+      <footer>
+        <p>When finished, remove the test passkey in Orumai Probe and turn off
+          PasskeyProbe in AutoFill settings. Press Ctrl-C in the terminal to quit.</p>
+      </footer>
+    </main>
+    <script type="module">
+      const status = document.getElementById("status");
+      const cancel = document.getElementById("cancel");
+      const steps = [...document.querySelectorAll("li button")];
+      const passed = new Set();
+
+      function updateButtons() {
+        const next = steps.find(button => !passed.has(button.id));
+        for (const [index, button] of steps.entries()) {
+          button.disabled = index === 0 ? passed.has("register") : !passed.has(steps[index - 1].id);
+          button.classList.toggle("next", button === next);
+        }
+      }
+
+      async function post(path, data, signal) {
+        const response = await fetch(path, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(data),
+          credentials: "omit",
+          redirect: "error",
+          signal,
+        });
+        const result = await response.json();
+        if (!response.ok) throw new Error(result.error || "Local verification failed.");
+        return result;
+      }
+
+      async function run(button) {
+        const mode = button.id;
+        const row = button.closest("li").querySelector("span");
+        const controller = new AbortController();
+        const signal = controller.signal;
+        for (const step of steps) step.disabled = true;
+        cancel.onclick = () => controller.abort();
+        cancel.hidden = false;
+        status.dataset.result = row.dataset.result = "";
+        status.textContent = "Choose PasskeyProbe for probe@orumai.test, then authenticate in macOS.";
+        row.textContent = "Requesting passkey…";
+        try {
+          const options = await post("/options", { mode }, signal);
+          const credential = mode === "register"
+            ? await navigator.credentials.create({
+                signal, publicKey: PublicKeyCredential.parseCreationOptionsFromJSON(options),
+              })
+            : await navigator.credentials.get({
+                signal, publicKey: PublicKeyCredential.parseRequestOptionsFromJSON(options),
+              });
+          cancel.hidden = true;
+          status.textContent = row.textContent = "Verifying with the local server…";
+          const result = await post("/verify", { mode, credential: credential.toJSON() });
+          if (result.verified !== true || result.mode !== mode) throw new Error("Unexpected verification result.");
+          passed.add(mode);
+          status.dataset.result = row.dataset.result = "pass";
+          row.textContent = result.recovered
+            ? "Registration and both iPhone simulator signatures verified"
+            : mode === "register" ? "Registration verified" : "Signature verified";
+          status.textContent = passed.size === steps.length
+            ? "All three checks passed. Registration and both signatures verified."
+            : passed.has("known")
+              ? "Sign-in by ID passed. Next, discover the passkey."
+              : "Registration passed. Next, sign in by ID.";
+        } catch (error) {
+          const cancelled = ["AbortError", "NotAllowedError"].includes(error.name);
+          status.dataset.result = "error";
+          row.dataset.result = passed.has(mode) ? "pass" : "error";
+          row.textContent = passed.has(mode)
+            ? "Signature verified on an earlier attempt"
+            : cancelled ? "Cancelled or unavailable" : "Verification failed";
+          status.textContent = cancelled
+            ? "The request was cancelled, timed out or unavailable. You can retry this step."
+            : error.message;
+        } finally {
+          cancel.hidden = true;
+          cancel.onclick = null;
+          updateButtons();
+        }
+      }
+
+      for (const button of steps) button.onclick = () => run(button);
+      updateButtons();
+    </script>
+  </body>
+</html>

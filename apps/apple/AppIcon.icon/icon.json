@@ -1,0 +1,17 @@
+{
+  "fill": { "solid": "srgb:0.00000,0.00000,0.00000,1.00000" },
+  "groups": [
+    {
+      "layers": [
+        {
+          "fill": { "solid": "srgb:1.00000,1.00000,1.00000,1.00000" },
+          "image-name": "Orumai.svg",
+          "name": "Orumai",
+          "position": { "scale": 2.95, "translation-in-points": [0, 0] }
+        }
+      ],
+      "name": "Mark"
+    }
+  ],
+  "supported-platforms": { "squares": ["iOS"] }
+}

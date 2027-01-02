@@ -9,6 +9,7 @@
     "./extension-auth": "./src/extension-auth.ts",
     "./files": "./src/files.ts",
     "./links": "./src/links.ts",
+    "./totp": "./src/totp.ts",
     "./vault": "./src/vault.ts",
     "./vault-crypto": "./src/vault-crypto.ts",
     "./mail-snapshot": "./src/mail-snapshot.ts",

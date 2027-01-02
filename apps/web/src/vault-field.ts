@@ -1,3 +1,4 @@
+import { createTotp } from "@orumai/core/totp";
 import {
   buttonClassName,
   createField,
@@ -5,6 +6,7 @@ import {
   inputGroupControlClassName,
 } from "@orumai/ui";
 import { vaultIcon } from "./vault-item-icon.ts";
+import { watchVerificationCode } from "./vault-totp.ts";
 
 type FieldControl = HTMLInputElement | HTMLTextAreaElement;
 type FieldOptions = {
@@ -15,6 +17,7 @@ type FieldOptions = {
   href?: string;
   showLabel?: boolean;
   actionLabel?: string;
+  signal?: AbortSignal;
 };
 
 const iconPaths = {
@@ -52,6 +55,140 @@ const fieldAction = <Tag extends "a" | "button">(tag: Tag) => {
   return button;
 };
 
+const addCopyAction = (
+  element: HTMLElement,
+  actions: HTMLElement,
+  actionLabel: string,
+  text: () => string | Promise<string | undefined> | undefined,
+  signal?: AbortSignal,
+) => {
+  const copy = fieldAction("button");
+  const copyLabel = `Copy ${actionLabel}`;
+  iconButton(copy, "copy", copyLabel);
+  actions.append(copy);
+
+  const feedback = document.createElement("span");
+  feedback.className = "vault-field-feedback";
+  feedback.id = `vault-copy-feedback-${crypto.randomUUID()}`;
+  copy.setAttribute("aria-describedby", feedback.id);
+  feedback.setAttribute("aria-live", "polite");
+  element.append(feedback);
+
+  let sequence = 0;
+  let timeout: number | undefined;
+  const reset = () => {
+    window.clearTimeout(timeout);
+    feedback.textContent = "";
+    feedback.removeAttribute("data-error");
+    iconButton(copy, "copy", copyLabel);
+  };
+  copy.addEventListener(
+    "click",
+    async () => {
+      const value = text();
+      if (!value) return;
+      const attempt = ++sequence;
+      window.clearTimeout(timeout);
+      let copied = false;
+      try {
+        if (typeof value === "string") {
+          await navigator.clipboard.writeText(value);
+        } else if (
+          !navigator.clipboard?.write ||
+          typeof ClipboardItem === "undefined"
+        ) {
+          const code = await value;
+          if (!code || signal?.aborted || attempt !== sequence) return;
+          await navigator.clipboard.writeText(code);
+        } else {
+          // Start the clipboard write during the click even if the code is
+          // rolling over. WebKit requires the user gesture for this call.
+          const data = value.then((code) => {
+            if (!code || signal?.aborted || attempt !== sequence)
+              throw new DOMException("Copy cancelled", "AbortError");
+            return new Blob([code], { type: "text/plain" });
+          });
+          await navigator.clipboard.write([
+            new ClipboardItem({ "text/plain": data }),
+          ]);
+        }
+        copied = true;
+      } catch {
+        // Clipboard access can be unavailable or denied by the browser.
+      }
+      if (signal?.aborted || !element.isConnected || attempt !== sequence)
+        return;
+      feedback.toggleAttribute("data-error", !copied);
+      feedback.textContent = copied
+        ? `${actionLabel} copied.`
+        : "Couldn’t copy to the clipboard. Try Copy again.";
+      iconButton(copy, copied ? "check" : "copy", copyLabel);
+      if (!copied) return;
+      timeout = window.setTimeout(reset, 2000);
+    },
+    { signal },
+  );
+  signal?.addEventListener("abort", () => window.clearTimeout(timeout), {
+    once: true,
+  });
+  return () => {
+    sequence++;
+    reset();
+  };
+};
+
+export const vaultVerificationCode = (seed: string, signal: AbortSignal) => {
+  const body = document.createElement("div");
+  body.className = `vault-field-body vault-verification-code ${inputGroupControlClassName(false)}`;
+  const preview = document.createElement("span");
+  preview.className = "vault-field-value";
+  preview.textContent = "…";
+  const timer = document.createElement("span");
+  timer.setAttribute("role", "timer");
+  timer.hidden = true;
+  body.append(preview, timer);
+  const actions = document.createElement("div");
+  actions.hidden = true;
+  const element = createField({
+    label: "Verification code",
+    content: createInputGroup(body, actions),
+  });
+  element.classList.add("vault-field");
+
+  const read = watchVerificationCode(createTotp(seed), signal, (value) => {
+    if (signal.aborted) {
+      preview.replaceChildren();
+      element.replaceChildren();
+      return;
+    }
+    if (!value || value === "loading") {
+      if (!timer.hidden || !value) resetCopy();
+      preview.textContent = value
+        ? "…"
+        : "Can’t generate a code. Check the TOTP seed.";
+      timer.hidden = true;
+      if (!value) actions.hidden = true;
+      return;
+    }
+    if (preview.textContent !== value.code) preview.textContent = value.code;
+    timer.hidden = false;
+    timer.textContent = `${value.seconds}s`;
+    timer.setAttribute(
+      "aria-label",
+      `${value.seconds} ${value.seconds === 1 ? "second" : "seconds"} remaining`,
+    );
+    actions.hidden = false;
+  });
+  const resetCopy = addCopyAction(
+    element,
+    actions,
+    "verification code",
+    read,
+    signal,
+  );
+  return element;
+};
+
 const placeholderText = "••••••••";
 
 export const vaultField = ({
@@ -62,6 +199,7 @@ export const vaultField = ({
   href,
   showLabel = true,
   actionLabel = label,
+  signal,
 }: FieldOptions) => {
   const body = document.createElement("div");
   body.className = "vault-field-body";
@@ -110,9 +248,16 @@ export const vaultField = ({
     } else toggle.remove();
   };
 
-  toggle.addEventListener("click", () => {
-    concealed = !concealed;
-    renderVisibility();
+  toggle.addEventListener(
+    "click",
+    () => {
+      concealed = !concealed;
+      renderVisibility();
+    },
+    { signal },
+  );
+  signal?.addEventListener("abort", () => preview.replaceChildren(), {
+    once: true,
   });
   const element = createField({
     label,
@@ -132,47 +277,7 @@ export const vaultField = ({
     actions.append(open);
   }
   const canCopy = copyable && !control && text() !== "";
-  if (canCopy) {
-    const copy = fieldAction("button");
-    const copyLabel = `Copy ${actionLabel}`;
-    iconButton(copy, "copy", copyLabel);
-    actions.append(copy);
-
-    const feedback = document.createElement("span");
-    feedback.className = "vault-field-feedback";
-    feedback.id = `vault-copy-feedback-${crypto.randomUUID()}`;
-    copy.setAttribute("aria-describedby", feedback.id);
-    feedback.setAttribute("aria-live", "polite");
-    element.append(feedback);
-
-    let sequence = 0;
-    let timeout: number | undefined;
-    copy.addEventListener("click", async () => {
-      const value = text();
-      if (!value) return;
-      const attempt = ++sequence;
-      window.clearTimeout(timeout);
-      let copied = false;
-      try {
-        await navigator.clipboard.writeText(value);
-        copied = true;
-      } catch {
-        // Clipboard access can be unavailable or denied by the browser.
-      }
-      if (!element.isConnected || attempt !== sequence) return;
-      feedback.toggleAttribute("data-error", !copied);
-      feedback.textContent = copied
-        ? `${actionLabel} copied.`
-        : "Couldn’t copy to the clipboard. Try Copy again.";
-      iconButton(copy, copied ? "check" : "copy", copyLabel);
-      if (!copied) return;
-      timeout = window.setTimeout(() => {
-        feedback.textContent = "";
-        feedback.removeAttribute("data-error");
-        iconButton(copy, "copy", copyLabel);
-      }, 2000);
-    });
-  }
+  if (canCopy) addCopyAction(element, actions, actionLabel, text, signal);
 
   actions.hidden = !masked && !canCopy && !href;
   return {

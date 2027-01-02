@@ -1,0 +1,638 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {};
+	objectVersion = 60;
+	objects = {
+
+/* Begin PBXBuildFile section */
+		B00000000000000000000001 /* main.swift in Sources */ = {isa = PBXBuildFile; fileRef = F00000000000000000000001 /* main.swift */; };
+		B00000000000000000000002 /* Orumai.icns in Resources */ = {isa = PBXBuildFile; fileRef = F00000000000000000000002 /* Orumai.icns */; };
+		B00000000000000000000003 /* OrumaiMobile.swift in Sources */ = {isa = PBXBuildFile; fileRef = F00000000000000000000003 /* OrumaiMobile.swift */; };
+		B00000000000000000000035 /* MobileBrowser.swift in Sources */ = {isa = PBXBuildFile; fileRef = F00000000000000000000035 /* MobileBrowser.swift */; };
+		B00000000000000000000036 /* MobileDownloads.swift in Sources */ = {isa = PBXBuildFile; fileRef = F00000000000000000000036 /* MobileDownloads.swift */; };
+		B00000000000000000000004 /* AppIcon.icon in Resources */ = {isa = PBXBuildFile; fileRef = F00000000000000000000004 /* AppIcon.icon */; };
+		B00000000000000000000005 /* OrumaiCore in Frameworks */ = {isa = PBXBuildFile; productRef = D00000000000000000000002 /* OrumaiCore */; };
+		B00000000000000000000006 /* OrumaiUI in Frameworks */ = {isa = PBXBuildFile; productRef = D00000000000000000000003 /* OrumaiUI */; };
+		B00000000000000000000007 /* OrumaiCore in Frameworks */ = {isa = PBXBuildFile; productRef = D00000000000000000000004 /* OrumaiCore */; };
+		B00000000000000000000008 /* OrumaiUI in Frameworks */ = {isa = PBXBuildFile; productRef = D00000000000000000000005 /* OrumaiUI */; };
+		B00000000000000000000010 /* LegacyVaultCacheTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = F00000000000000000000010 /* LegacyVaultCacheTests.swift */; };
+		B00000000000000000000011 /* OrumaiAPITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = F00000000000000000000011 /* OrumaiAPITests.swift */; };
+		B00000000000000000000012 /* VaultFixture.swift in Sources */ = {isa = PBXBuildFile; fileRef = F00000000000000000000012 /* VaultFixture.swift */; };
+		B00000000000000000000013 /* VaultSnapshotTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = F00000000000000000000013 /* VaultSnapshotTests.swift */; };
+		B00000000000000000000014 /* DeviceUnlockTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = F00000000000000000000014 /* DeviceUnlockTests.swift */; };
+		B00000000000000000000015 /* VaultCredentialTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = F00000000000000000000015 /* VaultCredentialTests.swift */; };
+		B00000000000000000000031 /* AppleEnvironmentTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = F00000000000000000000031 /* AppleEnvironmentTests.swift */; };
+		B00000000000000000000033 /* BrowserSessionTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = F00000000000000000000033 /* BrowserSessionTests.swift */; };
+		B00000000000000000000034 /* WebKitCookieTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = F00000000000000000000034 /* WebKitCookieTests.swift */; };
+		B00000000000000000000037 /* MobileBrowserTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = F00000000000000000000037 /* MobileBrowserTests.swift */; };
+		B00000000000000000000030 /* FillRequestTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = F00000000000000000000030 /* FillRequestTests.swift */; };
+		B00000000000000000000016 /* CredentialProviderViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = F00000000000000000000016 /* CredentialProviderViewController.swift */; };
+		B00000000000000000000017 /* OrumaiCore in Frameworks */ = {isa = PBXBuildFile; productRef = D00000000000000000000007 /* OrumaiCore */; };
+		B00000000000000000000018 /* OrumaiProvider.appex in Embed App Extensions */ = {isa = PBXBuildFile; fileRef = F00000000000000000000020 /* OrumaiProvider.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
+		B00000000000000000000019 /* CredentialProviderViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = F00000000000000000000016 /* CredentialProviderViewController.swift */; };
+		B00000000000000000000020 /* OrumaiCore in Frameworks */ = {isa = PBXBuildFile; productRef = D00000000000000000000008 /* OrumaiCore */; };
+		B00000000000000000000021 /* OrumaiMobileProvider.appex in Embed App Extensions */ = {isa = PBXBuildFile; fileRef = F00000000000000000000021 /* OrumaiMobileProvider.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
+/* End PBXBuildFile section */
+
+/* Begin PBXCopyFilesBuildPhase section */
+		E00000000000000000000010 /* Embed App Extensions */ = {
+			isa = PBXCopyFilesBuildPhase;
+			buildActionMask = 2147483647;
+			dstPath = "";
+			dstSubfolderSpec = 13;
+			files = (B00000000000000000000018 /* OrumaiProvider.appex in Embed App Extensions */, );
+			name = "Embed App Extensions";
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		E00000000000000000000013 /* Embed App Extensions */ = {
+			isa = PBXCopyFilesBuildPhase;
+			buildActionMask = 2147483647;
+			dstPath = "";
+			dstSubfolderSpec = 13;
+			files = (B00000000000000000000021 /* OrumaiMobileProvider.appex in Embed App Extensions */, );
+			name = "Embed App Extensions";
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXCopyFilesBuildPhase section */
+
+/* Begin PBXFileReference section */
+		F00000000000000000000001 /* main.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = main.swift; path = Sources/Orumai/main.swift; sourceTree = "<group>"; };
+		F00000000000000000000002 /* Orumai.icns */ = {isa = PBXFileReference; lastKnownFileType = image.icns; path = Orumai.icns; sourceTree = "<group>"; };
+		F00000000000000000000003 /* OrumaiMobile.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = OrumaiMobile.swift; path = Sources/OrumaiMobile/OrumaiMobile.swift; sourceTree = "<group>"; };
+		F00000000000000000000035 /* MobileBrowser.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = MobileBrowser.swift; path = Sources/OrumaiMobile/MobileBrowser.swift; sourceTree = "<group>"; };
+		F00000000000000000000036 /* MobileDownloads.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = MobileDownloads.swift; path = Sources/OrumaiMobile/MobileDownloads.swift; sourceTree = "<group>"; };
+		F00000000000000000000004 /* AppIcon.icon */ = {isa = PBXFileReference; lastKnownFileType = folder.iconcomposer.icon; path = AppIcon.icon; sourceTree = "<group>"; };
+		F00000000000000000000005 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
+		F00000000000000000000009 /* Orumai.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = Orumai.entitlements; sourceTree = "<group>"; };
+		F00000000000000000000006 /* Orumai.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Orumai.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		F00000000000000000000007 /* OrumaiMobile.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = OrumaiMobile.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		F00000000000000000000010 /* LegacyVaultCacheTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LegacyVaultCacheTests.swift; sourceTree = "<group>"; };
+		F00000000000000000000011 /* OrumaiAPITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OrumaiAPITests.swift; sourceTree = "<group>"; };
+		F00000000000000000000012 /* VaultFixture.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VaultFixture.swift; sourceTree = "<group>"; };
+		F00000000000000000000013 /* VaultSnapshotTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VaultSnapshotTests.swift; sourceTree = "<group>"; };
+		F00000000000000000000008 /* OrumaiMobileTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = OrumaiMobileTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
+		F00000000000000000000014 /* DeviceUnlockTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DeviceUnlockTests.swift; sourceTree = "<group>"; };
+		F00000000000000000000015 /* VaultCredentialTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VaultCredentialTests.swift; sourceTree = "<group>"; };
+		F00000000000000000000031 /* AppleEnvironmentTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppleEnvironmentTests.swift; sourceTree = "<group>"; };
+		F00000000000000000000033 /* BrowserSessionTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BrowserSessionTests.swift; sourceTree = "<group>"; };
+		F00000000000000000000034 /* WebKitCookieTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WebKitCookieTests.swift; sourceTree = "<group>"; };
+		F00000000000000000000037 /* MobileBrowserTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = MobileBrowserTests.swift; path = Tests/OrumaiMobileTests/MobileBrowserTests.swift; sourceTree = "<group>"; };
+		F00000000000000000000030 /* FillRequestTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FillRequestTests.swift; sourceTree = "<group>"; };
+		F00000000000000000000016 /* CredentialProviderViewController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = CredentialProviderViewController.swift; path = Sources/OrumaiProvider/CredentialProviderViewController.swift; sourceTree = "<group>"; };
+		F00000000000000000000032 /* MacProvider-Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = MacProvider-Info.plist; sourceTree = "<group>"; };
+		F00000000000000000000017 /* Provider-Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Provider-Info.plist; sourceTree = "<group>"; };
+		F00000000000000000000018 /* Provider.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = Provider.entitlements; sourceTree = "<group>"; };
+		F00000000000000000000019 /* Mobile-Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Mobile-Info.plist; sourceTree = "<group>"; };
+		F00000000000000000000020 /* OrumaiProvider.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = OrumaiProvider.appex; sourceTree = BUILT_PRODUCTS_DIR; };
+		F00000000000000000000021 /* OrumaiMobileProvider.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = OrumaiMobileProvider.appex; sourceTree = BUILT_PRODUCTS_DIR; };
+/* End PBXFileReference section */
+
+/* Begin PBXFrameworksBuildPhase section */
+		E00000000000000000000002 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				B00000000000000000000005 /* OrumaiCore in Frameworks */,
+				B00000000000000000000006 /* OrumaiUI in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		E00000000000000000000005 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				B00000000000000000000007 /* OrumaiCore in Frameworks */,
+				B00000000000000000000008 /* OrumaiUI in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		E00000000000000000000009 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (B00000000000000000000017 /* OrumaiCore in Frameworks */, );
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		E00000000000000000000012 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (B00000000000000000000020 /* OrumaiCore in Frameworks */, );
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXFrameworksBuildPhase section */
+
+/* Begin PBXGroup section */
+		A00000000000000000000004 = {
+			isa = PBXGroup;
+			children = (
+				F00000000000000000000009 /* Orumai.entitlements */,
+				A00000000000000000000005 /* macOS */,
+				A00000000000000000000006 /* iOS */,
+				A00000000000000000000010 /* AutoFill */,
+				A00000000000000000000009 /* OrumaiCoreTests */,
+				A00000000000000000000007 /* Products */,
+			);
+			sourceTree = "<group>";
+		};
+		A00000000000000000000005 /* macOS */ = {
+			isa = PBXGroup;
+			children = (
+				F00000000000000000000001 /* main.swift */,
+				F00000000000000000000002 /* Orumai.icns */,
+				F00000000000000000000005 /* Info.plist */,
+			);
+			name = macOS;
+			sourceTree = "<group>";
+		};
+		A00000000000000000000006 /* iOS */ = {
+			isa = PBXGroup;
+			children = (
+				F00000000000000000000037 /* MobileBrowserTests.swift */,
+				F00000000000000000000003 /* OrumaiMobile.swift */,
+				F00000000000000000000035 /* MobileBrowser.swift */,
+				F00000000000000000000036 /* MobileDownloads.swift */,
+				F00000000000000000000019 /* Mobile-Info.plist */,
+				F00000000000000000000004 /* AppIcon.icon */,
+			);
+			name = iOS;
+			sourceTree = "<group>";
+		};
+		A00000000000000000000007 /* Products */ = {
+			isa = PBXGroup;
+			children = (
+				F00000000000000000000006 /* Orumai.app */,
+				F00000000000000000000007 /* OrumaiMobile.app */,
+				F00000000000000000000020 /* OrumaiProvider.appex */,
+				F00000000000000000000021 /* OrumaiMobileProvider.appex */,
+				F00000000000000000000008 /* OrumaiMobileTests.xctest */,
+			);
+			name = Products;
+			sourceTree = "<group>";
+		};
+		A00000000000000000000009 /* OrumaiCoreTests */ = {
+			isa = PBXGroup;
+			children = (
+				F00000000000000000000014 /* DeviceUnlockTests.swift */,
+				F00000000000000000000015 /* VaultCredentialTests.swift */,
+				F00000000000000000000031 /* AppleEnvironmentTests.swift */,
+				F00000000000000000000033 /* BrowserSessionTests.swift */,
+				F00000000000000000000034 /* WebKitCookieTests.swift */,
+				F00000000000000000000030 /* FillRequestTests.swift */,
+				F00000000000000000000010 /* LegacyVaultCacheTests.swift */,
+				F00000000000000000000011 /* OrumaiAPITests.swift */,
+				F00000000000000000000012 /* VaultFixture.swift */,
+				F00000000000000000000013 /* VaultSnapshotTests.swift */,
+			);
+			name = OrumaiCoreTests;
+			path = Tests/OrumaiCoreTests;
+			sourceTree = "<group>";
+		};
+		A00000000000000000000010 /* AutoFill */ = {
+			isa = PBXGroup;
+			children = (
+				F00000000000000000000016 /* CredentialProviderViewController.swift */,
+				F00000000000000000000032 /* MacProvider-Info.plist */,
+				F00000000000000000000017 /* Provider-Info.plist */,
+				F00000000000000000000018 /* Provider.entitlements */,
+			);
+			name = AutoFill;
+			sourceTree = "<group>";
+		};
+/* End PBXGroup section */
+
+/* Begin PBXNativeTarget section */
+		A00000000000000000000002 /* Orumai */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = C00000000000000000000008;
+			buildPhases = (
+				E00000000000000000000001 /* Sources */,
+				E00000000000000000000002 /* Frameworks */,
+				E00000000000000000000003 /* Resources */,
+				E00000000000000000000010 /* Embed App Extensions */,
+			);
+			buildRules = ();
+			dependencies = (D00000000000000000000009 /* OrumaiProvider */, );
+			name = Orumai;
+			packageProductDependencies = (
+				D00000000000000000000002 /* OrumaiCore */,
+				D00000000000000000000003 /* OrumaiUI */,
+			);
+			productName = Orumai;
+			productReference = F00000000000000000000006 /* Orumai.app */;
+			productType = "com.apple.product-type.application";
+		};
+		A00000000000000000000003 /* OrumaiMobile */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = C00000000000000000000009;
+			buildPhases = (
+				E00000000000000000000004 /* Sources */,
+				E00000000000000000000005 /* Frameworks */,
+				E00000000000000000000006 /* Resources */,
+				E00000000000000000000013 /* Embed App Extensions */,
+			);
+			buildRules = ();
+			dependencies = (D00000000000000000000010 /* OrumaiMobileProvider */, );
+			name = OrumaiMobile;
+			packageProductDependencies = (
+				D00000000000000000000004 /* OrumaiCore */,
+				D00000000000000000000005 /* OrumaiUI */,
+			);
+			productName = OrumaiMobile;
+			productReference = F00000000000000000000007 /* OrumaiMobile.app */;
+			productType = "com.apple.product-type.application";
+		};
+		A00000000000000000000008 /* OrumaiMobileTests */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = C00000000000000000000010;
+			buildPhases = (E00000000000000000000007 /* Sources */, );
+			buildRules = ();
+			dependencies = (D00000000000000000000006 /* Host */, );
+			name = OrumaiMobileTests;
+			productName = OrumaiMobileTests;
+			productReference = F00000000000000000000008 /* OrumaiMobileTests.xctest */;
+			productType = "com.apple.product-type.bundle.unit-test";
+		};
+		A00000000000000000000011 /* OrumaiProvider */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = C00000000000000000000013;
+			buildPhases = (
+				E00000000000000000000008 /* Sources */,
+				E00000000000000000000009 /* Frameworks */,
+			);
+			buildRules = ();
+			dependencies = ();
+			name = OrumaiProvider;
+			packageProductDependencies = (D00000000000000000000007 /* OrumaiCore */, );
+			productName = OrumaiProvider;
+			productReference = F00000000000000000000020 /* OrumaiProvider.appex */;
+			productType = "com.apple.product-type.app-extension";
+		};
+		A00000000000000000000012 /* OrumaiMobileProvider */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = C00000000000000000000014;
+			buildPhases = (
+				E00000000000000000000011 /* Sources */,
+				E00000000000000000000012 /* Frameworks */,
+			);
+			buildRules = ();
+			dependencies = ();
+			name = OrumaiMobileProvider;
+			packageProductDependencies = (D00000000000000000000008 /* OrumaiCore */, );
+			productName = OrumaiMobileProvider;
+			productReference = F00000000000000000000021 /* OrumaiMobileProvider.appex */;
+			productType = "com.apple.product-type.app-extension";
+		};
+/* End PBXNativeTarget section */
+
+/* Begin PBXProject section */
+		A00000000000000000000001 /* Project object */ = {
+			isa = PBXProject;
+			attributes = {BuildIndependentTargetsInParallel = YES; };
+			buildConfigurationList = C00000000000000000000007;
+			compatibilityVersion = "Xcode 15.0";
+			developmentRegion = en;
+			hasScannedForEncodings = 0;
+			knownRegions = (en, Base, );
+			mainGroup = A00000000000000000000004;
+			packageReferences = (D00000000000000000000001 /* XCLocalSwiftPackageReference "." */, );
+			productRefGroup = A00000000000000000000007 /* Products */;
+			projectDirPath = "";
+			projectRoot = "";
+			targets = (
+				A00000000000000000000002 /* Orumai */,
+				A00000000000000000000003 /* OrumaiMobile */,
+				A00000000000000000000011 /* OrumaiProvider */,
+				A00000000000000000000012 /* OrumaiMobileProvider */,
+				A00000000000000000000008 /* OrumaiMobileTests */,
+			);
+		};
+/* End PBXProject section */
+
+/* Begin PBXResourcesBuildPhase section */
+		E00000000000000000000003 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (B00000000000000000000002 /* Orumai.icns in Resources */, );
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		E00000000000000000000006 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (B00000000000000000000004 /* AppIcon.icon in Resources */, );
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXResourcesBuildPhase section */
+
+/* Begin PBXSourcesBuildPhase section */
+		E00000000000000000000001 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (B00000000000000000000001 /* main.swift in Sources */, );
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		E00000000000000000000004 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (B00000000000000000000003 /* OrumaiMobile.swift in Sources */, B00000000000000000000035 /* MobileBrowser.swift in Sources */, B00000000000000000000036 /* MobileDownloads.swift in Sources */, );
+
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		E00000000000000000000007 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				B00000000000000000000014 /* DeviceUnlockTests.swift in Sources */,
+				B00000000000000000000015 /* VaultCredentialTests.swift in Sources */,
+				B00000000000000000000031 /* AppleEnvironmentTests.swift in Sources */,
+				B00000000000000000000033 /* BrowserSessionTests.swift in Sources */,
+				B00000000000000000000034 /* WebKitCookieTests.swift in Sources */,
+				B00000000000000000000037 /* MobileBrowserTests.swift in Sources */,
+				B00000000000000000000030 /* FillRequestTests.swift in Sources */,
+				B00000000000000000000010 /* LegacyVaultCacheTests.swift in Sources */,
+				B00000000000000000000011 /* OrumaiAPITests.swift in Sources */,
+				B00000000000000000000012 /* VaultFixture.swift in Sources */,
+				B00000000000000000000013 /* VaultSnapshotTests.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		E00000000000000000000008 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (B00000000000000000000016 /* CredentialProviderViewController.swift in Sources */, );
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		E00000000000000000000011 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (B00000000000000000000019 /* CredentialProviderViewController.swift in Sources */, );
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXSourcesBuildPhase section */
+
+/* Begin PBXTargetDependency section */
+		D00000000000000000000006 /* Host */ = {
+			isa = PBXTargetDependency;
+			target = A00000000000000000000003 /* OrumaiMobile */;
+		};
+		D00000000000000000000009 /* OrumaiProvider */ = {
+			isa = PBXTargetDependency;
+			target = A00000000000000000000011 /* OrumaiProvider */;
+		};
+		D00000000000000000000010 /* OrumaiMobileProvider */ = {
+			isa = PBXTargetDependency;
+			target = A00000000000000000000012 /* OrumaiMobileProvider */;
+		};
+/* End PBXTargetDependency section */
+
+/* Begin XCBuildConfiguration section */
+		C00000000000000000000001 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				ENABLE_TESTABILITY = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 18.0;
+				MACOSX_DEPLOYMENT_TARGET = 14.0;
+				MARKETING_VERSION = 0.1.0;
+				ONLY_ACTIVE_ARCH = YES;
+				ORUMAI_HOST_ID = com.dpeek.orumai;
+				"ORUMAI_HOST_ID[sdk=macosx*]" = com.dpeek.orumai.dev;
+				"ORUMAI_DISPLAY_NAME[sdk=macosx*]" = "Orumai Dev";
+				PRODUCT_BUNDLE_IDENTIFIER = "$(ORUMAI_HOST_ID)";
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "DEBUG $(inherited)";
+				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+				SWIFT_VERSION = 6.0;
+			};
+			name = Debug;
+		};
+		C00000000000000000000002 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				IPHONEOS_DEPLOYMENT_TARGET = 18.0;
+				MACOSX_DEPLOYMENT_TARGET = 14.0;
+				MARKETING_VERSION = 0.1.0;
+				ORUMAI_HOST_ID = com.dpeek.orumai;
+				"ORUMAI_DISPLAY_NAME[sdk=macosx*]" = Orumai;
+				PRODUCT_BUNDLE_IDENTIFIER = "$(ORUMAI_HOST_ID)";
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SWIFT_COMPILATION_MODE = wholemodule;
+				SWIFT_VERSION = 6.0;
+			};
+			name = Release;
+		};
+		C00000000000000000000003 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_ENTITLEMENTS = Orumai.entitlements;
+				INFOPLIST_PREPROCESS = YES;
+				INFOPLIST_PREPROCESSOR_DEFINITIONS = "ORUMAI_DEV=1";
+				INFOPLIST_FILE = Info.plist;
+				SDKROOT = macosx;
+			};
+			name = Debug;
+		};
+		C00000000000000000000004 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_INJECT_BASE_ENTITLEMENTS = NO;
+				ENABLE_HARDENED_RUNTIME = YES;
+				CODE_SIGN_ENTITLEMENTS = Orumai.entitlements;
+				INFOPLIST_PREPROCESS = YES;
+				INFOPLIST_FILE = Info.plist;
+				SDKROOT = macosx;
+			};
+			name = Release;
+		};
+		C00000000000000000000005 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CODE_SIGN_ENTITLEMENTS = Orumai.entitlements;
+				INFOPLIST_FILE = "Mobile-Info.plist";
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_KEY_CFBundleDisplayName = Orumai;
+				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
+				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
+				SDKROOT = iphoneos;
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				SUPPORTS_MACCATALYST = NO;
+				TARGETED_DEVICE_FAMILY = 1;
+			};
+			name = Debug;
+		};
+		C00000000000000000000006 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CODE_SIGN_ENTITLEMENTS = Orumai.entitlements;
+				INFOPLIST_FILE = "Mobile-Info.plist";
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_KEY_CFBundleDisplayName = Orumai;
+				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
+				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
+				SDKROOT = iphoneos;
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				SUPPORTS_MACCATALYST = NO;
+				TARGETED_DEVICE_FAMILY = 1;
+			};
+			name = Release;
+		};
+		C00000000000000000000011 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				GENERATE_INFOPLIST_FILE = YES;
+				PRODUCT_BUNDLE_IDENTIFIER = com.dpeek.orumai.tests;
+				SDKROOT = iphoneos;
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				SUPPORTS_MACCATALYST = NO;
+				TARGETED_DEVICE_FAMILY = 1;
+				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/OrumaiMobile.app/OrumaiMobile";
+			};
+			name = Debug;
+		};
+		C00000000000000000000012 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				GENERATE_INFOPLIST_FILE = YES;
+				PRODUCT_BUNDLE_IDENTIFIER = com.dpeek.orumai.tests;
+				SDKROOT = iphoneos;
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				SUPPORTS_MACCATALYST = NO;
+				TARGETED_DEVICE_FAMILY = 1;
+				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/OrumaiMobile.app/OrumaiMobile";
+			};
+			name = Release;
+		};
+		C00000000000000000000015 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				APPLICATION_EXTENSION_API_ONLY = YES;
+				CODE_SIGN_ENTITLEMENTS = Provider.entitlements;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_PREPROCESS = YES;
+				INFOPLIST_PREPROCESSOR_DEFINITIONS = "ORUMAI_DEV=1";
+				INFOPLIST_FILE = "MacProvider-Info.plist";
+				PRODUCT_BUNDLE_IDENTIFIER = "$(ORUMAI_HOST_ID).provider";
+				SKIP_INSTALL = YES;
+				SDKROOT = macosx;
+				ENABLE_APP_SANDBOX = YES;
+				ENABLE_OUTGOING_NETWORK_CONNECTIONS = YES;
+			};
+			name = Debug;
+		};
+		C00000000000000000000016 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				APPLICATION_EXTENSION_API_ONLY = YES;
+				CODE_SIGN_INJECT_BASE_ENTITLEMENTS = NO;
+				ENABLE_HARDENED_RUNTIME = YES;
+				CODE_SIGN_ENTITLEMENTS = Provider.entitlements;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_PREPROCESS = YES;
+				INFOPLIST_FILE = "MacProvider-Info.plist";
+				PRODUCT_BUNDLE_IDENTIFIER = "$(ORUMAI_HOST_ID).provider";
+				SKIP_INSTALL = YES;
+				SDKROOT = macosx;
+				ENABLE_APP_SANDBOX = YES;
+				ENABLE_OUTGOING_NETWORK_CONNECTIONS = YES;
+			};
+			name = Release;
+		};
+		C00000000000000000000017 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				APPLICATION_EXTENSION_API_ONLY = YES;
+				CODE_SIGN_ENTITLEMENTS = Provider.entitlements;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = "Provider-Info.plist";
+				PRODUCT_BUNDLE_IDENTIFIER = com.dpeek.orumai.provider;
+				SKIP_INSTALL = YES;
+				SDKROOT = iphoneos;
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				SUPPORTS_MACCATALYST = NO;
+				TARGETED_DEVICE_FAMILY = 1;
+			};
+			name = Debug;
+		};
+		C00000000000000000000018 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				APPLICATION_EXTENSION_API_ONLY = YES;
+				CODE_SIGN_ENTITLEMENTS = Provider.entitlements;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = "Provider-Info.plist";
+				PRODUCT_BUNDLE_IDENTIFIER = com.dpeek.orumai.provider;
+				SKIP_INSTALL = YES;
+				SDKROOT = iphoneos;
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				SUPPORTS_MACCATALYST = NO;
+				TARGETED_DEVICE_FAMILY = 1;
+			};
+			name = Release;
+		};
+/* End XCBuildConfiguration section */
+
+/* Begin XCConfigurationList section */
+		C00000000000000000000007 = {
+			isa = XCConfigurationList;
+			buildConfigurations = (C00000000000000000000001 /* Debug */, C00000000000000000000002 /* Release */, );
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		C00000000000000000000008 = {
+			isa = XCConfigurationList;
+			buildConfigurations = (C00000000000000000000003 /* Debug */, C00000000000000000000004 /* Release */, );
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		C00000000000000000000009 = {
+			isa = XCConfigurationList;
+			buildConfigurations = (C00000000000000000000005 /* Debug */, C00000000000000000000006 /* Release */, );
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		C00000000000000000000010 = {
+			isa = XCConfigurationList;
+			buildConfigurations = (C00000000000000000000011 /* Debug */, C00000000000000000000012 /* Release */, );
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		C00000000000000000000013 = {
+			isa = XCConfigurationList;
+			buildConfigurations = (C00000000000000000000015 /* Debug */, C00000000000000000000016 /* Release */, );
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		C00000000000000000000014 = {
+			isa = XCConfigurationList;
+			buildConfigurations = (C00000000000000000000017 /* Debug */, C00000000000000000000018 /* Release */, );
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+/* End XCConfigurationList section */
+
+/* Begin XCLocalSwiftPackageReference section */
+		D00000000000000000000001 /* XCLocalSwiftPackageReference "." */ = {
+			isa = XCLocalSwiftPackageReference;
+			relativePath = ".";
+		};
+/* End XCLocalSwiftPackageReference section */
+
+/* Begin XCSwiftPackageProductDependency section */
+		D00000000000000000000002 /* OrumaiCore */ = {isa = XCSwiftPackageProductDependency; package = D00000000000000000000001 /* XCLocalSwiftPackageReference "." */; productName = OrumaiCore; };
+		D00000000000000000000003 /* OrumaiUI */ = {isa = XCSwiftPackageProductDependency; package = D00000000000000000000001 /* XCLocalSwiftPackageReference "." */; productName = OrumaiUI; };
+		D00000000000000000000004 /* OrumaiCore */ = {isa = XCSwiftPackageProductDependency; package = D00000000000000000000001 /* XCLocalSwiftPackageReference "." */; productName = OrumaiCore; };
+		D00000000000000000000005 /* OrumaiUI */ = {isa = XCSwiftPackageProductDependency; package = D00000000000000000000001 /* XCLocalSwiftPackageReference "." */; productName = OrumaiUI; };
+		D00000000000000000000007 /* OrumaiCore */ = {isa = XCSwiftPackageProductDependency; package = D00000000000000000000001 /* XCLocalSwiftPackageReference "." */; productName = OrumaiCore; };
+		D00000000000000000000008 /* OrumaiCore */ = {isa = XCSwiftPackageProductDependency; package = D00000000000000000000001 /* XCLocalSwiftPackageReference "." */; productName = OrumaiCore; };
+/* End XCSwiftPackageProductDependency section */
+	};
+	rootObject = A00000000000000000000001 /* Project object */;
+}
