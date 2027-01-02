@@ -1,7 +1,9 @@
+import Foundation
+
 #if os(macOS)
 import CoreGraphics
-import Foundation
 import Vision
+#endif
 
 public struct TOTPQRCode: Sendable, Equatable, CustomStringConvertible {
     public let uri: String
@@ -36,6 +38,7 @@ public struct TOTPQRCode: Sendable, Equatable, CustomStringConvertible {
         return label.count <= 64 ? label : String(label.prefix(63)) + "…"
     }
 
+    #if os(macOS)
     public static func detect(in image: CGImage) throws -> [TOTPQRCode] {
         let request = VNDetectBarcodesRequest()
         request.symbologies = [.qr]
@@ -49,5 +52,5 @@ public struct TOTPQRCode: Sendable, Equatable, CustomStringConvertible {
             return code
         }
     }
+    #endif
 }
-#endif

@@ -12,7 +12,7 @@ final class Orumai: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUID
     private let environment: AppleEnvironment
     private var home: URL { environment.home }
     private let webView: WKWebView
-    private let qrScanner: MacQRScanner
+    private let qrScanner: VaultQRScanner
     private var window: NSWindow!
     private let settings: AutoFillSettings
     private var settingsWindow: NSWindow?
@@ -39,7 +39,7 @@ final class Orumai: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUID
             BrowserCredential.select(await cookies.allCookies(), origin: environment.origin)
         })
         webView = WKWebView(frame: .zero, configuration: configuration)
-        qrScanner = MacQRScanner(webView: webView, environment: environment)
+        qrScanner = VaultQRScanner(webView: webView, environment: environment)
         super.init()
         cookies.add(self)
     }

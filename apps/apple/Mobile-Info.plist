@@ -2,6 +2,8 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
+	<key>NSCameraUsageDescription</key>
+	<string>Scan an authenticator QR code to add verification codes to a login. Camera images stay on this iPhone.</string>
 	<key>NSFaceIDUsageDescription</key>
 	<string>Use Face ID to set up AutoFill and verify requests for passwords, passkeys and codes.</string>
 	<key>UIApplicationShortcutItems</key>

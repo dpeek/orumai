@@ -10,6 +10,7 @@ final class MobileBrowser: UIViewController, WKNavigationDelegate, WKUIDelegate,
     private let cookies: WKHTTPCookieStore
     private let configuration: WKWebViewConfiguration
     private var web: WKWebView!
+    private var qrScanner: VaultQRScanner?
     private weak var settingsSheet: UIViewController?
     private var accountWatch: Task<Void, Never>?
     private var generation = 0
@@ -53,10 +54,14 @@ final class MobileBrowser: UIViewController, WKNavigationDelegate, WKUIDelegate,
     }
 
     private func prepareBrowser() {
+        qrScanner?.cancel()
         web?.navigationDelegate = nil
         web?.uiDelegate = nil
         web?.removeFromSuperview()
+        // A replacement after a failed lock must not share the old document's handlers.
+        configuration.userContentController = WKUserContentController()
         web = WKWebView(frame: view.bounds, configuration: configuration)
+        qrScanner = VaultQRScanner(webView: web, environment: environment, presenter: self)
         web.autoresizingMask = [.flexibleWidth, .flexibleHeight]
         web.navigationDelegate = self
         web.uiDelegate = self
@@ -123,6 +128,7 @@ final class MobileBrowser: UIViewController, WKNavigationDelegate, WKUIDelegate,
 
     func lockForBackground() {
         pause()
+        qrScanner?.cancel()
         settings.cancelOperation()
         downloads.cancel()
         if confirmation != nil {
@@ -233,6 +239,14 @@ final class MobileBrowser: UIViewController, WKNavigationDelegate, WKUIDelegate,
     }
 
     func webView(
+        _ webView: WKWebView, decideMediaCapturePermissionsFor origin: WKSecurityOrigin,
+        initiatedBy frame: WKFrameInfo, type: WKMediaCaptureType
+    ) async -> WKPermissionDecision {
+        // Camera permission belongs to the native scanner, never the workspace or mail frames.
+        .deny
+    }
+
+    func webView(
         _ webView: WKWebView, runJavaScriptConfirmPanelWithMessage message: String,
         initiatedByFrame frame: WKFrameInfo
     ) async -> Bool {
@@ -254,6 +268,10 @@ final class MobileBrowser: UIViewController, WKNavigationDelegate, WKUIDelegate,
         }
     }
 
+    func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
+        if webView === web { qrScanner?.cancel() }
+    }
+
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         guard webView === web else { return }
         loading.stopAnimating()
@@ -272,6 +290,8 @@ final class MobileBrowser: UIViewController, WKNavigationDelegate, WKUIDelegate,
     }
 
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
-        if webView === web { failedToLoad() }
+        guard webView === web else { return }
+        qrScanner?.cancel()
+        failedToLoad()
     }
 }

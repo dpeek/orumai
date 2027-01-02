@@ -1,18 +1,46 @@
-#if os(macOS)
-import AppKit
 import OrumaiCore
 import WebKit
+
+#if os(macOS)
+import AppKit
+#else
+import UIKit
+#endif
 
 /// Only the isolated main-frame click handler can request a scan. Page scripts
 /// have no capture API. A result belongs to one field in one live editor.
 @MainActor
-public final class MacQRScanner: NSObject, WKScriptMessageHandlerWithReply {
+public final class VaultQRScanner: NSObject, WKScriptMessageHandlerWithReply {
     static let world = WKContentWorld.world(name: "Orumai QR scanner")
     private let environment: AppleEnvironment
     private weak var webView: WKWebView?
     private var request: Task<TOTPQRCode?, Never>?
 
-    public init(webView: WKWebView, environment: AppleEnvironment) {
+    private let scan: @MainActor (_ replacing: Bool) async -> TOTPQRCode?
+
+    #if os(macOS)
+    public convenience init(webView: WKWebView, environment: AppleEnvironment) {
+        self.init(webView: webView, environment: environment) { [weak webView] replacing in
+            guard let window = webView?.window, window.isKeyWindow, window.attachedSheet == nil else {
+                return nil
+            }
+            return await MacQRScan().run(in: window, replacing: replacing)
+        }
+    }
+    #else
+    public convenience init(webView: WKWebView, environment: AppleEnvironment, presenter: UIViewController) {
+        self.init(webView: webView, environment: environment) { [weak presenter] replacing in
+            guard let presenter, presenter.presentedViewController == nil else { return nil }
+            return await MobileQRScan().run(in: presenter, replacing: replacing)
+        }
+    }
+    #endif
+
+    init(
+        webView: WKWebView, environment: AppleEnvironment,
+        scan: @escaping @MainActor (Bool) async -> TOTPQRCode?
+    ) {
+        self.scan = scan
         self.environment = environment
         self.webView = webView
         super.init()
@@ -30,10 +58,13 @@ public final class MacQRScanner: NSObject, WKScriptMessageHandlerWithReply {
 
     private func isVault(_ web: WKWebView) -> Bool {
         guard let url = web.url, environment.contains(url), url.path == "/app/vault",
-            let window = web.window, window.isVisible,
-            NSApp.isActive, !web.isLoading
+            let window = web.window, !web.isHidden, !web.isLoading
         else { return false }
-        return true
+        #if os(macOS)
+        return window.isVisible && NSApp.isActive
+        #else
+        return !window.isHidden && window.windowScene?.activationState == .foregroundActive
+        #endif
     }
 
     public func userContentController(
@@ -49,10 +80,13 @@ public final class MacQRScanner: NSObject, WKScriptMessageHandlerWithReply {
             return (nil, nil)
         }
         guard request == nil, command == "add" || command == "replace", isVault(web),
-            let window = web.window, window.isKeyWindow, window.attachedSheet == nil
+            web.window?.isKeyWindow == true
         else { return (nil, nil) }
 
-        let task = Task { await MacQRScan().run(in: window, replacing: command == "replace") }
+        let task = Task { [scan] in
+            guard !Task.isCancelled else { return nil as TOTPQRCode? }
+            return await scan(command == "replace")
+        }
         request = task
         defer { request = nil }
         guard let code = await task.value, !task.isCancelled, isVault(web) else { return (nil, nil) }
@@ -125,4 +159,3 @@ public final class MacQRScanner: NSObject, WKScriptMessageHandlerWithReply {
         }
         """
 }
-#endif

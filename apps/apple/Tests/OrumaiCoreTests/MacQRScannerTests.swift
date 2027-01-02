@@ -15,7 +15,7 @@ struct MacQRScannerTests {
         let config = WKWebViewConfiguration()
         config.websiteDataStore = .nonPersistent()
         let web = WKWebView(frame: .zero, configuration: config)
-        _ = MacQRScanner(webView: web, environment: environment)
+        _ = VaultQRScanner(webView: web, environment: environment)
         let url = try #require(URL(string: "http://\(host):1337/app/vault"))
         web.loadHTMLString(
             """
@@ -44,7 +44,7 @@ struct MacQRScannerTests {
             #expect(pageAPI == false)
             let installed =
                 try await web.evaluateJavaScript(
-                    "!!window.webkit?.messageHandlers?.scanTOTP", in: nil, contentWorld: MacQRScanner.world)
+                    "!!window.webkit?.messageHandlers?.scanTOTP", in: nil, contentWorld: VaultQRScanner.world)
                 as? Bool
             #expect(installed == true)
             let synthetic =
@@ -60,7 +60,7 @@ struct MacQRScannerTests {
         for mode in ["add", "replace", "cancel", "edit", "close", "submit", "pagehide"] {
             let result = try await web.callAsyncJavaScript(
                 """
-                const scan = \(MacQRScanner.scanButton);
+                const scan = \(VaultQRScanner.scanButton);
                 const form = document.querySelector('form');
                 const input = form.querySelector('input');
                 const button = form.querySelector('button');
@@ -90,7 +90,7 @@ struct MacQRScannerTests {
                     && events.join(',') === 'input,scanned';
                 return input.value === (mode === 'edit' ? 'changed' : 'original') && !events.length;
                 """,
-                arguments: ["mode": mode], in: nil, contentWorld: MacQRScanner.world)
+                arguments: ["mode": mode], in: nil, contentWorld: VaultQRScanner.world)
             #expect(result as? Bool == true, "Scan completion for \(mode)")
         }
     }

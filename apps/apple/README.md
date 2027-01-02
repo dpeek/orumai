@@ -190,6 +190,22 @@ Other workspace pages stay open. If WebKit cannot confirm the vault lock,
 the app opens a fresh view. Choose a destination in Files to keep an export
 or attachment. The staging file is removed after saving or cancelling.
 
+### Scan an authenticator QR code on iPhone
+
+1. On another device, display the website’s authenticator setup code.
+   In Orumai on iPhone, add or edit a login and tap **Scan QR code**.
+2. Allow camera access if prompted. Point the camera at the setup code.
+   If several codes are visible, tap the one you want.
+3. Verify the account label. Tap **Use Code** or **Replace Seed** to see
+   the rotating code. **Scan Again** lets you choose another account.
+4. Finish setup on the website and tap **Save** in Orumai. Cancelling
+   the edit leaves the saved login unchanged.
+
+The native camera scanner only accepts supported authenticator setup codes.
+Only the confirmed setup value enters the login editor. Orumai cancels the
+scan if you leave the app. When camera access is unavailable, use the site's
+manual setup key in **TOTP seed**.
+
 ## Credential providers
 
 The device-only Keychain entry holds a derived unlock key bound to the

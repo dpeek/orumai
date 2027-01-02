@@ -22,6 +22,7 @@
 		B00000000000000000000013 /* VaultSnapshotTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = F00000000000000000000013 /* VaultSnapshotTests.swift */; };
 		B00000000000000000000014 /* DeviceUnlockTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = F00000000000000000000014 /* DeviceUnlockTests.swift */; };
 		B00000000000000000000015 /* VaultCredentialTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = F00000000000000000000015 /* VaultCredentialTests.swift */; };
+		B00000000000000000000038 /* TOTPQRCodeTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = F00000000000000000000038 /* TOTPQRCodeTests.swift */; };
 		B00000000000000000000031 /* AppleEnvironmentTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = F00000000000000000000031 /* AppleEnvironmentTests.swift */; };
 		B00000000000000000000033 /* BrowserSessionTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = F00000000000000000000033 /* BrowserSessionTests.swift */; };
 		B00000000000000000000034 /* WebKitCookieTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = F00000000000000000000034 /* WebKitCookieTests.swift */; };
@@ -74,6 +75,7 @@
 		F00000000000000000000008 /* OrumaiMobileTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = OrumaiMobileTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		F00000000000000000000014 /* DeviceUnlockTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DeviceUnlockTests.swift; sourceTree = "<group>"; };
 		F00000000000000000000015 /* VaultCredentialTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VaultCredentialTests.swift; sourceTree = "<group>"; };
+		F00000000000000000000038 /* TOTPQRCodeTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TOTPQRCodeTests.swift; sourceTree = "<group>"; };
 		F00000000000000000000031 /* AppleEnvironmentTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppleEnvironmentTests.swift; sourceTree = "<group>"; };
 		F00000000000000000000033 /* BrowserSessionTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BrowserSessionTests.swift; sourceTree = "<group>"; };
 		F00000000000000000000034 /* WebKitCookieTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WebKitCookieTests.swift; sourceTree = "<group>"; };
@@ -174,6 +176,7 @@
 			children = (
 				F00000000000000000000014 /* DeviceUnlockTests.swift */,
 				F00000000000000000000015 /* VaultCredentialTests.swift */,
+				F00000000000000000000038 /* TOTPQRCodeTests.swift */,
 				F00000000000000000000031 /* AppleEnvironmentTests.swift */,
 				F00000000000000000000033 /* BrowserSessionTests.swift */,
 				F00000000000000000000034 /* WebKitCookieTests.swift */,
@@ -343,6 +346,7 @@
 			files = (
 				B00000000000000000000014 /* DeviceUnlockTests.swift in Sources */,
 				B00000000000000000000015 /* VaultCredentialTests.swift in Sources */,
+				B00000000000000000000038 /* TOTPQRCodeTests.swift in Sources */,
 				B00000000000000000000031 /* AppleEnvironmentTests.swift in Sources */,
 				B00000000000000000000033 /* BrowserSessionTests.swift in Sources */,
 				B00000000000000000000034 /* WebKitCookieTests.swift in Sources */,

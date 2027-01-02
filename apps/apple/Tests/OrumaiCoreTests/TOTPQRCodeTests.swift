@@ -1,9 +1,11 @@
-#if os(macOS)
-import CoreImage.CIFilterBuiltins
 import Foundation
 import OrumaiCore
 import Testing
+
+#if os(macOS)
+import CoreImage.CIFilterBuiltins
 @testable import OrumaiUI
+#endif
 
 struct TOTPQRCodeTests {
     private let seed = "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ"
@@ -44,6 +46,7 @@ struct TOTPQRCodeTests {
         }
     }
 
+    #if os(macOS)
     private func qr(_ payload: String) throws -> CIImage {
         let generator = CIFilter.qrCodeGenerator()
         generator.message = Data(payload.utf8)
@@ -117,5 +120,5 @@ struct TOTPQRCodeTests {
         let fixture = try image([#require(generator.outputImage)])
         #expect(try TOTPQRCode.detect(in: fixture).isEmpty)
     }
+    #endif
 }
-#endif
